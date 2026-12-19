@@ -68,8 +68,10 @@ pub fn check(file: &SourceFile, timings: &mut Timings) -> Result<Frontend, Vec<D
     let module = stage("parse", timings, || {
         ferro_syntax::parse(file, &mut interner, &mut diags)
     });
+    // A parse error may have dropped `main`; don't pile "no `main`" on top.
+    let require_main = !diags.has_errors();
     let tables = stage("typecheck", timings, || {
-        ferro_sema::check(&module, &interner, &mut diags)
+        ferro_sema::check_with(&module, &interner, &mut diags, require_main)
     });
     if diags.has_errors() {
         return Err(diags.into_vec());

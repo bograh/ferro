@@ -6,7 +6,7 @@ pub mod format;
 mod tables;
 mod ty;
 
-pub use check::check;
+pub use check::{check, check_with};
 pub use format::FmtPiece;
 pub use tables::{Builtin, FnId, FnInfo, FnSig, LocalId, LocalInfo, Res, Tables};
 pub use ty::Ty;

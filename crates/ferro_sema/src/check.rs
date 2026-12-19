@@ -8,6 +8,17 @@ use crate::format::parse_format;
 use crate::{Builtin, FmtPiece, FnId, FnInfo, FnSig, LocalId, LocalInfo, Res, Tables, Ty};
 
 pub fn check(module: &Module, interner: &Interner, diags: &mut Diagnostics) -> Tables {
+    check_with(module, interner, diags, true)
+}
+
+/// Like [`check`]; `require_main` controls the "no `main` function" check
+/// (skipped when parse errors may have dropped `main`).
+pub fn check_with(
+    module: &Module,
+    interner: &Interner,
+    diags: &mut Diagnostics,
+    require_main: bool,
+) -> Tables {
     let mut cx = Checker {
         m: module,
         interner,
@@ -22,7 +33,9 @@ pub fn check(module: &Module, interner: &Interner, diags: &mut Diagnostics) -> T
         loops: vec![],
     };
     cx.collect_fns();
-    cx.check_main();
+    if require_main {
+        cx.check_main();
+    }
     for (i, item) in module.items.iter().enumerate() {
         let Item::Fn(f) = item;
         cx.check_fn(FnId(i as u32), f);
