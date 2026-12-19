@@ -1,0 +1,9 @@
+[package]
+name = "ferro_sema"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ferro_diag.workspace = true
+ferro_syntax.workspace = true
