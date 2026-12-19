@@ -1,0 +1,59 @@
+# The Ferro Language
+
+Ferro is a compiled language that takes Go's readability and fast builds and combines them with Rust's guarantees: ownership without a garbage collector, enums with data, and `Result`/`Option` instead of nil.
+
+This guide describes **what works in the compiler today**. Features that are designed but not built yet are listed under [Roadmap](#roadmap) and are marked in the text as *planned*. For the full design, see the [v0.1 design spec](../superpowers/specs/2026-12-08-ferro-v0.1-design.md).
+
+## A first program
+
+```ferro
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    fib(n - 1) + fib(n - 2)
+}
+
+fn main() {
+    var i = 0
+    while i < 10 {
+        print("{} ", fib(i))
+        i += 1
+    }
+    println("")
+}
+```
+
+```console
+$ ferro run fib.fe
+0 1 1 2 3 5 8 13 21 34
+```
+
+## Chapters
+
+1. [Lexical structure](01-lexical-structure.md): source files, comments, line breaks, literals, keywords
+2. [Values and variables](02-values-and-variables.md): types, `let` and `var`, assignment, scope
+3. [Expressions and operators](03-expressions-and-operators.md): arithmetic, comparison, logic, precedence, blocks
+4. [Functions and control flow](04-functions-and-control-flow.md): `fn`, `if`, `while`, `loop`, `break`, `continue`, `return`
+5. [Printing, panics and overflow](05-printing-panics-and-overflow.md): `print`, `println`, format strings, `panic`, runtime checks
+6. [The `ferro` tool](06-the-ferro-tool.md): `run`, `build`, `check`, and their flags
+7. [Error reference](07-errors.md): every compiler error code and what it means
+
+## Status
+
+| Area | Status |
+|---|---|
+| Lexer: comments, newline rules, all literal forms | Implemented |
+| `int` (`i64`), `bool`, `()` | Implemented |
+| Functions, `let`/`var`, `if`/`while`/`loop` | Implemented |
+| `print`/`println`/`eprintln`, `panic` | Implemented |
+| Overflow and division checks | Implemented |
+| Structs, enums, `match`, tuples, methods | Planned (Plan 2) |
+| Ownership, borrows (`&T`, `&mut T`), `Box` | Planned (Plan 3) |
+| `String`, `Vec`, `Option`, `Result`, `?`, `for` | Planned (Plan 4) |
+| Traits, generics, closures | Planned (v0.2) |
+| Packages, `ferro test`, `ferro fmt` | Planned (v0.3) |
+| Goroutines and channels | Planned (v0.4) |
+| Native backend (debug builds faster than `go build`) | Planned (v0.5) |
+
+## Roadmap
+
+See §7 of the [design spec](../superpowers/specs/2026-12-08-ferro-v0.1-design.md#7-roadmap-beyond-this-spec).
