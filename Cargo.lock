@@ -5,3 +5,10 @@ version = 4
 [[package]]
 name = "ferro_diag"
 version = "0.1.0"
+
+[[package]]
+name = "ferro_syntax"
+version = "0.1.0"
+dependencies = [
+ "ferro_diag",
+]
