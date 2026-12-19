@@ -3,6 +3,15 @@
 version = 4
 
 [[package]]
+name = "ferro_codegen_c"
+version = "0.1.0"
+dependencies = [
+ "ferro_diag",
+ "ferro_fir",
+ "ferro_sema",
+]
+
+[[package]]
 name = "ferro_diag"
 version = "0.1.0"
 
@@ -14,6 +23,10 @@ dependencies = [
  "ferro_sema",
  "ferro_syntax",
 ]
+
+[[package]]
+name = "ferro_runtime"
+version = "0.1.0"
 
 [[package]]
 name = "ferro_sema"

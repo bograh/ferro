@@ -1,0 +1,10 @@
+[package]
+name = "ferro_codegen_c"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ferro_diag.workspace = true
+ferro_sema.workspace = true
+ferro_fir.workspace = true
