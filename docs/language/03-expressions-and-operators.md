@@ -39,6 +39,8 @@ var x = 1
 let y = x + { x = 10; x }     // y == 11: the left `x` was read before the block ran
 ```
 
+Compound assignment is the exception: `x += e` evaluates the right side `e` first and only then reads `x`. After `var x = 1`, `x += { x = 5; 1 }` leaves `x == 6`, because the block ran first and the read of `x` saw 5.
+
 ## Blocks are expressions
 
 A block `{ ... }` runs its statements in order. Its value is its last expression, provided that expression is **not** followed by `;`:

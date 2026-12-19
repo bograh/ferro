@@ -34,3 +34,4 @@ Ferro currently generates C and hands it to a C compiler, so you need `cc` (gcc 
 | 1 | The program has compile errors, or a file could not be read |
 | 2 | Bad command-line usage |
 | 101 | An internal compiler error (a bug in ferro; please report it), or `ferro run` of a program that panicked |
+| 128 + n | `ferro run` only: the program was killed by signal number `n` (for example 143 for SIGTERM) |

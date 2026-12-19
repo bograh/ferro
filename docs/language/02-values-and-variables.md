@@ -8,6 +8,8 @@
 | `bool` | `true`, `false` | |
 | `()` | `()` | "Unit": the type of expressions that produce no useful value |
 
+Error messages print `int` as `i64`, because they are the same type. The smallest `int` can't be written as a single literal (the literal `9223372036854775808` is out of range before the `-` applies), so write `-9223372036854775807 - 1`.
+
 There is **no nil** and there are **no implicit conversions**: an `int` is never silently treated as a `bool`, or the other way round. Other integer widths, `f64`, `char`, structs, enums, `String`, `Vec`, `Option` and `Result` are *planned*.
 
 ## `let` and `var`
