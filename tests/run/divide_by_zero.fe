@@ -1,0 +1,12 @@
+fn div(a: int, b: int) -> int {
+    a / b
+}
+
+fn main() {
+    println("{}", div(10, 2))
+    println("{}", div(1, 0))
+}
+
+// expect:
+// 5
+// expect-exit: 101

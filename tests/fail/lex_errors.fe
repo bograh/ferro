@@ -1,0 +1,4 @@
+fn main() {
+    let a = 1 $      // error: E0001 @ 2
+    let b = 0x       // error: E0006 @ 3
+}

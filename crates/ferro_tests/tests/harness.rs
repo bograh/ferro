@@ -1,0 +1,192 @@
+//! Runs every program in `tests/run` and `tests/fail` (repo root).
+//!
+//! `tests/run/*.fe`: compiled and executed. Expected stdout is given by a
+//! comment block at the end of the file:
+//!
+//! ```text
+//! // expect:
+//! // line one
+//! // line two
+//! // expect-exit: 101      (optional, default 0)
+//! ```
+//!
+//! `tests/fail/*.fe`: must fail to compile with exactly the listed errors:
+//! `// error: E0201 @ 3` means error code E0201 with its primary label on line 3.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use ferro_diag::SourceFile;
+use ferro_driver::{BuildError, BuildOptions, Timings};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+fn fe_files(dir: &str) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(root().join(dir))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "fe"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "no .fe files in {dir}");
+    files
+}
+
+fn load(path: &Path) -> SourceFile {
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    SourceFile::new(name, std::fs::read_to_string(path).unwrap())
+}
+
+struct Expect {
+    stdout: String,
+    exit: i32,
+}
+
+fn parse_expect(src: &str) -> Expect {
+    let mut stdout = String::new();
+    let mut exit = 0;
+    let mut in_block = false;
+    for line in src.lines() {
+        let line = line.trim();
+        if let Some(code) = line.strip_prefix("// expect-exit:") {
+            exit = code.trim().parse().expect("bad expect-exit");
+        } else if line == "// expect:" {
+            in_block = true;
+        } else if in_block {
+            match line.strip_prefix("//") {
+                Some(rest) => {
+                    stdout.push_str(rest.strip_prefix(' ').unwrap_or(rest));
+                    stdout.push('\n');
+                }
+                None => in_block = false,
+            }
+        }
+    }
+    Expect { stdout, exit }
+}
+
+fn parse_errors(src: &str) -> Vec<(String, usize)> {
+    let mut errors: Vec<(String, usize)> = src
+        .lines()
+        .filter_map(|l| l.split_once("// error:").map(|(_, rest)| rest))
+        .map(|rest| {
+            let (code, line) = rest
+                .split_once('@')
+                .expect("expected `// error: CODE @ LINE`");
+            (
+                code.trim().to_string(),
+                line.trim().parse().expect("bad line number"),
+            )
+        })
+        .collect();
+    errors.sort();
+    errors
+}
+
+fn run_all(sanitize: bool) {
+    let mut failures = vec![];
+    let out_dir = ferro_driver::temp_dir("ferro-tests").unwrap();
+    for path in fe_files("tests/run") {
+        let file = load(&path);
+        let expect = parse_expect(&file.text);
+        let exe = out_dir.join(path.file_stem().unwrap());
+        let opts = BuildOptions {
+            sanitize,
+            ..BuildOptions::default()
+        };
+        match ferro_driver::build_executable(&file, &exe, &opts, &mut Timings::default()) {
+            Ok(()) => {}
+            Err(BuildError::Compile(d)) => {
+                failures.push(format!(
+                    "{}: failed to compile:\n{}",
+                    file.name,
+                    ferro_driver::render_diagnostics(&d, &file)
+                ));
+                continue;
+            }
+            Err(e) => {
+                failures.push(format!("{}: build error: {e:?}", file.name));
+                continue;
+            }
+        }
+        let output = Command::new(&exe).output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let code = output.status.code().unwrap_or(-1);
+        if stdout != expect.stdout || code != expect.exit {
+            failures.push(format!(
+                "{}: expected exit {} and stdout:\n{}\ngot exit {code} and stdout:\n{stdout}\nstderr:\n{}",
+                file.name,
+                expect.exit,
+                expect.stdout,
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&out_dir);
+    assert!(
+        failures.is_empty(),
+        "{} run test(s) failed:\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+}
+
+#[test]
+fn run_tests() {
+    run_all(false);
+}
+
+#[test]
+fn run_tests_sanitized() {
+    run_all(true);
+}
+
+#[test]
+fn fail_tests() {
+    let mut failures = vec![];
+    for path in fe_files("tests/fail") {
+        let file = load(&path);
+        let expected = parse_errors(&file.text);
+        assert!(
+            !expected.is_empty(),
+            "{}: no `// error:` annotations",
+            file.name
+        );
+        let diags = match ferro_driver::check(&file, &mut Timings::default()) {
+            Ok(_) => {
+                failures.push(format!(
+                    "{}: compiled successfully but errors were expected",
+                    file.name
+                ));
+                continue;
+            }
+            Err(d) => d,
+        };
+        let mut got: Vec<(String, usize)> = diags
+            .iter()
+            .map(|d| {
+                let line = d.primary_span().map(|s| file.line_col(s.lo).0).unwrap_or(0);
+                (d.code.to_string(), line)
+            })
+            .collect();
+        got.sort();
+        if got != expected {
+            failures.push(format!(
+                "{}: expected {expected:?}, got {got:?}\n{}",
+                file.name,
+                ferro_driver::render_diagnostics(&diags, &file)
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} fail test(s) failed:\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+}

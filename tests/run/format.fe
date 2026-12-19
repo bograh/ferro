@@ -1,0 +1,7 @@
+fn main() {
+    println("{{}} {} {:?} {}", 1, true, false)
+    eprintln("this goes to stderr")
+}
+
+// expect:
+// {} 1 true false

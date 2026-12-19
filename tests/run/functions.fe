@@ -1,0 +1,27 @@
+fn fact(n: int) -> int {
+    if n <= 1 { return 1 }
+    n * fact(n - 1)
+}
+
+fn is_even(n: int) -> bool {
+    if n == 0 { true } else { is_odd(n - 1) }
+}
+
+fn is_odd(n: int) -> bool {
+    if n == 0 { false } else { is_even(n - 1) }
+}
+
+fn shout(n: int) {
+    println("n is {}", n)
+}
+
+fn main() {
+    println("{}", fact(20))
+    println("{} {}", is_even(10), is_odd(7))
+    shout(3)
+}
+
+// expect:
+// 2432902008176640000
+// true true
+// n is 3

@@ -1,0 +1,10 @@
+fn f(x: int) -> bool {
+    x                       // error: E0202 @ 2
+}
+
+fn main() {
+    let a: int = true       // error: E0202 @ 6
+    if 1 { }                // error: E0202 @ 7
+    let b = 1 + false       // error: E0202 @ 8
+    let c = f(true)         // error: E0202 @ 9
+}

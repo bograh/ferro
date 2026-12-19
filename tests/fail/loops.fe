@@ -1,0 +1,6 @@
+fn main() {
+    break               // error: E0209 @ 2
+    while true {
+        break 5         // error: E0210 @ 4
+    }
+}
