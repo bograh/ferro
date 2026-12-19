@@ -1,0 +1,241 @@
+//! Human-readable FIR dump, used by tests and `ferro build --emit=fir` later.
+
+use std::fmt::Write;
+
+use crate::fir::*;
+
+fn operand(op: &Operand) -> String {
+    match op {
+        Operand::Copy(p) => format!("_{}", p.local.0),
+        Operand::Const(Const::Int(v)) => v.to_string(),
+        Operand::Const(Const::Bool(b)) => b.to_string(),
+        Operand::Const(Const::Unit) => "()".to_string(),
+    }
+}
+
+fn rvalue(rv: &Rvalue) -> String {
+    match rv {
+        Rvalue::Use(op) => operand(op),
+        Rvalue::Binary(op, a, b) => format!("{} {} {}", operand(a), op.as_str(), operand(b)),
+        Rvalue::Unary(op, a) => format!("{}{}", op.as_str(), operand(a)),
+    }
+}
+
+pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
+    let mut out = String::new();
+    let params: Vec<String> = (1..=f.param_count)
+        .map(|i| format!("_{i}: {}", f.locals[i].ty.name()))
+        .collect();
+    let _ = writeln!(
+        out,
+        "fn {}({}) -> {} {{",
+        f.name,
+        params.join(", "),
+        f.ret_ty.name()
+    );
+    for (i, l) in f.locals.iter().enumerate().skip(f.param_count + 1) {
+        let name = l
+            .name
+            .as_ref()
+            .map(|n| format!(" // {n}"))
+            .unwrap_or_default();
+        let _ = writeln!(out, "    let _{i}: {}{name}", l.ty.name());
+    }
+    for (i, bb) in f.blocks.iter().enumerate() {
+        let _ = writeln!(out, "  bb{i}:");
+        for s in &bb.stmts {
+            let StatementKind::Assign(p, rv) = &s.kind;
+            let _ = writeln!(out, "    _{} = {}", p.local.0, rvalue(rv));
+        }
+        let term = match &bb.term {
+            Terminator::Goto(t) => format!("goto bb{}", t.0),
+            Terminator::Branch {
+                cond,
+                then_bb,
+                else_bb,
+            } => {
+                format!(
+                    "branch {} -> bb{}, bb{}",
+                    operand(cond),
+                    then_bb.0,
+                    else_bb.0
+                )
+            }
+            Terminator::Call {
+                callee,
+                args,
+                dest,
+                target,
+                ..
+            } => {
+                let args: Vec<String> = args.iter().map(operand).collect();
+                let name = match callee {
+                    Callee::Fn(i) => m.fns[*i].name.clone(),
+                    Callee::Print {
+                        pieces,
+                        newline,
+                        stderr,
+                    } => {
+                        let kind = match (newline, stderr) {
+                            (_, true) => "eprintln",
+                            (true, false) => "println",
+                            (false, false) => "print",
+                        };
+                        format!("{kind}[{} pieces]", pieces.len())
+                    }
+                    Callee::Panic { message } => format!("panic[{message:?}]"),
+                };
+                let target = target.map(|t| format!(" -> bb{}", t.0)).unwrap_or_default();
+                format!(
+                    "_{} = {}({}){}",
+                    dest.local.0,
+                    name,
+                    args.join(", "),
+                    target
+                )
+            }
+            Terminator::Return => "return".to_string(),
+            Terminator::Unreachable => "unreachable".to_string(),
+        };
+        let _ = writeln!(out, "    {term}");
+    }
+    out.push_str("}\n");
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use ferro_diag::{Diagnostics, SourceFile};
+    use ferro_syntax::{Interner, parse};
+
+    use super::*;
+    use crate::lower_module;
+
+    fn lower(src: &str) -> FirModule {
+        let file = SourceFile::new("t.fe", src);
+        let mut interner = Interner::new();
+        let mut diags = Diagnostics::new();
+        let m = parse(&file, &mut interner, &mut diags);
+        let t = ferro_sema::check(&m, &interner, &mut diags);
+        assert!(!diags.has_errors(), "{:?}", diags.into_vec());
+        lower_module(&m, &t, &interner)
+    }
+
+    fn pretty(src: &str, fn_index: usize) -> String {
+        let m = lower(src);
+        pretty_fn(&m, &m.fns[fn_index])
+    }
+
+    #[test]
+    fn straight_line_code() {
+        let got = pretty(
+            "fn add(a: int, b: int) -> int {\n  let c = a + b\n  c * 2\n}\nfn main() {}",
+            0,
+        );
+        let expected = "\
+fn add(_1: i64, _2: i64) -> i64 {
+    let _3: i64 // c
+    let _4: i64
+    let _5: i64
+  bb0:
+    _4 = _1
+    _3 = _4 + _2
+    _5 = _3
+    _0 = _5 * 2
+    return
+}
+";
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn if_else_and_calls() {
+        let got = pretty(
+            "fn f(x: int) -> int { if x < 0 { neg(x) } else { x } }\nfn neg(x: int) -> int { -x }\nfn main() {}",
+            0,
+        );
+        let expected = "\
+fn f(_1: i64) -> i64 {
+    let _2: bool
+    let _3: i64
+  bb0:
+    _3 = _1
+    _2 = _3 < 0
+    branch _2 -> bb1, bb2
+  bb1:
+    _0 = neg(_1) -> bb4
+  bb2:
+    _0 = _1
+    goto bb3
+  bb3:
+    return
+  bb4:
+    goto bb3
+}
+";
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn loops_breaks_and_short_circuit() {
+        let got = pretty(
+            "fn main() {\n  var i = 0\n  while i < 3 && true { i += 1 }\n  println(\"{}\", i)\n}",
+            0,
+        );
+        let expected = "\
+fn main() -> () {
+    let _1: i64 // i
+    let _2: ()
+    let _3: bool
+    let _4: bool
+    let _5: i64
+    let _6: ()
+  bb0:
+    _1 = 0
+    goto bb1
+  bb1:
+    _5 = _1
+    _4 = _5 < 3
+    branch _4 -> bb4, bb5
+  bb2:
+    _1 = _1 + 1
+    _6 = ()
+    goto bb1
+  bb3:
+    _2 = ()
+    _0 = println[1 pieces](_1) -> bb7
+  bb4:
+    _3 = true
+    goto bb6
+  bb5:
+    _3 = false
+    goto bb6
+  bb6:
+    branch _3 -> bb2, bb3
+  bb7:
+    return
+}
+";
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn loop_with_break_value() {
+        let got = pretty("fn f() -> int { loop { break 7 } }\nfn main() {}", 0);
+        let expected = "\
+fn f() -> i64 {
+    let _1: ()
+  bb0:
+    goto bb1
+  bb1:
+    _0 = 7
+    goto bb2
+  bb2:
+    return
+  bb3:
+    goto bb1
+}
+";
+        assert_eq!(got, expected);
+    }
+}
