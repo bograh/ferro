@@ -18,7 +18,9 @@
 | prefix | `!` | `bool` or `int` | logical not for `bool`, bitwise not for `int` |
 | postfix | `f(args)` | | a function call |
 
-Binary operators group left to right: `10 - 4 - 3` is `(10 - 4) - 3`. Assignment groups right to left: `a = b = 1`. Use parentheses to override precedence.
+Binary operators group left to right: `10 - 4 - 3` is `(10 - 4) - 3`. Use parentheses to override precedence.
+
+Assignment is an expression of type `()`, so assignments don't chain: `a = b = 1` parses, but it is a type error (E0202), because `b = 1` has type `()`.
 
 `&&` and `||` evaluate their right side only when needed:
 
