@@ -8,7 +8,10 @@
 //! // line one
 //! // line two
 //! // expect-exit: 101      (optional, default 0)
+//! // expect-stderr: panic at f.fe:3:9: boom   (optional, repeatable)
 //! ```
+//!
+//! Each `expect-stderr` text must appear as a full line of stderr, in order.
 //!
 //! `tests/fail/*.fe`: must fail to compile with exactly the listed errors:
 //! `// error: E0201 @ 3` means error code E0201 with its primary label on line 3.
@@ -45,16 +48,20 @@ fn load(path: &Path) -> SourceFile {
 struct Expect {
     stdout: String,
     exit: i32,
+    stderr: Vec<String>,
 }
 
 fn parse_expect(src: &str) -> Expect {
     let mut stdout = String::new();
     let mut exit = 0;
+    let mut stderr = vec![];
     let mut in_block = false;
     for line in src.lines() {
         let line = line.trim();
         if let Some(code) = line.strip_prefix("// expect-exit:") {
             exit = code.trim().parse().expect("bad expect-exit");
+        } else if let Some(text) = line.strip_prefix("// expect-stderr:") {
+            stderr.push(text.trim().to_string());
         } else if line == "// expect:" {
             in_block = true;
         } else if in_block {
@@ -67,7 +74,11 @@ fn parse_expect(src: &str) -> Expect {
             }
         }
     }
-    Expect { stdout, exit }
+    Expect {
+        stdout,
+        exit,
+        stderr,
+    }
 }
 
 fn parse_errors(src: &str) -> Vec<(String, usize)> {
@@ -117,13 +128,19 @@ fn run_all(sanitize: bool) {
         let output = Command::new(&exe).output().unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         let code = output.status.code().unwrap_or(-1);
-        if stdout != expect.stdout || code != expect.exit {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let mut lines = stderr.lines();
+        let stderr_ok = expect
+            .stderr
+            .iter()
+            .all(|want| lines.any(|l| l == want.as_str()));
+        if stdout != expect.stdout || code != expect.exit || !stderr_ok {
             failures.push(format!(
-                "{}: expected exit {} and stdout:\n{}\ngot exit {code} and stdout:\n{stdout}\nstderr:\n{}",
+                "{}: expected exit {} and stdout:\n{}\nand stderr lines {:?}\ngot exit {code} and stdout:\n{stdout}\nstderr:\n{stderr}",
                 file.name,
                 expect.exit,
                 expect.stdout,
-                String::from_utf8_lossy(&output.stderr)
+                expect.stderr
             ));
         }
     }

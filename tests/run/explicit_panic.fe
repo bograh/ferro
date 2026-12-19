@@ -13,3 +13,4 @@ fn main() {
 // expect:
 // 1
 // expect-exit: 101
+// expect-stderr: panic at explicit_panic.fe:3:9: too big

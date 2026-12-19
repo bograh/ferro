@@ -8,3 +8,4 @@ fn main() {
 // expect:
 // before
 // expect-exit: 101
+// expect-stderr: panic at overflow_panics.fe:4:5: attempt to add with overflow
