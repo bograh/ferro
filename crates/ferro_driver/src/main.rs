@@ -1,0 +1,199 @@
+//! `ferro` command-line interface.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+use ferro_diag::SourceFile;
+use ferro_driver::{BuildError, BuildOptions, Timings};
+
+const USAGE: &str = "\
+usage: ferro <command> <file.fe> [options]
+
+commands:
+  run      compile and run the program
+  build    compile to an executable
+  check    report errors without compiling
+
+options:
+  --release      optimize (-O2) and wrap on integer overflow
+  --emit=c       also write the generated C to <name>.c
+  --timings      print time spent in each compiler stage
+  --cc=<path>    C compiler to use (default: $CC, tcc, cc)
+  -o <path>      output path for `build` (default: <name>)
+";
+
+struct Args {
+    command: String,
+    file: PathBuf,
+    release: bool,
+    emit_c: bool,
+    timings: bool,
+    cc: Option<String>,
+    out: Option<PathBuf>,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut it = std::env::args().skip(1);
+    let command = it.next().ok_or("missing command")?;
+    if !matches!(command.as_str(), "run" | "build" | "check") {
+        return Err(format!("unknown command `{command}`"));
+    }
+    let mut args = Args {
+        command,
+        file: PathBuf::new(),
+        release: false,
+        emit_c: false,
+        timings: false,
+        cc: None,
+        out: None,
+    };
+    let mut file = None;
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--release" => args.release = true,
+            "--emit=c" => args.emit_c = true,
+            "--timings" => args.timings = true,
+            "-o" => args.out = Some(it.next().ok_or("`-o` needs a path")?.into()),
+            _ if a.starts_with("--cc=") => args.cc = Some(a["--cc=".len()..].to_string()),
+            _ if a.starts_with('-') => return Err(format!("unknown option `{a}`")),
+            _ if file.is_none() => file = Some(PathBuf::from(a)),
+            _ => return Err(format!("unexpected argument `{a}`")),
+        }
+    }
+    args.file = file.ok_or("missing input file")?;
+    Ok(args)
+}
+
+fn install_ice_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        eprintln!(
+            "internal compiler error in {}: {info}",
+            ferro_driver::current_stage()
+        );
+        eprintln!("note: this is a bug in ferro; please report it with the input program");
+        std::process::exit(101);
+    }));
+}
+
+fn main() -> ExitCode {
+    install_ice_hook();
+    let args = match parse_args() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("error: {e}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let text = match std::fs::read_to_string(&args.file) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("error: cannot read `{}`: {e}", args.file.display());
+            return ExitCode::from(1);
+        }
+    };
+    let name = args
+        .file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let file = SourceFile::new(name, text);
+    let stem = args
+        .file
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or("out".into());
+    let mut timings = Timings::default();
+    let code = run(&args, &file, &stem, &mut timings);
+    if args.timings {
+        eprint!("{}", timings.report());
+    }
+    code
+}
+
+fn run(args: &Args, file: &SourceFile, stem: &str, timings: &mut Timings) -> ExitCode {
+    if args.command == "check" {
+        return match ferro_driver::check(file, timings) {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(diags) => report(&diags, file),
+        };
+    }
+    if args.emit_c {
+        match ferro_driver::compile_to_c(file, args.release, &mut Timings::default()) {
+            Ok(c) => {
+                if let Err(e) = std::fs::write(format!("{stem}.c"), c) {
+                    eprintln!("error: cannot write `{stem}.c`: {e}");
+                    return ExitCode::from(1);
+                }
+            }
+            Err(diags) => return report(&diags, file),
+        }
+    }
+    let opts = BuildOptions {
+        release: args.release,
+        sanitize: false,
+        cc: args.cc.clone(),
+    };
+    let (out, temp) = match (&args.command[..], &args.out) {
+        ("build", Some(o)) => (o.clone(), None),
+        ("build", None) => (PathBuf::from(stem), None),
+        _ => match ferro_driver::temp_dir("ferro-run") {
+            Ok(dir) => (dir.join(stem), Some(dir)),
+            Err(e) => {
+                eprintln!("error: cannot create temporary directory: {e}");
+                return ExitCode::from(1);
+            }
+        },
+    };
+    let code = match ferro_driver::build_executable(file, &out, &opts, timings) {
+        Ok(()) if args.command == "run" => execute(&out),
+        Ok(()) => ExitCode::SUCCESS,
+        Err(BuildError::Compile(diags)) => report(&diags, file),
+        Err(BuildError::Io(e)) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+        Err(BuildError::CcFailed(stderr)) => {
+            eprintln!("internal compiler error in cc: the generated C failed to compile\n{stderr}");
+            ExitCode::from(101)
+        }
+    };
+    if let Some(dir) = temp {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    code
+}
+
+fn report(diags: &[ferro_diag::Diagnostic], file: &SourceFile) -> ExitCode {
+    eprint!("{}", ferro_driver::render_diagnostics(diags, file));
+    let n = diags
+        .iter()
+        .filter(|d| d.severity == ferro_diag::Severity::Error)
+        .count();
+    eprintln!(
+        "\nerror: could not compile `{}` due to {n} previous error(s)",
+        file.name
+    );
+    ExitCode::from(1)
+}
+
+fn execute(program: &Path) -> ExitCode {
+    match Command::new(program).status() {
+        Ok(status) => match status.code() {
+            Some(c) => ExitCode::from(c as u8),
+            None => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::process::ExitStatusExt;
+                    if let Some(sig) = status.signal() {
+                        return ExitCode::from(128u8.wrapping_add(sig as u8));
+                    }
+                }
+                ExitCode::from(1)
+            }
+        },
+        Err(e) => {
+            eprintln!("error: cannot run `{}`: {e}", program.display());
+            ExitCode::from(1)
+        }
+    }
+}
