@@ -325,7 +325,11 @@ impl<'a> FnLowerer<'a> {
                     (None, Some(d)) if self.locals[d.local.0 as usize].ty == Ty::Unit => {
                         self.assign_unit(d, span)
                     }
-                    _ => {}
+                    (Some(_), None) => {
+                        unreachable!("break with a value outside `loop` after type checking")
+                    }
+                    // `break` without a value: nothing to store.
+                    (None, _) => {}
                 }
                 self.diverge(Terminator::Goto(break_bb));
             }
