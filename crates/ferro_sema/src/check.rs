@@ -185,6 +185,19 @@ impl Checker<'_> {
         false
     }
 
+    /// Joins two branch/break types. `Never` and `Error` are absorbed by the
+    /// other side; two concrete types must agree (E0202 at `span` otherwise).
+    fn join(&mut self, cur: Ty, new: Ty, span: Span) -> Ty {
+        if matches!(cur, Ty::Never | Ty::Error) {
+            new
+        } else if matches!(new, Ty::Never | Ty::Error) {
+            cur
+        } else {
+            self.coerce(new, cur, span);
+            cur
+        }
+    }
+
     fn expect(&mut self, e: ExprId, expected: Ty) -> Ty {
         let ty = self.expr(e);
         let span = self.span(e);
@@ -316,15 +329,8 @@ impl Checker<'_> {
                 match els {
                     Some(els) => {
                         let else_ty = self.expr(*els);
-                        if then_ty == Ty::Never {
-                            else_ty
-                        } else if else_ty == Ty::Never {
-                            then_ty
-                        } else {
-                            let span = self.span(*els);
-                            self.coerce(else_ty, then_ty, span);
-                            then_ty
-                        }
+                        let span = self.span(*els);
+                        self.join(then_ty, else_ty, span)
                     }
                     None => {
                         let span = then.tail.map(|t| self.span(t)).unwrap_or(then.span);
@@ -373,11 +379,10 @@ impl Checker<'_> {
                     );
                     return Ty::Never;
                 }
-                match cx.break_ty {
-                    None => self.loops.last_mut().unwrap().break_ty = Some(value_ty),
-                    Some(expected) => {
-                        self.coerce(value_ty, expected, span);
-                    }
+                let cur = cx.break_ty.unwrap_or(Ty::Never);
+                let joined = self.join(cur, value_ty, span);
+                if !matches!(joined, Ty::Never | Ty::Error) {
+                    self.loops.last_mut().unwrap().break_ty = Some(joined);
                 }
                 Ty::Never
             }
@@ -663,6 +668,19 @@ mod tests {
         );
         ok("fn main() { println(\"{{}} {} {:?}\", 1 == 2, !5) }");
         ok("fn f(x: int) -> int { if x < 0 { return 0 }\n x }\nfn main() {}");
+    }
+
+    #[test]
+    fn diverging_break_does_not_poison_loop_type() {
+        // diverging break first, concrete second
+        ok("fn f(c: bool) -> int { loop { if c { break return 0 }\n break 1 } }\nfn main() {}");
+        // concrete first, diverging second
+        ok("fn f(c: bool) -> int { loop { if c { break 1 }\n break return 0 } }\nfn main() {}");
+        // genuine mismatch still reported
+        assert_eq!(
+            codes("fn f() -> int { loop { break 1\n break true } }\nfn main() {}"),
+            ["E0202"]
+        );
     }
 
     #[test]
