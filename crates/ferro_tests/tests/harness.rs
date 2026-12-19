@@ -11,6 +11,9 @@
 //! // expect-stderr: panic at f.fe:3:9: boom   (optional, repeatable)
 //! ```
 //!
+//! `// mode: release` builds the file in release mode (integer overflow wraps).
+//! The sanitized pass builds it with sanitizers and release semantics too.
+//!
 //! Each `expect-stderr` text must appear as a full line of stderr, in order.
 //!
 //! `tests/fail/*.fe`: must fail to compile with exactly the listed errors:
@@ -49,17 +52,21 @@ struct Expect {
     stdout: String,
     exit: i32,
     stderr: Vec<String>,
+    release: bool,
 }
 
 fn parse_expect(src: &str) -> Expect {
     let mut stdout = String::new();
     let mut exit = 0;
     let mut stderr = vec![];
+    let mut release = false;
     let mut in_block = false;
     for line in src.lines() {
         let line = line.trim();
         if let Some(code) = line.strip_prefix("// expect-exit:") {
             exit = code.trim().parse().expect("bad expect-exit");
+        } else if line == "// mode: release" {
+            release = true;
         } else if let Some(text) = line.strip_prefix("// expect-stderr:") {
             stderr.push(text.trim().to_string());
         } else if line == "// expect:" {
@@ -78,6 +85,7 @@ fn parse_expect(src: &str) -> Expect {
         stdout,
         exit,
         stderr,
+        release,
     }
 }
 
@@ -108,6 +116,7 @@ fn run_all(sanitize: bool) {
         let exe = out_dir.join(path.file_stem().unwrap());
         let opts = BuildOptions {
             sanitize,
+            release: expect.release,
             ..BuildOptions::default()
         };
         match ferro_driver::build_executable(&file, &exe, &opts, &mut Timings::default()) {

@@ -1,0 +1,13 @@
+fn rem(a: int, b: int) -> int {
+    a % b
+}
+
+fn main() {
+    println("{}", rem(7, 4))
+    println("{}", rem(1, 0))
+}
+
+// expect:
+// 3
+// expect-exit: 101
+// expect-stderr: panic at rem_by_zero.fe:2:5: attempt to calculate the remainder with a divisor of zero
