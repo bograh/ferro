@@ -40,6 +40,7 @@ The compiler reports as many independent errors as it can in one run.
 | E0203 | Wrong number of arguments in a function call |
 | E0204 | Unknown type name (today only `int`, `i64`, `bool` and `()` exist) |
 | E0205 | An integer literal larger than the maximum `int` |
+| E0206 | The same name used for two parameters of one function |
 | E0207 | A function name used as a value without calling it |
 | E0208 | Assignment to a `let` variable; declare it with `var` to make it mutable |
 | E0209 | `break` or `continue` outside a loop |

@@ -108,6 +108,19 @@ impl Checker<'_> {
                 .zip(&params)
                 .map(|(p, &ty)| self.new_local(p.name, ty, false))
                 .collect();
+            for (j, p) in f.params.iter().enumerate() {
+                if let Some(first) = f.params[..j].iter().find(|q| q.name.sym == p.name.sym) {
+                    let msg = format!(
+                        "identifier `{}` is bound more than once in this parameter list",
+                        self.name(p.name.sym)
+                    );
+                    self.err(
+                        Diagnostic::error("E0206", msg)
+                            .primary(p.name.span, "bound again here")
+                            .secondary(first.name.span, "first bound here"),
+                    );
+                }
+            }
             let id = FnId(i as u32);
             if let Some(&prev) = self.fn_by_name.get(&f.name.sym) {
                 let prev_span = self.t.fns[prev.0 as usize].span;
@@ -681,6 +694,15 @@ mod tests {
             codes("fn f() -> int { loop { break 1\n break true } }\nfn main() {}"),
             ["E0202"]
         );
+    }
+
+    #[test]
+    fn duplicate_param_names() {
+        assert_eq!(
+            codes("fn f(a: int, a: int) -> int { a }\nfn main() {}"),
+            ["E0206"]
+        );
+        ok("fn f(a: int, b: int) -> int { a + b }\nfn main() {}");
     }
 
     #[test]
