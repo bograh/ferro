@@ -107,7 +107,7 @@ fn parse_errors(src: &str) -> Vec<(String, usize)> {
     errors
 }
 
-fn run_all(sanitize: bool) {
+fn run_all(sanitize: bool, cc: Option<String>) {
     let mut failures = vec![];
     let out_dir = ferro_driver::temp_dir("ferro-tests").unwrap();
     for path in fe_files("tests/run") {
@@ -117,7 +117,7 @@ fn run_all(sanitize: bool) {
         let opts = BuildOptions {
             sanitize,
             release: expect.release,
-            ..BuildOptions::default()
+            cc: cc.clone(),
         };
         match ferro_driver::build_executable(&file, &exe, &opts, &mut Timings::default()) {
             Ok(()) => {}
@@ -164,12 +164,23 @@ fn run_all(sanitize: bool) {
 
 #[test]
 fn run_tests() {
-    run_all(false);
+    run_all(false, None);
 }
 
 #[test]
 fn run_tests_sanitized() {
-    run_all(true);
+    run_all(true, None);
+}
+
+#[test]
+fn run_tests_tcc() {
+    let on_path = std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("tcc").is_file()));
+    if !on_path {
+        eprintln!("skipping run_tests_tcc: `tcc` is not on PATH");
+        return;
+    }
+    run_all(false, Some("tcc".into()));
 }
 
 #[test]
