@@ -1,0 +1,11 @@
+fn main() {
+    var x = 9223372036854775807
+    println("before")
+    x += 1
+    println("unreachable {}", x)
+}
+
+// expect:
+// before
+// expect-exit: 101
+// expect-stderr: panic at overflow_panics.fe:4:5: attempt to add with overflow

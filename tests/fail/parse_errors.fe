@@ -1,0 +1,8 @@
+fn main() {
+    let = 5          // error: E0101 @ 2
+    let y = 1 +      // error: E0102 @ 4
+}
+
+fn other() {
+    1 2              // error: E0101 @ 7
+}

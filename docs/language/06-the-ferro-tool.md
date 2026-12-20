@@ -1,0 +1,37 @@
+# 6. The `ferro` tool
+
+```
+ferro <command> <file.fe> [options]
+```
+
+| Command | What it does |
+|---|---|
+| `ferro run main.fe` | Compiles to a temporary executable and runs it. The exit status is the program's own. |
+| `ferro build main.fe` | Compiles to an executable named after the file (`./main`). |
+| `ferro check main.fe` | Reports errors without generating code. This is the fastest way to check a program. |
+
+| Option | Meaning |
+|---|---|
+| `--release` | Optimize (`-O2`) and let integer overflow wrap ([chapter 5](05-printing-panics-and-overflow.md#runtime-checks)). |
+| `-o <path>` | Output path for `build`. |
+| `--emit=c` | Also write the generated C to `<name>.c` in the current directory, for curiosity or debugging. |
+| `--timings` | Print the time spent in each compiler stage to stderr. |
+| `--cc=<path>` | The C compiler to use. The default is `$CC`, then `tcc` (debug builds only, when installed), then `cc`. |
+
+## How it compiles
+
+```
+main.fe → lex → parse → type check → FIR (control-flow graph) → C → C compiler → executable
+```
+
+Ferro currently generates C and hands it to a C compiler, so you need `cc` (gcc or clang) installed. Installing `tcc` makes debug builds much faster. A native backend that skips C for debug builds is *planned* for v0.5.
+
+## Exit status
+
+| Status | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | The program has compile errors, or a file could not be read |
+| 2 | Bad command-line usage |
+| 101 | An internal compiler error (a bug in ferro; please report it), or `ferro run` of a program that panicked |
+| 128 + n | `ferro run` only: the program was killed by signal number `n` (for example 143 for SIGTERM) |

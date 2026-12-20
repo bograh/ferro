@@ -1,0 +1,13 @@
+fn div(a: int, b: int) -> int {
+    a / b
+}
+
+fn main() {
+    println("{}", div(10, 2))
+    println("{}", div(1, 0))
+}
+
+// expect:
+// 5
+// expect-exit: 101
+// expect-stderr: panic at divide_by_zero.fe:2:5: attempt to divide by zero

@@ -1,0 +1,16 @@
+fn check(n: int) -> int {
+    if n > 2 {
+        panic("too big")
+    }
+    n
+}
+
+fn main() {
+    println("{}", check(1))
+    println("{}", check(3))
+}
+
+// expect:
+// 1
+// expect-exit: 101
+// expect-stderr: panic at explicit_panic.fe:3:9: too big

@@ -1,0 +1,5 @@
+fn main() {
+    println("{} {}", 1)  // error: E0217 @ 2
+    println(5)           // error: E0215 @ 3
+    println("{")         // error: E0216 @ 4
+}

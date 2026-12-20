@@ -1,0 +1,2 @@
+// error: E0211 @ 0
+fn helper() {}

@@ -1,0 +1,5 @@
+fn two(a: int, b: int) -> int { a + b }
+
+fn main() {
+    let x = two(1) // error: E0203 @ 4
+}

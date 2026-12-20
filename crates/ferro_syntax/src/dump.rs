@@ -1,0 +1,138 @@
+//! Compact S-expression printer for the AST, used by parser tests.
+
+use crate::Interner;
+use crate::ast::*;
+
+pub fn dump_module(m: &Module, interner: &Interner) -> String {
+    let d = Dumper { m, interner };
+    m.items
+        .iter()
+        .map(|item| d.item(item))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn dump_expr(m: &Module, interner: &Interner, id: ExprId) -> String {
+    Dumper { m, interner }.expr(id)
+}
+
+struct Dumper<'a> {
+    m: &'a Module,
+    interner: &'a Interner,
+}
+
+impl Dumper<'_> {
+    fn name(&self, sym: crate::Symbol) -> &str {
+        self.interner.get(sym)
+    }
+
+    fn item(&self, item: &Item) -> String {
+        match item {
+            Item::Fn(f) => {
+                let params: Vec<String> = f
+                    .params
+                    .iter()
+                    .map(|p| format!("{}: {}", self.name(p.name.sym), self.ty(&p.ty)))
+                    .collect();
+                let ret = f
+                    .ret
+                    .as_ref()
+                    .map(|t| format!(" -> {}", self.ty(t)))
+                    .unwrap_or_default();
+                format!(
+                    "(fn {} ({}){} {})",
+                    self.name(f.name.sym),
+                    params.join(" "),
+                    ret,
+                    self.block(&f.body)
+                )
+            }
+        }
+    }
+
+    fn ty(&self, t: &TypeExpr) -> String {
+        match &t.kind {
+            TypeExprKind::Named(s) => self.name(*s).to_string(),
+            TypeExprKind::Unit => "()".to_string(),
+        }
+    }
+
+    fn block(&self, b: &Block) -> String {
+        let mut parts: Vec<String> = b.stmts.iter().map(|s| self.stmt(s)).collect();
+        if let Some(t) = b.tail {
+            parts.push(format!("=> {}", self.expr(t)));
+        }
+        if parts.is_empty() {
+            "(block)".to_string()
+        } else {
+            format!("(block {})", parts.join(" "))
+        }
+    }
+
+    fn stmt(&self, s: &Stmt) -> String {
+        match s {
+            Stmt::Let {
+                name,
+                mutable,
+                ty,
+                init,
+                ..
+            } => {
+                let kw = if *mutable { "var" } else { "let" };
+                let ty = ty
+                    .as_ref()
+                    .map(|t| format!(": {}", self.ty(t)))
+                    .unwrap_or_default();
+                format!("({kw} {}{ty} {})", self.name(name.sym), self.expr(*init))
+            }
+            Stmt::Expr(e) => format!("{};", self.expr(*e)),
+        }
+    }
+
+    fn expr(&self, id: ExprId) -> String {
+        match &self.m.expr(id).kind {
+            ExprKind::Int(v) => v.to_string(),
+            ExprKind::Float(v) => format!("{v:?}"),
+            ExprKind::Bool(v) => v.to_string(),
+            ExprKind::Char(c) => format!("{c:?}"),
+            ExprKind::Str(s) => format!("{s:?}"),
+            ExprKind::Unit => "()".to_string(),
+            ExprKind::Name(s) => self.name(*s).to_string(),
+            ExprKind::Unary(op, a) => format!("({} {})", op.as_str(), self.expr(*a)),
+            ExprKind::Binary(op, a, b) => {
+                format!("({} {} {})", op.as_str(), self.expr(*a), self.expr(*b))
+            }
+            ExprKind::Assign(op, a, b) => {
+                let op = op.map(|o| o.as_str()).unwrap_or("");
+                format!("({op}= {} {})", self.expr(*a), self.expr(*b))
+            }
+            ExprKind::Call(f, args) => {
+                let mut parts = vec!["call".to_string(), self.expr(*f)];
+                parts.extend(args.iter().map(|a| self.expr(*a)));
+                format!("({})", parts.join(" "))
+            }
+            ExprKind::If(c, then, els) => match els {
+                Some(e) => format!(
+                    "(if {} {} {})",
+                    self.expr(*c),
+                    self.block(then),
+                    self.expr(*e)
+                ),
+                None => format!("(if {} {})", self.expr(*c), self.block(then)),
+            },
+            ExprKind::While(c, body) => format!("(while {} {})", self.expr(*c), self.block(body)),
+            ExprKind::Loop(body) => format!("(loop {})", self.block(body)),
+            ExprKind::Block(b) => self.block(b),
+            ExprKind::Break(v) => match v {
+                Some(v) => format!("(break {})", self.expr(*v)),
+                None => "(break)".to_string(),
+            },
+            ExprKind::Continue => "(continue)".to_string(),
+            ExprKind::Return(v) => match v {
+                Some(v) => format!("(return {})", self.expr(*v)),
+                None => "(return)".to_string(),
+            },
+            ExprKind::Error => "<error>".to_string(),
+        }
+    }
+}

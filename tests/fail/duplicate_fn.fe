@@ -1,0 +1,4 @@
+fn f() {}
+fn f() {} // error: E0212 @ 2
+
+fn main() {}

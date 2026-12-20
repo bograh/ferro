@@ -1,0 +1,12 @@
+[package]
+name = "ferro_tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+ferro_diag.workspace = true
+ferro_driver.workspace = true

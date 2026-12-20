@@ -1,0 +1,25 @@
+fn t(n: int) -> bool {
+    println("t{}", n)
+    true
+}
+
+fn f(n: int) -> bool {
+    println("f{}", n)
+    false
+}
+
+fn main() {
+    println("{}", f(1) && t(2))
+    println("{}", t(3) || f(4))
+    println("{}", t(5) && f(6) || t(7))
+}
+
+// expect:
+// f1
+// false
+// t3
+// true
+// t5
+// f6
+// t7
+// true

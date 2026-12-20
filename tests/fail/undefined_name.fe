@@ -1,0 +1,5 @@
+fn main() {
+    let a = 1
+    println("{}", b) // error: E0201 @ 3
+    missing(a)       // error: E0201 @ 4
+}

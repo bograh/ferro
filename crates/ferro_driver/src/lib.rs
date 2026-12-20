@@ -1,0 +1,205 @@
+//! The compiler pipeline as a library: used by the `ferro` binary and by the
+//! integration test harness.
+
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use ferro_codegen_c::CodegenOptions;
+use ferro_diag::{Diagnostic, Diagnostics, SourceFile};
+use ferro_sema::Tables;
+use ferro_syntax::Interner;
+use ferro_syntax::ast::Module;
+
+thread_local! {
+    static STAGE: Cell<&'static str> = const { Cell::new("startup") };
+}
+
+/// The pipeline stage currently running on this thread (for ICE reports).
+pub fn current_stage() -> &'static str {
+    STAGE.with(|s| s.get())
+}
+
+/// Wall-clock time per stage, printed by `--timings`.
+#[derive(Debug, Default)]
+pub struct Timings {
+    pub entries: Vec<(&'static str, Duration)>,
+}
+
+impl Timings {
+    pub fn report(&self) -> String {
+        let mut out = String::new();
+        for (name, d) in &self.entries {
+            out.push_str(&format!(
+                "{name:>10}  {:>9.3} ms\n",
+                d.as_secs_f64() * 1000.0
+            ));
+        }
+        let total: Duration = self.entries.iter().map(|(_, d)| *d).sum();
+        out.push_str(&format!(
+            "{:>10}  {:>9.3} ms\n",
+            "total",
+            total.as_secs_f64() * 1000.0
+        ));
+        out
+    }
+}
+
+fn stage<T>(name: &'static str, timings: &mut Timings, f: impl FnOnce() -> T) -> T {
+    STAGE.with(|s| s.set(name));
+    let start = Instant::now();
+    let result = f();
+    timings.entries.push((name, start.elapsed()));
+    result
+}
+
+pub struct Frontend {
+    pub module: Module,
+    pub interner: Interner,
+    pub tables: Tables,
+}
+
+/// Parse and type-check. Returns all diagnostics if any error was reported.
+pub fn check(file: &SourceFile, timings: &mut Timings) -> Result<Frontend, Vec<Diagnostic>> {
+    let mut diags = Diagnostics::new();
+    let mut interner = Interner::new();
+    let module = stage("parse", timings, || {
+        ferro_syntax::parse(file, &mut interner, &mut diags)
+    });
+    // A parse error may have dropped `main`; don't pile "no `main`" on top.
+    let require_main = !diags.has_errors();
+    let tables = stage("typecheck", timings, || {
+        ferro_sema::check_with(&module, &interner, &mut diags, require_main)
+    });
+    if diags.has_errors() {
+        return Err(diags.into_vec());
+    }
+    Ok(Frontend {
+        module,
+        interner,
+        tables,
+    })
+}
+
+/// Run the whole pipeline up to C source.
+pub fn compile_to_c(
+    file: &SourceFile,
+    release: bool,
+    timings: &mut Timings,
+) -> Result<String, Vec<Diagnostic>> {
+    let fe = check(file, timings)?;
+    let fir = stage("lower", timings, || {
+        ferro_fir::lower_module(&fe.module, &fe.tables, &fe.interner)
+    });
+    let c = stage("codegen", timings, || {
+        ferro_codegen_c::generate(&fir, file, &CodegenOptions { checked: !release })
+    });
+    Ok(c)
+}
+
+pub fn render_diagnostics(diags: &[Diagnostic], file: &SourceFile) -> String {
+    diags
+        .iter()
+        .map(|d| ferro_diag::render(d, file))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct BuildOptions {
+    pub release: bool,
+    /// Build with AddressSanitizer and UBSan (used by the test harness).
+    pub sanitize: bool,
+    /// C compiler to use; defaults to `$CC`, then `tcc` (debug only), then `cc`.
+    pub cc: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum BuildError {
+    /// The program has errors; render them with `render_diagnostics`.
+    Compile(Vec<Diagnostic>),
+    /// The C compiler could not be started or the build directory failed.
+    Io(String),
+    /// The C compiler rejected our output: a compiler bug.
+    CcFailed(String),
+}
+
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
+        .unwrap_or(false)
+}
+
+fn pick_cc(opts: &BuildOptions) -> String {
+    if let Some(cc) = &opts.cc {
+        return cc.clone();
+    }
+    if let Ok(cc) = std::env::var("CC") {
+        return cc;
+    }
+    if !opts.release && !opts.sanitize && on_path("tcc") {
+        return "tcc".to_string();
+    }
+    "cc".to_string()
+}
+
+/// A fresh, empty temporary directory, unique per process and call.
+pub fn temp_dir(prefix: &str) -> std::io::Result<PathBuf> {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("{prefix}-{}-{n}", std::process::id()));
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// Compile `file` to a native executable at `out`.
+pub fn build_executable(
+    file: &SourceFile,
+    out: &Path,
+    opts: &BuildOptions,
+    timings: &mut Timings,
+) -> Result<(), BuildError> {
+    let c = compile_to_c(file, opts.release, timings).map_err(BuildError::Compile)?;
+    let io = |e: std::io::Error| BuildError::Io(e.to_string());
+    let dir = temp_dir("ferro-build").map_err(io)?;
+    let c_path = dir.join("main.c");
+    std::fs::write(&c_path, c).map_err(io)?;
+    std::fs::write(dir.join(ferro_runtime::HEADER_NAME), ferro_runtime::HEADER).map_err(io)?;
+    std::fs::write(dir.join(ferro_runtime::SOURCE_NAME), ferro_runtime::SOURCE).map_err(io)?;
+
+    let cc = pick_cc(opts);
+    let mut cmd = Command::new(&cc);
+    cmd.arg("-std=c11");
+    if opts.sanitize {
+        cmd.args([
+            "-O1",
+            "-g",
+            "-fsanitize=address,undefined",
+            "-fno-omit-frame-pointer",
+            "-fno-sanitize-recover=all",
+        ]);
+    } else if opts.release {
+        cmd.arg("-O2");
+    } else {
+        cmd.args(["-O0", "-g"]);
+    }
+    cmd.arg("-o")
+        .arg(out)
+        .arg(&c_path)
+        .arg(dir.join(ferro_runtime::SOURCE_NAME));
+    let result = stage("cc", timings, || cmd.output());
+    let _ = std::fs::remove_dir_all(&dir);
+    let output =
+        result.map_err(|e| BuildError::Io(format!("could not run C compiler `{cc}`: {e}")))?;
+    if !output.status.success() {
+        return Err(BuildError::CcFailed(
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ));
+    }
+    Ok(())
+}

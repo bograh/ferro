@@ -1,0 +1,9 @@
+fn main() {
+    println("hello, ferro")
+    print("no newline")
+    println("")
+}
+
+// expect:
+// hello, ferro
+// no newline

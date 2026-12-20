@@ -1,0 +1,3 @@
+fn f(a: int, a: int) -> int { a } // error: E0206 @ 1
+
+fn main() {}
