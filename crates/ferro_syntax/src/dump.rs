@@ -28,6 +28,15 @@ impl Dumper<'_> {
 
     fn item(&self, item: &Item) -> String {
         match item {
+            Item::Struct(st) => {
+                let mut parts = vec![format!("struct {}", self.name(st.name.sym))];
+                parts.extend(
+                    st.fields
+                        .iter()
+                        .map(|f| format!("({}: {})", self.name(f.name.sym), self.ty(&f.ty))),
+                );
+                format!("({})", parts.join(" "))
+            }
             Item::Fn(f) => {
                 let params: Vec<String> = f
                     .params
@@ -146,6 +155,15 @@ impl Dumper<'_> {
             ExprKind::Tuple(elems) => {
                 let mut parts = vec!["tuple".to_string()];
                 parts.extend(elems.iter().map(|e| self.expr(*e)));
+                format!("({})", parts.join(" "))
+            }
+            ExprKind::StructLit(name, fields) => {
+                let mut parts = vec![format!("struct-lit {}", self.name(name.sym))];
+                parts.extend(
+                    fields
+                        .iter()
+                        .map(|f| format!("({} {})", self.name(f.name.sym), self.expr(f.value))),
+                );
                 format!("({})", parts.join(" "))
             }
             ExprKind::TupleField(base, index, _) => format!("(.{index} {})", self.expr(*base)),

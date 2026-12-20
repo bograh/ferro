@@ -13,7 +13,7 @@ pub struct BlockId(pub u32);
 /// One step from a value to a part of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Proj {
-    /// The n-th field of a tuple.
+    /// The n-th field of a tuple or struct (in declaration order).
     Field(u32),
 }
 
@@ -80,7 +80,8 @@ pub enum Rvalue {
     Unary(UnOp, Operand),
     /// A primitive conversion (`x.as_T()`) to the given type.
     Cast(Operand, Ty),
-    /// Builds a value of type `ty` from its fields, in order. `ty` is a tuple.
+    /// Builds a value of type `ty` (a tuple or struct) from its fields, in
+    /// declaration order.
     Aggregate(Ty, Vec<Operand>),
 }
 
@@ -177,6 +178,16 @@ impl FirFn {
 pub fn project_ty(tcx: &TyCtx, ty: Ty, p: Proj) -> Option<Ty> {
     match (tcx.kind(ty), p) {
         (TyKind::Tuple(elems), Proj::Field(i)) => elems.get(i as usize).copied(),
+        (TyKind::Adt(id), Proj::Field(i)) => tcx.adt(*id).fields.get(i as usize).map(|f| f.ty),
+        _ => None,
+    }
+}
+
+/// The field types of a tuple or struct, in declaration order.
+pub fn field_tys(tcx: &TyCtx, ty: Ty) -> Option<Vec<Ty>> {
+    match tcx.kind(ty) {
+        TyKind::Tuple(elems) => Some(elems.clone()),
+        TyKind::Adt(id) => Some(tcx.adt(*id).fields.iter().map(|f| f.ty).collect()),
         _ => None,
     }
 }

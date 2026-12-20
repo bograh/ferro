@@ -91,16 +91,23 @@ impl Checker<'_> {
             }
             ExprKind::Field(base, name) => {
                 let base_ty = self.expr(*base);
-                if base_ty != Ty::ERROR {
-                    let msg = format!(
-                        "no field `{}` on type `{}`",
-                        self.name(name.sym),
-                        self.ty_name(base_ty)
-                    );
-                    self.err(Diagnostic::error("E0224", msg).primary(name.span, "unknown field"));
+                if base_ty == Ty::ERROR {
+                    return Ty::ERROR;
                 }
+                if let Some((_, def)) = self.t.tcx.adt_of(base_ty)
+                    && let Some(i) = def.field_index(name.sym)
+                {
+                    return def.fields[i].ty;
+                }
+                let msg = format!(
+                    "no field `{}` on type `{}`",
+                    self.name(name.sym),
+                    self.ty_name(base_ty)
+                );
+                self.err(Diagnostic::error("E0224", msg).primary(name.span, "unknown field"));
                 Ty::ERROR
             }
+            ExprKind::StructLit(name, fields) => self.struct_lit(e, *name, fields),
             ExprKind::If(cond, then, els) => {
                 self.expect(*cond, Ty::BOOL);
                 let then_ty = self.block(then, expected);
@@ -352,7 +359,7 @@ impl Checker<'_> {
     fn place_root(&self, e: ExprId) -> Option<(ExprId, Symbol)> {
         match &self.m.expr(e).kind {
             ExprKind::Name(sym) => Some((e, *sym)),
-            ExprKind::TupleField(base, _, _) => self.place_root(*base),
+            ExprKind::TupleField(base, _, _) | ExprKind::Field(base, _) => self.place_root(*base),
             _ => None,
         }
     }
@@ -391,6 +398,59 @@ impl Checker<'_> {
             }
         }
         Ty::UNIT
+    }
+
+    fn struct_lit(&mut self, e: ExprId, name: Ident, fields: &[FieldInit]) -> Ty {
+        let Some(ty) = self.type_by_name.get(&name.sym).copied() else {
+            for f in fields {
+                self.expr(f.value);
+            }
+            let msg = format!("cannot find struct `{}` in this scope", self.name(name.sym));
+            self.err(Diagnostic::error("E0204", msg).primary(name.span, "not found"));
+            return Ty::ERROR;
+        };
+        let def = self.t.tcx.adt_of(ty).unwrap().1.clone();
+        let mut seen: Vec<(Symbol, Span)> = vec![];
+        for f in fields {
+            let Some(i) = def.field_index(f.name.sym) else {
+                self.expr(f.value);
+                let msg = format!(
+                    "struct `{}` has no field named `{}`",
+                    def.name,
+                    self.name(f.name.sym)
+                );
+                self.err(Diagnostic::error("E0224", msg).primary(f.name.span, "unknown field"));
+                continue;
+            };
+            if let Some(&(_, first)) = seen.iter().find(|(s, _)| *s == f.name.sym) {
+                self.expr(f.value);
+                let msg = format!("field `{}` specified more than once", self.name(f.name.sym));
+                self.err(
+                    Diagnostic::error("E0223", msg)
+                        .primary(f.name.span, "used again here")
+                        .secondary(first, "first used here"),
+                );
+                continue;
+            }
+            seen.push((f.name.sym, f.name.span));
+            self.expect(f.value, def.fields[i].ty);
+        }
+        let missing: Vec<String> = def
+            .fields
+            .iter()
+            .filter(|fd| !seen.iter().any(|(s, _)| *s == fd.sym))
+            .map(|fd| format!("`{}`", fd.name))
+            .collect();
+        if !missing.is_empty() {
+            let msg = format!(
+                "missing field(s) {} in initializer of `{}`",
+                missing.join(", "),
+                def.name
+            );
+            let span = self.span(e);
+            self.err(Diagnostic::error("E0221", msg).primary(span, ""));
+        }
+        ty
     }
 
     // ----- control flow --------------------------------------------------

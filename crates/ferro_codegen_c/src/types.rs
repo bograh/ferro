@@ -16,6 +16,7 @@ pub(crate) fn c_type(m: &FirModule, ty: Ty) -> String {
         TyKind::Char => "uint32_t".to_string(),
         TyKind::Unit | TyKind::Never | TyKind::Error => "ferro_unit".to_string(),
         TyKind::Tuple(_) => format!("ferro_tup{}", ty.0),
+        TyKind::Adt(id) => format!("ferro_adt{}_{}", id.0, m.tcx.adt(*id).name),
     }
 }
 
@@ -32,22 +33,23 @@ pub(crate) fn int_c_type(it: IntTy) -> &'static str {
     }
 }
 
-/// The C member name of field `i` of a value of type `ty`.
-pub(crate) fn field_name(_m: &FirModule, _ty: Ty, i: u32) -> String {
-    format!("f{i}")
+/// The C member name of field `i` of a value of type `ty`. Struct fields
+/// keep their names (prefixed, so a field called `int` is valid C).
+pub(crate) fn field_name(m: &FirModule, ty: Ty, i: u32) -> String {
+    match m.tcx.kind(ty) {
+        TyKind::Adt(id) => format!("f_{}", m.tcx.adt(*id).fields[i as usize].name),
+        _ => format!("f{i}"),
+    }
 }
 
 /// The compound types (those needing a C definition) that `ty` contains
 /// directly, i.e. that must be defined before it.
 fn components(m: &FirModule, ty: Ty) -> Vec<Ty> {
-    match m.tcx.kind(ty) {
-        TyKind::Tuple(elems) => elems.clone(),
-        _ => vec![],
-    }
+    field_tys(&m.tcx, ty).unwrap_or_default()
 }
 
 fn is_compound(m: &FirModule, ty: Ty) -> bool {
-    matches!(m.tcx.kind(ty), TyKind::Tuple(_))
+    matches!(m.tcx.kind(ty), TyKind::Tuple(_) | TyKind::Adt(_))
 }
 
 /// Every compound type in the program, each after the types it contains.
@@ -81,7 +83,12 @@ pub(crate) fn emit_types(m: &FirModule, out: &mut String) {
     for &ty in &order {
         let name = c_type(m, ty);
         let _ = writeln!(out, "typedef struct {name} {{");
-        for (i, c) in components(m, ty).into_iter().enumerate() {
+        let fields = components(m, ty);
+        if fields.is_empty() {
+            // C doesn't allow empty structs.
+            let _ = writeln!(out, "    uint8_t unused;");
+        }
+        for (i, c) in fields.into_iter().enumerate() {
             let _ = writeln!(out, "    {} {};", c_type(m, c), field_name(m, ty, i as u32));
         }
         let _ = writeln!(out, "}} {name};");
@@ -130,6 +137,22 @@ fn emit_debug_fn(m: &FirModule, ty: Ty, out: &mut String) {
             }
             body.push(write_lit("f", if elems.len() == 1 { ",)" } else { ")" }));
         }
+        TyKind::Adt(id) => {
+            // Like Rust's derived Debug: `Point { x: 1, y: 2 }`, `Empty`.
+            let def = m.tcx.adt(*id);
+            if def.fields.is_empty() {
+                body.push(write_lit("f", &def.name));
+            } else {
+                body.push(write_lit("f", &format!("{} {{ ", def.name)));
+                for (i, fd) in def.fields.iter().enumerate() {
+                    let sep = if i > 0 { ", " } else { "" };
+                    body.push(write_lit("f", &format!("{sep}{}: ", fd.name)));
+                    let field = format!("v.{}", field_name(m, ty, i as u32));
+                    body.push(write_value(m, "f", &field, fd.ty, true));
+                }
+                body.push(write_lit("f", " }"));
+            }
+        }
         _ => unreachable!("not a compound type"),
     }
     for line in body {
@@ -149,6 +172,6 @@ pub(crate) fn write_value(m: &FirModule, stream: &str, v: &str, ty: Ty, debug: b
         TyKind::Char => format!("ferro_write_char({stream}, {v}, {debug});"),
         TyKind::Bool => format!("ferro_write_bool({stream}, {v});"),
         TyKind::Unit | TyKind::Never | TyKind::Error => write_lit(stream, "()"),
-        TyKind::Tuple(_) => format!("{}({stream}, {v});", debug_fn(m, ty)),
+        TyKind::Tuple(_) | TyKind::Adt(_) => format!("{}({stream}, {v});", debug_fn(m, ty)),
     }
 }

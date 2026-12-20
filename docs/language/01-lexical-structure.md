@@ -70,7 +70,7 @@ fn let var type struct enum impl match if else for in while loop
 break continue return true false self Self
 ```
 
-`type`, `struct`, `enum`, `impl`, `match`, `for`, `in`, `self` and `Self` are reserved now and will be used by planned features.
+`enum`, `impl`, `match`, `for`, `in`, `self` and `Self` are reserved now and will be used by planned features.
 
 ## Operators and punctuation
 

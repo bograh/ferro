@@ -103,8 +103,11 @@ impl Validator<'_> {
                 Ok(*ty)
             }
             Rvalue::Aggregate(ty, ops) => {
-                let Some(fields) = self.m.tcx.tuple_elems(*ty) else {
-                    return Err(format!("aggregate of non-tuple `{}`", self.ty_name(*ty)));
+                let Some(fields) = field_tys(&self.m.tcx, *ty) else {
+                    return Err(format!(
+                        "aggregate of `{}`, which has no fields",
+                        self.ty_name(*ty)
+                    ));
                 };
                 if fields.len() != ops.len() {
                     return Err(format!(
@@ -117,7 +120,7 @@ impl Validator<'_> {
                     self.expect_ty(
                         &format!("aggregate field {i}"),
                         self.operand_ty(op)?,
-                        *field_ty,
+                        field_ty,
                     )?;
                 }
                 Ok(*ty)

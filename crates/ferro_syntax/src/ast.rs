@@ -50,6 +50,21 @@ pub struct Ident {
 #[derive(Debug)]
 pub enum Item {
     Fn(FnDecl),
+    Struct(StructDecl),
+}
+
+/// `type Name struct { field: Type ... }`
+#[derive(Debug)]
+pub struct StructDecl {
+    pub name: Ident,
+    pub fields: Vec<FieldDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub struct FieldDecl {
+    pub name: Ident,
+    pub ty: TypeExpr,
 }
 
 #[derive(Debug)]
@@ -104,6 +119,12 @@ pub enum Stmt {
 }
 
 #[derive(Debug)]
+pub struct FieldInit {
+    pub name: Ident,
+    pub value: ExprId,
+}
+
+#[derive(Debug)]
 pub struct Pat {
     pub kind: PatKind,
     pub span: Span,
@@ -145,6 +166,9 @@ pub enum ExprKind {
     Field(ExprId, Ident),
     /// `(a, b)`; `(a,)` is a one-element tuple.
     Tuple(Vec<ExprId>),
+    /// `Name { field: value, other }`; the shorthand `other` is stored as
+    /// `other: other` (a `Name` expression).
+    StructLit(Ident, Vec<FieldInit>),
     /// `base.0`; the span is that of the index.
     TupleField(ExprId, u32, Span),
     /// `if cond { then } else <else>` where `else` is a `Block` or `If` expr.

@@ -27,6 +27,7 @@ impl FnSource {
         match self {
             FnSource::Item(i) => match &m.items[i] {
                 Item::Fn(f) => f,
+                _ => panic!("item {i} is not a function"),
             },
         }
     }

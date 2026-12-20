@@ -3,6 +3,9 @@
 
 use std::collections::HashMap;
 
+use ferro_diag::Span;
+use ferro_syntax::Symbol;
+
 /// An interned type. Compare with `==`; look up its structure with
 /// `TyCtx::kind`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -104,6 +107,8 @@ pub enum TyKind {
     Unit,
     /// `(A, B)`; never empty (the empty tuple is `Unit`).
     Tuple(Vec<Ty>),
+    /// A user-defined struct.
+    Adt(AdtId),
     Never,
     Error,
 }
@@ -126,12 +131,40 @@ impl Ty {
     pub const ERROR: Ty = Ty(14);
 }
 
+/// Index into `TyCtx::adts`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AdtId(pub u32);
+
+/// A user-defined type.
+#[derive(Clone, Debug)]
+pub struct AdtDef {
+    pub name: String,
+    /// The span of the name in the declaration.
+    pub span: Span,
+    pub fields: Vec<FieldDef>,
+}
+
+#[derive(Clone, Debug)]
+pub struct FieldDef {
+    pub name: String,
+    pub sym: Symbol,
+    pub ty: Ty,
+}
+
+impl AdtDef {
+    /// The index of the field called `sym`.
+    pub fn field_index(&self, sym: Symbol) -> Option<usize> {
+        self.fields.iter().position(|f| f.sym == sym)
+    }
+}
+
 /// Owns every type in a program. `TyCtx::new` pre-interns the primitive
 /// types at the fixed ids of the `Ty::*` constants.
 #[derive(Clone, Debug)]
 pub struct TyCtx {
     kinds: Vec<TyKind>,
     map: HashMap<TyKind, Ty>,
+    pub adts: Vec<AdtDef>,
 }
 
 impl Default for TyCtx {
@@ -145,6 +178,7 @@ impl TyCtx {
         let mut tcx = TyCtx {
             kinds: vec![],
             map: HashMap::new(),
+            adts: vec![],
         };
         for it in IntTy::ALL {
             tcx.intern(TyKind::Int(it));
@@ -171,6 +205,25 @@ impl TyCtx {
         self.kinds.push(kind.clone());
         self.map.insert(kind, ty);
         ty
+    }
+
+    /// Registers a user-defined type and returns its type.
+    pub fn add_adt(&mut self, def: AdtDef) -> Ty {
+        let id = AdtId(self.adts.len() as u32);
+        self.adts.push(def);
+        self.intern(TyKind::Adt(id))
+    }
+
+    pub fn adt(&self, id: AdtId) -> &AdtDef {
+        &self.adts[id.0 as usize]
+    }
+
+    /// The definition if `ty` is a user-defined type.
+    pub fn adt_of(&self, ty: Ty) -> Option<(AdtId, &AdtDef)> {
+        match self.kind(ty) {
+            TyKind::Adt(id) => Some((*id, self.adt(*id))),
+            _ => None,
+        }
     }
 
     /// Every interned type, in id order.
@@ -221,6 +274,7 @@ impl TyCtx {
                     format!("({})", elems.join(", "))
                 }
             }
+            TyKind::Adt(id) => self.adt(*id).name.clone(),
             TyKind::Never => "!".into(),
             TyKind::Error => "{error}".into(),
         }

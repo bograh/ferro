@@ -10,8 +10,8 @@ use std::collections::HashMap;
 
 use ferro_diag::Span;
 use ferro_sema::{Builtin, FnId, LocalId, MethodRes, Res, Tables};
-use ferro_syntax::Interner;
 use ferro_syntax::ast::{self, ExprId, ExprKind, Module, PatId, PatKind};
+use ferro_syntax::{Interner, Symbol};
 
 use crate::fir::*;
 
@@ -217,7 +217,9 @@ impl<'a> FnLowerer<'a> {
     fn is_place_expr(&self, e: ExprId) -> bool {
         match &self.m.expr(e).kind {
             ExprKind::Name(_) => true,
-            ExprKind::TupleField(base, _, _) => self.is_place_expr(*base),
+            ExprKind::TupleField(base, _, _) | ExprKind::Field(base, _) => {
+                self.is_place_expr(*base)
+            }
             _ => false,
         }
     }
@@ -233,8 +235,18 @@ impl<'a> FnLowerer<'a> {
             ExprKind::TupleField(base, index, _) => {
                 self.place_of(*base).project(Proj::Field(*index))
             }
+            ExprKind::Field(base, name) => {
+                let index = self.field_index(self.t.ty(*base), name.sym);
+                self.place_of(*base).project(Proj::Field(index))
+            }
             _ => self.temp_of(e),
         }
+    }
+
+    /// The declaration-order index of field `sym` in struct type `ty`.
+    fn field_index(&self, ty: Ty, sym: Symbol) -> u32 {
+        let (_, def) = self.t.tcx.adt_of(ty).expect("field access on a struct");
+        def.field_index(sym).expect("field checked by sema") as u32
     }
 
     fn temp_of(&mut self, e: ExprId) -> Place {
@@ -301,7 +313,8 @@ impl<'a> FnLowerer<'a> {
             | ExprKind::Bool(_)
             | ExprKind::Unit
             | ExprKind::Name(_)
-            | ExprKind::TupleField(..) => {
+            | ExprKind::TupleField(..)
+            | ExprKind::Field(..) => {
                 let op = self.operand(e);
                 self.assign(dest, Rvalue::Use(op), span);
             }
@@ -318,6 +331,20 @@ impl<'a> FnLowerer<'a> {
             ExprKind::Tuple(elems) => {
                 let ops = self.operands(elems);
                 self.assign(dest, Rvalue::Aggregate(self.t.ty(e), ops), span);
+            }
+            ExprKind::StructLit(_, fields) => {
+                // Evaluate in source order, then build in declaration order.
+                let ty = self.t.ty(e);
+                let values: Vec<ExprId> = fields.iter().map(|f| f.value).collect();
+                let ops = self.operands(&values);
+                let mut ordered: Vec<(u32, Operand)> = fields
+                    .iter()
+                    .zip(ops)
+                    .map(|(f, op)| (self.field_index(ty, f.name.sym), op))
+                    .collect();
+                ordered.sort_by_key(|(i, _)| *i);
+                let ops = ordered.into_iter().map(|(_, op)| op).collect();
+                self.assign(dest, Rvalue::Aggregate(ty, ops), span);
             }
             ExprKind::MethodCall(recv, _, _) => match self.t.method[&e] {
                 MethodRes::Cast(ty) => {
@@ -438,7 +465,7 @@ impl<'a> FnLowerer<'a> {
                 }
                 self.diverge(Terminator::Return);
             }
-            ExprKind::Str(_) | ExprKind::Field(..) | ExprKind::Error => {
+            ExprKind::Str(_) | ExprKind::Error => {
                 panic!(
                     "unexpected expression in lowering at {span:?}; type checking should have rejected it"
                 )

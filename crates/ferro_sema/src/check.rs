@@ -7,7 +7,9 @@ use ferro_diag::{Diagnostic, Diagnostics, Span};
 use ferro_syntax::ast::*;
 use ferro_syntax::{Interner, Symbol};
 
-use crate::{FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, Tables, Ty, TyKind};
+use crate::{
+    AdtDef, AdtId, FieldDef, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, Tables, Ty, TyKind,
+};
 
 pub fn check(module: &Module, interner: &Interner, diags: &mut Diagnostics) -> Tables {
     check_with(module, interner, diags, true)
@@ -31,10 +33,12 @@ pub fn check_with(
             ..Tables::default()
         },
         fn_by_name: HashMap::new(),
+        type_by_name: HashMap::new(),
         scopes: vec![],
         ret_ty: Ty::UNIT,
         loops: vec![],
     };
+    cx.collect_types();
     cx.collect_fns();
     if require_main {
         cx.check_main();
@@ -65,6 +69,8 @@ pub(crate) struct Checker<'a> {
     pub(crate) diags: &'a mut Diagnostics,
     pub(crate) t: Tables,
     pub(crate) fn_by_name: HashMap<Symbol, FnId>,
+    /// User-defined types by name.
+    pub(crate) type_by_name: HashMap<Symbol, Ty>,
     pub(crate) scopes: Vec<HashMap<Symbol, LocalId>>,
     pub(crate) ret_ty: Ty,
     pub(crate) loops: Vec<LoopCx>,
@@ -97,7 +103,12 @@ impl Checker<'_> {
                 let elems = elems.iter().map(|e| self.resolve_type(e)).collect();
                 self.t.tcx.intern(TyKind::Tuple(elems))
             }
-            &TypeExprKind::Named(sym) => match primitive_type(self.name(sym)) {
+            &TypeExprKind::Named(sym) => match self
+                .type_by_name
+                .get(&sym)
+                .copied()
+                .or_else(|| primitive_type(self.name(sym)))
+            {
                 Some(ty) => ty,
                 None => {
                     let msg = format!("cannot find type `{}` in this scope", self.name(sym));
@@ -119,10 +130,104 @@ impl Checker<'_> {
         id
     }
 
+    /// Registers every struct, then resolves field types (so fields can
+    /// refer to types declared later), then rejects infinitely sized types.
+    fn collect_types(&mut self) {
+        let mut decls = vec![];
+        for item in &self.m.items {
+            let Item::Struct(st) = item else { continue };
+            let name = st.name;
+            if let Some(&prev) = self.type_by_name.get(&name.sym) {
+                let prev_span = self.t.tcx.adt_of(prev).unwrap().1.span;
+                let msg = format!(
+                    "the type `{}` is defined multiple times",
+                    self.name(name.sym)
+                );
+                self.err(
+                    Diagnostic::error("E0212", msg)
+                        .primary(name.span, "redefined here")
+                        .secondary(prev_span, "first defined here"),
+                );
+                continue;
+            }
+            let ty = self.t.tcx.add_adt(AdtDef {
+                name: self.name(name.sym).to_string(),
+                span: name.span,
+                fields: vec![],
+            });
+            self.type_by_name.insert(name.sym, ty);
+            decls.push((ty, st));
+        }
+        for (ty, st) in &decls {
+            let fields = self.resolve_fields(&st.fields);
+            let (id, _) = self.t.tcx.adt_of(*ty).unwrap();
+            self.t.tcx.adts[id.0 as usize].fields = fields;
+        }
+        for (ty, _) in &decls {
+            let (id, def) = self.t.tcx.adt_of(*ty).unwrap();
+            if self.contains_adt(*ty, id, &mut vec![]) {
+                let msg = format!("recursive type `{}` has infinite size", def.name);
+                let span = def.span;
+                self.err(
+                    Diagnostic::error("E0229", msg)
+                        .primary(span, "recursive without indirection")
+                        .hint("a type can't contain itself directly; `Box[T]` (coming with ownership) will allow this"),
+                );
+            }
+        }
+    }
+
+    /// Resolves field declarations, reporting duplicate names (E0228).
+    fn resolve_fields(&mut self, decls: &[FieldDecl]) -> Vec<FieldDef> {
+        let mut fields: Vec<FieldDef> = vec![];
+        for (j, f) in decls.iter().enumerate() {
+            if let Some(first) = decls[..j].iter().find(|g| g.name.sym == f.name.sym) {
+                let msg = format!(
+                    "field `{}` is declared more than once",
+                    self.name(f.name.sym)
+                );
+                self.err(
+                    Diagnostic::error("E0228", msg)
+                        .primary(f.name.span, "declared again here")
+                        .secondary(first.name.span, "first declared here"),
+                );
+                continue;
+            }
+            let ty = self.resolve_type(&f.ty);
+            fields.push(FieldDef {
+                name: self.name(f.name.sym).to_string(),
+                sym: f.name.sym,
+                ty,
+            });
+        }
+        fields
+    }
+
+    /// True if a value of type `ty` contains a value of ADT `target` by
+    /// value. `visiting` guards against cycles that don't involve `target`.
+    fn contains_adt(&self, ty: Ty, target: AdtId, visiting: &mut Vec<AdtId>) -> bool {
+        let field_tys: Vec<Ty> = match self.t.tcx.kind(ty) {
+            TyKind::Tuple(elems) => elems.clone(),
+            TyKind::Adt(id) => {
+                if visiting.contains(id) {
+                    return false;
+                }
+                visiting.push(*id);
+                self.t.tcx.adt(*id).fields.iter().map(|f| f.ty).collect()
+            }
+            _ => return false,
+        };
+        field_tys.into_iter().any(|t| {
+            matches!(self.t.tcx.kind(t), TyKind::Adt(id) if *id == target)
+                || self.contains_adt(t, target, visiting)
+        })
+    }
+
     fn collect_fns(&mut self) {
         for (i, item) in self.m.items.iter().enumerate() {
-            let Item::Fn(f) = item;
-            self.collect_fn(f, FnSource::Item(i));
+            if let Item::Fn(f) = item {
+                self.collect_fn(f, FnSource::Item(i));
+            }
         }
     }
 
@@ -572,5 +677,57 @@ mod tests {
         assert_eq!(body_codes("println(\"{}\", (1, 2))"), ["E0218"]);
         assert_eq!(body_codes("let _ = (1, 2) == (1, 2)"), ["E0219"]);
         assert_eq!(body_codes("(1, 2).0 = 5"), ["E0213"]);
+    }
+
+    #[test]
+    fn structs() {
+        let point = "type Point struct {\n x: int\n y: int\n}\n";
+        ok(&format!(
+            "{point}fn main() {{ let p = Point {{ x: 1, y: 2 }}\n let _: int = p.x + p.y }}"
+        ));
+        ok(&format!(
+            "{point}fn main() {{ let x = 1\n let y = 2\n var p = Point {{ y, x }}\n p.x = 5\n p.y += p.x }}"
+        ));
+        ok(&format!(
+            "{point}type Line struct {{ a: Point, b: Point }}\nfn len(l: Line) -> int {{ l.b.x - l.a.x }}\nfn main() {{ let _ = len(Line {{ a: Point {{ x: 0, y: 0 }}, b: Point {{ x: 3, y: 4 }} }}) }}"
+        ));
+        // Field types can refer to types declared later.
+        ok(
+            "type A struct { b: B }\ntype B struct { x: u8 }\nfn main() { let a = A { b: B { x: 1 } }\n let _: u8 = a.b.x }",
+        );
+        ok("type Unit struct {}\nfn main() { let _ = Unit {} }");
+        let with = |body: &str| codes(&format!("{point}fn main() {{\n{body}\n}}"));
+        assert_eq!(with("let _ = Point { x: 1 }"), ["E0221"]);
+        assert_eq!(with("let _ = Point { x: 1, y: 2, z: 3 }"), ["E0224"]);
+        assert_eq!(with("let _ = Point { x: 1, x: 2, y: 3 }"), ["E0223"]);
+        assert_eq!(with("let _ = Point { x: true, y: 2 }"), ["E0202"]);
+        assert_eq!(with("let _ = Nope { x: 1 }"), ["E0204"]);
+        assert_eq!(
+            with("let p = Point { x: 1, y: 2 }\n let _ = p.z"),
+            ["E0224"]
+        );
+        assert_eq!(with("let p = Point { x: 1, y: 2 }\n p.x = 3"), ["E0208"]);
+        assert_eq!(
+            with("let p = Point { x: 1, y: 2 }\n println(\"{}\", p)"),
+            ["E0218"]
+        );
+        assert_eq!(
+            with("let p = Point { x: 1, y: 2 }\n let _ = p == p"),
+            ["E0219"]
+        );
+        assert_eq!(
+            codes("type P struct { x: int }\ntype P struct {}\nfn main() {}"),
+            ["E0212"]
+        );
+        assert_eq!(
+            codes("type P struct { x: int, x: bool }\nfn main() {}"),
+            ["E0228"]
+        );
+        assert_eq!(codes("type P struct { x: Nope }\nfn main() {}"), ["E0204"]);
+        assert_eq!(codes("type N struct { next: N }\nfn main() {}"), ["E0229"]);
+        assert_eq!(
+            codes("type A struct { b: (int, B) }\ntype B struct { a: A }\nfn main() {}"),
+            ["E0229", "E0229"]
+        );
     }
 }

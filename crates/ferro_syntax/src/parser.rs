@@ -21,6 +21,7 @@ pub fn parse(file: &SourceFile, interner: &mut Interner, diags: &mut Diagnostics
         module: Module::default(),
         diags,
         underscore,
+        no_struct_lit: false,
     }
     .parse_module()
 }
@@ -32,6 +33,9 @@ struct Parser<'a> {
     diags: &'a mut Diagnostics,
     /// The symbol for `_`, which is a wildcard pattern rather than a name.
     underscore: Symbol,
+    /// Set while parsing the condition of `if`/`while`, where `x {` starts
+    /// the body rather than a struct literal (as in Rust).
+    no_struct_lit: bool,
 }
 
 impl Parser<'_> {
@@ -39,6 +43,12 @@ impl Parser<'_> {
 
     fn peek(&self) -> &TokenKind {
         &self.tokens[self.pos].kind
+    }
+
+    /// The token `n` positions ahead (`peek_at(0)` is `peek()`).
+    fn peek_at(&self, n: usize) -> &TokenKind {
+        let i = (self.pos + n).min(self.tokens.len() - 1);
+        &self.tokens[i].kind
     }
 
     fn peek_span(&self) -> Span {
@@ -131,12 +141,25 @@ impl Parser<'_> {
         }
     }
 
-    /// Skip to the next `fn` keyword or end of file.
+    /// Skip to the next item keyword (`fn`, `type`, `impl`) or end of file.
     fn recover_item(&mut self) {
         self.bump();
-        while !matches!(self.peek(), TokenKind::Fn | TokenKind::Eof) {
+        while !matches!(
+            self.peek(),
+            TokenKind::Fn | TokenKind::Type | TokenKind::Impl | TokenKind::Eof
+        ) {
             self.bump();
         }
+    }
+
+    /// Runs `f` with struct literals allowed or not, restoring the old
+    /// setting afterwards.
+    fn with_struct_lits<T>(&mut self, allowed: bool, f: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = self.no_struct_lit;
+        self.no_struct_lit = !allowed;
+        let result = f(self);
+        self.no_struct_lit = saved;
+        result
     }
 
     // ----- items ---------------------------------------------------------
@@ -150,7 +173,11 @@ impl Parser<'_> {
                     Some(f) => self.module.items.push(Item::Fn(f)),
                     None => self.recover_item(),
                 },
-                TokenKind::Type | TokenKind::Impl | TokenKind::Struct | TokenKind::Enum => {
+                TokenKind::Type => match self.parse_type_decl() {
+                    Some(item) => self.module.items.push(item),
+                    None => self.recover_item(),
+                },
+                TokenKind::Impl => {
                     let what = self.peek().describe();
                     let span = self.peek_span();
                     self.diags.push(
@@ -163,12 +190,67 @@ impl Parser<'_> {
                     self.recover_item();
                 }
                 _ => {
-                    self.error_expected("an item (`fn`)");
+                    self.error_expected("an item (`fn` or `type`)");
                     self.recover_item();
                 }
             }
         }
         self.module
+    }
+
+    /// `type Name struct { ... }`
+    fn parse_type_decl(&mut self) -> Option<Item> {
+        let start = self.expect(TokenKind::Type)?;
+        let name = self.expect_ident("a type name")?;
+        match self.peek() {
+            TokenKind::Struct => {
+                self.bump();
+                let (fields, end) = self.parse_field_decls()?;
+                Some(Item::Struct(StructDecl {
+                    name,
+                    fields,
+                    span: start.to(end),
+                }))
+            }
+            TokenKind::Enum => {
+                let span = self.peek_span();
+                self.diags.push(
+                    Diagnostic::error("E0199", "`enum` declarations are not supported yet")
+                        .primary(span, "not supported in this version of ferro"),
+                );
+                None
+            }
+            _ => {
+                self.error_expected("`struct` or `enum`");
+                None
+            }
+        }
+    }
+
+    /// `{ name: Type ... }`, one field per line or separated by commas.
+    /// Returns the fields and the span of the closing `}`.
+    fn parse_field_decls(&mut self) -> Option<(Vec<FieldDecl>, Span)> {
+        self.expect(TokenKind::LBrace)?;
+        let mut fields = vec![];
+        loop {
+            while self.eat(&TokenKind::Newline) || self.eat(&TokenKind::Comma) {}
+            if self.at(&TokenKind::RBrace) {
+                break;
+            }
+            let name = self.expect_ident("a field name")?;
+            self.expect(TokenKind::Colon)?;
+            let ty = self.parse_type()?;
+            fields.push(FieldDecl { name, ty });
+            if !matches!(
+                self.peek(),
+                TokenKind::Newline | TokenKind::Comma | TokenKind::RBrace
+            ) {
+                self.error_expected("a newline, `,` or `}` after the field");
+                return None;
+            }
+        }
+        let end = self.expect(TokenKind::RBrace)?;
+        Some((fields, end))
     }
 
     fn parse_fn(&mut self) -> Option<FnDecl> {
@@ -240,6 +322,10 @@ impl Parser<'_> {
     // ----- blocks and statements -----------------------------------------
 
     fn parse_block(&mut self) -> Option<Block> {
+        self.with_struct_lits(true, Self::parse_block_inner)
+    }
+
+    fn parse_block_inner(&mut self) -> Option<Block> {
         let start = self.expect(TokenKind::LBrace)?;
         let mut stmts = vec![];
         let mut tail = None;
@@ -329,6 +415,13 @@ impl Parser<'_> {
     /// comma. Returns the items, whether a trailing comma was present, and
     /// the span of the closing `)`.
     fn parse_parenthesized<T>(
+        &mut self,
+        item: impl FnMut(&mut Self) -> Option<T>,
+    ) -> Option<(Vec<T>, bool, Span)> {
+        self.with_struct_lits(true, |p| p.parse_parenthesized_inner(item))
+    }
+
+    fn parse_parenthesized_inner<T>(
         &mut self,
         mut item: impl FnMut(&mut Self) -> Option<T>,
     ) -> Option<(Vec<T>, bool, Span)> {
@@ -496,6 +589,9 @@ impl Parser<'_> {
             TokenKind::Str(s) => ExprKind::Str(s),
             TokenKind::True => ExprKind::Bool(true),
             TokenKind::False => ExprKind::Bool(false),
+            TokenKind::Ident(_) if !self.no_struct_lit && self.peek_at(1) == &TokenKind::LBrace => {
+                return self.parse_struct_lit();
+            }
             TokenKind::Ident(sym) => ExprKind::Name(sym),
             TokenKind::LParen => return self.parse_paren(),
             TokenKind::LBrace => {
@@ -506,7 +602,7 @@ impl Parser<'_> {
             TokenKind::If => return self.parse_if(),
             TokenKind::While => {
                 self.bump();
-                let cond = self.parse_expr()?;
+                let cond = self.parse_cond()?;
                 let body = self.parse_block()?;
                 let span = span.to(body.span);
                 return Some(self.alloc(ExprKind::While(cond, body), span));
@@ -575,9 +671,43 @@ impl Parser<'_> {
         }
     }
 
+    /// The condition of `if`/`while`: no struct literals at the top level.
+    fn parse_cond(&mut self) -> Option<ExprId> {
+        self.with_struct_lits(false, Self::parse_expr)
+    }
+
+    /// `Name { field: value, shorthand, ... }`
+    fn parse_struct_lit(&mut self) -> Option<ExprId> {
+        let name = self.expect_ident("a struct name")?;
+        self.expect(TokenKind::LBrace)?;
+        let mut fields = vec![];
+        let end = self.with_struct_lits(true, |p| {
+            loop {
+                while p.eat(&TokenKind::Newline) {}
+                if p.at(&TokenKind::RBrace) {
+                    break;
+                }
+                let field = p.expect_ident("a field name")?;
+                let value = if p.eat(&TokenKind::Colon) {
+                    p.parse_expr()?
+                } else {
+                    p.alloc(ExprKind::Name(field.sym), field.span)
+                };
+                fields.push(FieldInit { name: field, value });
+                while p.eat(&TokenKind::Newline) {}
+                if !p.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            while p.eat(&TokenKind::Newline) {}
+            p.expect(TokenKind::RBrace)
+        })?;
+        Some(self.alloc(ExprKind::StructLit(name, fields), name.span.to(end)))
+    }
+
     fn parse_if(&mut self) -> Option<ExprId> {
         let start = self.bump().span; // if
-        let cond = self.parse_expr()?;
+        let cond = self.parse_cond()?;
         let then = self.parse_block()?;
         let mut end = then.span;
         // Allow `else` on the line after the closing `}`.
@@ -729,15 +859,53 @@ mod tests {
     }
 
     #[test]
+    fn structs() {
+        assert_eq!(
+            ok("type P struct {\n  x: int\n  y: (u8, bool)\n}"),
+            "(struct P (x: int) (y: (u8, bool)))"
+        );
+        assert_eq!(ok("type E struct {}"), "(struct E)");
+        assert_eq!(
+            ok("type P struct { x: int, y: int, }"),
+            "(struct P (x: int) (y: int))"
+        );
+        assert_eq!(
+            body("P { x: 1, y }.x"),
+            "(block => (. (struct-lit P (x 1) (y y)) x))"
+        );
+        assert_eq!(
+            body("P {\n  x: 1,\n  y: Q { z: 2 },\n}"),
+            "(block => (struct-lit P (x 1) (y (struct-lit Q (z 2)))))"
+        );
+        // In conditions, `x {` starts the body, but parentheses re-allow literals.
+        assert_eq!(
+            body("if x { 1 } else { 2 }"),
+            "(block => (if x (block => 1) (block => 2)))"
+        );
+        assert_eq!(
+            body("while (P { a: 1 }).a < n { }"),
+            "(block => (while (< (. (struct-lit P (a 1)) a) n) (block)))"
+        );
+        assert_eq!(
+            body("if f(P { a: 1 }) { }"),
+            "(block => (if (call f (struct-lit P (a 1))) (block)))"
+        );
+    }
+
+    #[test]
     fn errors_recover() {
         // A bad statement is reported and parsing continues with the next one.
         let (dump, codes) = parse_str("fn f() {\n  let = 1\n  1 +\n}\nfn g() { 2 }");
         assert_eq!(codes, vec!["E0101", "E0102"]);
         assert!(dump.ends_with("(fn g () (block => 2))"), "{dump}");
         // Unsupported items are skipped.
-        let (dump, codes) = parse_str("type P struct {}\nfn main() {}");
+        let (dump, codes) = parse_str("impl P {}\nfn main() {}");
         assert_eq!(codes, vec!["E0199"]);
         assert_eq!(dump, "(fn main () (block))");
+        // A bad item doesn't swallow the next `type` or `fn`.
+        let (dump, codes) = parse_str("type P struct { x }\ntype Q struct {}\nfn main() {}");
+        assert_eq!(codes, vec!["E0101"]);
+        assert_eq!(dump, "(struct Q)\n(fn main () (block))");
         // Junk at top level.
         assert_eq!(parse_str("42\nfn main() {}").1, vec!["E0101"]);
         // Two expressions on one line.

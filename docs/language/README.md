@@ -35,10 +35,11 @@ $ ferro run fib.fe
 4. [Functions and control flow](04-functions-and-control-flow.md): `fn`, `if`, `while`, `loop`, `break`, `continue`, `return`
 5. [Printing, panics and overflow](05-printing-panics-and-overflow.md): `print`, `println`, format strings, `panic`, runtime checks
 6. [Tuples](06-tuples.md): tuple values and types, `.0` access, destructuring with `let`
+7. [Structs and methods](07-structs-and-methods.md): declaring structs, literals, fields
 10. [The `ferro` tool](10-the-ferro-tool.md): `run`, `build`, `check`, and their flags
 11. [Error reference](11-errors.md): every compiler error code and what it means
 
-Chapters 7 to 9 (structs and methods, enums, pattern matching) are being written as those features land.
+Chapters 8 and 9 (enums, pattern matching) are being written as those features land.
 
 ## Status
 

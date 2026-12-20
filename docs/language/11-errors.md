@@ -29,7 +29,7 @@ The compiler reports as many independent errors as it can in one run.
 |---|---|
 | E0101 | Expected one thing and found another. Common cases: two expressions on one line (`a b`), or a `let` without a name |
 | E0102 | Expected an expression, e.g. after a trailing `+` |
-| E0199 | A declaration that isn't supported yet (`type`, `struct`, `enum`, `impl`) |
+| E0199 | A declaration that isn't supported yet (`enum`, `impl`) |
 
 ## Names and types (E02xx)
 
@@ -46,17 +46,21 @@ The compiler reports as many independent errors as it can in one run.
 | E0209 | `break` or `continue` outside a loop |
 | E0210 | `break` with a value inside `while` (only `loop` can produce a value) |
 | E0211 | No `fn main()`, or `main` has parameters or a return type |
-| E0212 | Two functions with the same name |
-| E0213 | The left side of `=` is not a variable |
+| E0212 | Two functions, or two types, with the same name |
+| E0213 | The left side of `=` is not a variable or a field of one |
 | E0214 | Calling something that isn't a function |
 | E0215 | `print`/`println`/`eprintln`/`panic` whose first argument isn't a string literal |
 | E0216 | A malformed format string (an unclosed `{`, or a stray `}`) |
 | E0217 | The number of placeholders doesn't match the number of arguments, or `panic` got more than one argument |
 | E0218 | Printing a type with `{}` that only supports `{:?}`, such as `()` |
 | E0219 | An operator applied to a type that doesn't support it, e.g. `true + true` or `-x` with `x: u8` |
-| E0224 | Accessing a field that doesn't exist |
+| E0221 | A struct literal that leaves out some fields |
+| E0223 | A struct literal that gives the same field twice |
+| E0224 | A field that doesn't exist, in a field access or a struct literal |
 | E0225 | Calling a method that doesn't exist |
 | E0226 | An `as_` conversion that isn't allowed, e.g. `true.as_f64()` |
+| E0228 | A struct that declares the same field twice |
+| E0229 | A struct that contains itself, so its size would be infinite |
 | E0299 | A feature that isn't supported yet (e.g. string values) |
 
 Ownership errors (E03xx) and pattern errors (E04xx) arrive with Plans 3 and 2.

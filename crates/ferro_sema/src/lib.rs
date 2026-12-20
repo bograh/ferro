@@ -12,4 +12,4 @@ pub use format::FmtPiece;
 pub use tables::{
     Builtin, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, MethodRes, Res, Tables,
 };
-pub use ty::{FloatTy, IntTy, Ty, TyCtx, TyKind};
+pub use ty::{AdtDef, AdtId, FieldDef, FloatTy, IntTy, Ty, TyCtx, TyKind};
