@@ -8,6 +8,7 @@ use ferro_syntax::Symbol;
 use ferro_syntax::ast::*;
 
 use crate::check::{Checker, LoopCx, LoopKind};
+use crate::exhaust::{self, Ctor, DPat};
 use crate::{LocalId, Ty, TyKind};
 
 /// How a binding captures the value it matches. Matching a structural
@@ -276,8 +277,10 @@ impl Checker<'_> {
     }
 
     /// Binds every name in `p` with the error type, so that later uses of
-    /// the names don't report E0201.
+    /// the names don't report E0201. Marking `p` as an error also keeps
+    /// the exhaustiveness checks from reporting on it.
     fn bind_names_as_error(&mut self, p: PatId, mutable: bool, b: &mut Bindings) {
+        self.t.pat_ty[p.0 as usize] = Ty::ERROR;
         let subs: Vec<PatId> = match &self.m.pat(p).kind {
             PatKind::Binding(name) => {
                 let name = *name;
@@ -298,7 +301,6 @@ impl Checker<'_> {
             PatKind::Wild | PatKind::Lit(_) | PatKind::Range(..) => vec![],
         };
         for sub in subs {
-            self.t.pat_ty[sub.0 as usize] = Ty::ERROR;
             self.bind_names_as_error(sub, mutable, b);
         }
     }
@@ -370,7 +372,6 @@ impl Checker<'_> {
                     self.name(f.name.sym)
                 );
                 self.err(Diagnostic::error("E0224", msg).primary(f.name.span, "unknown field"));
-                self.t.pat_ty[f.pat.0 as usize] = Ty::ERROR;
                 self.bind_names_as_error(f.pat, mutable, b);
                 continue;
             };
@@ -490,6 +491,7 @@ impl Checker<'_> {
             result = self.join(result, ty, span);
             self.scopes.pop();
         }
+        self.check_arms(scrut, scrut_ty, arms);
         result
     }
 
@@ -504,6 +506,7 @@ impl Checker<'_> {
         let scrut_ty = self.expr(scrut);
         self.scopes.push(HashMap::new());
         self.bind_pat(pat, scrut_ty, false);
+        self.check_let_cond(pat, scrut_ty, "if let", "use `let` instead");
         let then_ty = self.block(then, expected);
         self.scopes.pop();
         self.if_else_ty(then, then_ty, els, expected)
@@ -513,6 +516,12 @@ impl Checker<'_> {
         let scrut_ty = self.expr(scrut);
         self.scopes.push(HashMap::new());
         self.bind_pat(pat, scrut_ty, false);
+        self.check_let_cond(
+            pat,
+            scrut_ty,
+            "while let",
+            "this loop only ends with `break`; use `loop` with a `let` inside",
+        );
         self.loops.push(LoopCx {
             kind: LoopKind::While,
             break_ty: None,
@@ -527,34 +536,139 @@ impl Checker<'_> {
 }
 
 impl Checker<'_> {
-    /// True if `p` matches every value of its type. Used for `let`, whose
-    /// pattern can't fail (E0403).
-    pub(crate) fn irrefutable(&self, p: PatId) -> bool {
-        match &self.m.pat(p).kind {
-            PatKind::Wild => true,
-            PatKind::Binding(_) | PatKind::Variant { .. } => match self.t.pat_variant.get(&p) {
-                None => true,
-                Some(_) => {
-                    let ty = self.t.pat_ty(p);
-                    let single = self
-                        .t
-                        .tcx
-                        .adt_of(ty)
-                        .is_some_and(|(_, d)| d.variants().len() == 1);
-                    let args_ok = match &self.m.pat(p).kind {
-                        PatKind::Variant {
-                            args: Some(args), ..
-                        } => args.iter().all(|a| self.irrefutable(*a)),
-                        _ => true,
-                    };
-                    single && args_ok
-                }
-            },
-            PatKind::Tuple(elems) => elems.iter().all(|e| self.irrefutable(*e)),
-            PatKind::Struct { fields, .. } => fields.iter().all(|f| self.irrefutable(f.pat)),
-            PatKind::Or(alts) => alts.iter().any(|a| self.irrefutable(*a)),
-            PatKind::Lit(_) | PatKind::Range(..) => false,
+    /// `p` as a deconstructed pattern for the exhaustiveness checker, or
+    /// `None` if it contains errors (already reported).
+    fn dpat(&self, p: PatId) -> Option<DPat> {
+        let ty = self.t.pat_ty(p);
+        if ty == Ty::ERROR {
+            return None;
         }
+        let variant = self.t.pat_variant.get(&p).copied();
+        Some(match &self.m.pat(p).kind {
+            PatKind::Wild => DPat::wild(),
+            PatKind::Binding(_) => match variant {
+                Some(v) => DPat::new(Ctor::Variant(v), vec![]),
+                None => DPat::wild(),
+            },
+            PatKind::Variant { args, .. } => {
+                let args = args.as_deref().unwrap_or(&[]);
+                let (_, def) = self.t.tcx.adt_of(ty)?;
+                let v = variant?;
+                if def.variants()[v as usize].fields.len() != args.len() {
+                    return None;
+                }
+                let fields = args.iter().map(|a| self.dpat(*a)).collect::<Option<_>>()?;
+                DPat::new(Ctor::Variant(v), fields)
+            }
+            PatKind::Tuple(elems) => {
+                let fields = elems.iter().map(|e| self.dpat(*e)).collect::<Option<_>>()?;
+                DPat::new(Ctor::Single, fields)
+            }
+            PatKind::Struct { fields, .. } => {
+                let (_, def) = self.t.tcx.adt_of(ty)?;
+                // One sub-pattern per declared field; unmentioned ones are `_`.
+                let mut subs = vec![DPat::wild(); def.fields().len()];
+                for f in fields {
+                    let i = def.field_index(f.name.sym)?;
+                    subs[i] = self.dpat(f.pat)?;
+                }
+                DPat::new(Ctor::Single, subs)
+            }
+            PatKind::Lit(PatLit::Bool(b)) => DPat::new(Ctor::Bool(*b), vec![]),
+            PatKind::Lit(l) => {
+                let v = lit_value(*l)?;
+                DPat::new(Ctor::Range(v, v), vec![])
+            }
+            PatKind::Range(lo, hi) => {
+                let (lo, hi) = (lit_value(*lo)?, lit_value(*hi)?);
+                if lo > hi {
+                    return None;
+                }
+                DPat::new(Ctor::Range(lo, hi), vec![])
+            }
+            PatKind::Or(alts) => {
+                let alts = alts.iter().map(|a| self.dpat(*a)).collect::<Option<_>>()?;
+                DPat::new(Ctor::Or, alts)
+            }
+        })
+    }
+
+    /// True if `p` matches every value of type `ty`. Patterns with errors
+    /// count as irrefutable, so they don't cause a second error.
+    pub(crate) fn irrefutable(&self, p: PatId, ty: Ty) -> bool {
+        match self.dpat(p) {
+            Some(d) => exhaust::is_irrefutable(&self.t.tcx, ty, &d),
+            None => true,
+        }
+    }
+
+    /// Reports a `match` that doesn't cover every value (E0401) and arms
+    /// that can never run (W0402).
+    fn check_arms(&mut self, scrut: ExprId, scrut_ty: Ty, arms: &[Arm]) {
+        if scrut_ty == Ty::ERROR {
+            return;
+        }
+        let Some(pats) = arms
+            .iter()
+            .map(|a| self.dpat(a.pat).map(|d| (d, a.guard.is_some())))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return;
+        };
+        let report = exhaust::check_match(&self.t.tcx, scrut_ty, &pats);
+        for i in report.unreachable {
+            let span = self.m.pat(arms[i].pat).span;
+            self.err(
+                Diagnostic::warning("W0402", "unreachable pattern")
+                    .primary(span, "this arm can never run")
+                    .note("the arms above it already match every value it matches"),
+            );
+        }
+        if !report.missing.is_empty() {
+            let span = self.span(scrut);
+            let list = witness_list(&report.missing);
+            let msg = format!("non-exhaustive patterns: {list} not covered");
+            self.err(
+                Diagnostic::error("E0401", msg)
+                    .primary(span, "no arm matches these values")
+                    .hint(
+                        "add arms for the missing cases, or a `_ =>` arm to match everything else",
+                    ),
+            );
+        }
+    }
+
+    /// W0403 for an `if let` / `while let` whose pattern always matches.
+    fn check_let_cond(&mut self, pat: PatId, ty: Ty, what: &str, instead: &str) {
+        let Some(d) = self.dpat(pat) else {
+            return;
+        };
+        if ty == Ty::ERROR || !exhaust::is_irrefutable(&self.t.tcx, ty, &d) {
+            return;
+        }
+        let span = self.m.pat(pat).span;
+        self.err(
+            Diagnostic::warning("W0403", format!("irrefutable `{what}` pattern"))
+                .primary(span, "this pattern always matches")
+                .hint(instead.to_string()),
+        );
+    }
+}
+
+/// `` `A` ``, `` `A` and `B` ``, `` `A`, `B` and `C` ``, or the first
+/// three and "more" when the list was cut short.
+fn witness_list(missing: &[String]) -> String {
+    let quoted: Vec<String> = missing
+        .iter()
+        .take(exhaust::MAX_WITNESSES)
+        .map(|m| format!("`{m}`"))
+        .collect();
+    if missing.len() > exhaust::MAX_WITNESSES {
+        return format!("{} and more", quoted.join(", "));
+    }
+    match quoted.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => quoted.join(""),
     }
 }
 

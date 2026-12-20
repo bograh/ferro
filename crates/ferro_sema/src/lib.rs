@@ -2,6 +2,7 @@
 //! by `ExprId` that later stages read alongside the AST.
 
 mod check;
+mod exhaust;
 mod expr;
 pub mod format;
 mod pat;

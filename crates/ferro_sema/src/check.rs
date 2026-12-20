@@ -528,7 +528,7 @@ impl Checker<'_> {
                         }
                     };
                     self.bind_pat(*pat, local_ty, *mutable);
-                    if local_ty != Ty::ERROR && !self.irrefutable(*pat) {
+                    if !self.irrefutable(*pat, local_ty) {
                         let span = self.m.pat(*pat).span;
                         self.err(
                             Diagnostic::error("E0403", "refutable pattern in `let`")

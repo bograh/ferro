@@ -59,9 +59,12 @@ pub struct Frontend {
     pub module: Module,
     pub interner: Interner,
     pub tables: Tables,
+    /// Warnings from parsing and type checking (there were no errors).
+    pub warnings: Vec<Diagnostic>,
 }
 
-/// Parse and type-check. Returns all diagnostics if any error was reported.
+/// Parse and type-check. Returns all diagnostics, warnings included, if any
+/// error was reported.
 pub fn check(file: &SourceFile, timings: &mut Timings) -> Result<Frontend, Vec<Diagnostic>> {
     let mut diags = Diagnostics::new();
     let mut interner = Interner::new();
@@ -80,7 +83,14 @@ pub fn check(file: &SourceFile, timings: &mut Timings) -> Result<Frontend, Vec<D
         module,
         interner,
         tables,
+        warnings: diags.into_vec(),
     })
+}
+
+/// C source for a program, and the warnings found while compiling it.
+pub struct Compiled {
+    pub c: String,
+    pub warnings: Vec<Diagnostic>,
 }
 
 /// Run the whole pipeline up to C source.
@@ -88,7 +98,7 @@ pub fn compile_to_c(
     file: &SourceFile,
     release: bool,
     timings: &mut Timings,
-) -> Result<String, Vec<Diagnostic>> {
+) -> Result<Compiled, Vec<Diagnostic>> {
     let fe = check(file, timings)?;
     let fir = stage("lower", timings, || {
         let fir = ferro_fir::lower_module(&fe.module, &fe.tables, &fe.interner);
@@ -103,7 +113,10 @@ pub fn compile_to_c(
     let c = stage("codegen", timings, || {
         ferro_codegen_c::generate(&fir, file, &CodegenOptions { checked: !release })
     });
-    Ok(c)
+    Ok(Compiled {
+        c,
+        warnings: fe.warnings,
+    })
 }
 
 pub fn render_diagnostics(diags: &[Diagnostic], file: &SourceFile) -> String {
@@ -164,14 +177,15 @@ pub fn temp_dir(prefix: &str) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// Compile `file` to a native executable at `out`.
+/// Compile `file` to a native executable at `out`. Returns the warnings.
 pub fn build_executable(
     file: &SourceFile,
     out: &Path,
     opts: &BuildOptions,
     timings: &mut Timings,
-) -> Result<(), BuildError> {
-    let c = compile_to_c(file, opts.release, timings).map_err(BuildError::Compile)?;
+) -> Result<Vec<Diagnostic>, BuildError> {
+    let Compiled { c, warnings } =
+        compile_to_c(file, opts.release, timings).map_err(BuildError::Compile)?;
     let io = |e: std::io::Error| BuildError::Io(e.to_string());
     let dir = temp_dir("ferro-build").map_err(io)?;
     let c_path = dir.join("main.c");
@@ -209,5 +223,5 @@ pub fn build_executable(
             String::from_utf8_lossy(&output.stderr).into_owned(),
         ));
     }
-    Ok(())
+    Ok(warnings)
 }

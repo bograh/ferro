@@ -113,14 +113,18 @@ fn main() -> ExitCode {
 fn run(args: &Args, file: &SourceFile, stem: &str, timings: &mut Timings) -> ExitCode {
     if args.command == "check" {
         return match ferro_driver::check(file, timings) {
-            Ok(_) => ExitCode::SUCCESS,
+            Ok(fe) => {
+                warn(&fe.warnings, file);
+                ExitCode::SUCCESS
+            }
             Err(diags) => report(&diags, file),
         };
     }
     if args.emit_c {
         match ferro_driver::compile_to_c(file, args.release, &mut Timings::default()) {
-            Ok(c) => {
-                if let Err(e) = std::fs::write(format!("{stem}.c"), c) {
+            // Warnings are reported by the build below.
+            Ok(compiled) => {
+                if let Err(e) = std::fs::write(format!("{stem}.c"), compiled.c) {
                     eprintln!("error: cannot write `{stem}.c`: {e}");
                     return ExitCode::from(1);
                 }
@@ -145,8 +149,14 @@ fn run(args: &Args, file: &SourceFile, stem: &str, timings: &mut Timings) -> Exi
         },
     };
     let code = match ferro_driver::build_executable(file, &out, &opts, timings) {
-        Ok(()) if args.command == "run" => execute(&out),
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(warnings) => {
+            warn(&warnings, file);
+            if args.command == "run" {
+                execute(&out)
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
         Err(BuildError::Compile(diags)) => report(&diags, file),
         Err(BuildError::Io(e)) => {
             eprintln!("error: {e}");
@@ -161,6 +171,19 @@ fn run(args: &Args, file: &SourceFile, stem: &str, timings: &mut Timings) -> Exi
         let _ = std::fs::remove_dir_all(dir);
     }
     code
+}
+
+/// Prints warnings from a successful compile to stderr.
+fn warn(warnings: &[ferro_diag::Diagnostic], file: &SourceFile) {
+    if warnings.is_empty() {
+        return;
+    }
+    eprint!("{}", ferro_driver::render_diagnostics(warnings, file));
+    eprintln!(
+        "\nwarning: `{}` generated {} warning(s)",
+        file.name,
+        warnings.len()
+    );
 }
 
 fn report(diags: &[ferro_diag::Diagnostic], file: &SourceFile) -> ExitCode {

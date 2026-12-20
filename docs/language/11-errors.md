@@ -1,6 +1,6 @@
 # 11. Error reference
 
-Every compiler error has a code. Errors print in this format:
+Every compiler error and warning has a code. Errors print in this format:
 
 ```
 error[E0201]: cannot find value `x` in this scope
@@ -11,6 +11,8 @@ error[E0201]: cannot find value `x` in this scope
 ```
 
 The compiler reports as many independent errors as it can in one run.
+
+Warnings (codes starting with `W`) print the same way, but with `warning[...]`. They don't stop the program from compiling. `ferro run`, `build` and `check` print them to stderr.
 
 ## Lexing (E00xx)
 
@@ -80,8 +82,16 @@ The other ownership errors arrive with Plan 3.
 
 | Code | Meaning |
 |---|---|
+| E0401 | A `match` that doesn't cover every value; the message lists missing values |
 | E0403 | A `let` pattern that doesn't match every value, e.g. `let Circle(r) = s` |
 | E0404 | An or-pattern whose alternatives bind different variables, e.g. `A(x) \| B` |
 | E0405 | A variant pattern with the wrong number of fields, e.g. `Circle(a, b)` |
 | E0406 | A pattern that binds the same name twice, e.g. `(x, x)` |
 | E0407 | An empty range pattern (`10..=1`), or a range of `bool`s |
+
+## Warnings (Wxxxx)
+
+| Code | Meaning |
+|---|---|
+| W0402 | An unreachable `match` arm: the arms above it already match everything it matches |
+| W0403 | An `if let` or `while let` whose pattern always matches |

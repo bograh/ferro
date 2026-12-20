@@ -1,0 +1,32 @@
+type Never enum {}
+type E enum { A(x: int), B(x: int) }
+type One enum { Only(v: (int, bool)) }
+
+fn absurd(n: Never) -> int {
+    match n {}
+}
+
+fn get(e: E) -> int {
+    let A(x) | B(x) = e
+    x
+}
+
+fn main() {
+    println("{} {}", get(E.A(1)), get(E.B(2)))
+    let Only((n, flag)) = One.Only((7, true))
+    println("{} {}", n, flag)
+    var i = 0
+    var cur = E.A(0)
+    while let A(v) = cur {
+        i += 1
+        if i == 2 { continue }
+        if v > 3 { break }
+        cur = A(v + 2)
+    }
+    println("{} {:?}", i, cur)
+}
+
+// expect:
+// 1 2
+// 7 true
+// 4 A(4)

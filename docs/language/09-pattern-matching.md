@@ -101,7 +101,7 @@ The scrutinee is evaluated again before each iteration. `break` and `continue` w
 
 ## Patterns in `let`
 
-The left side of `let` is a pattern too, but it must match **every** possible value. This is called being *irrefutable*. Examples are `let (a, _) = pair`, `let Point { x, .. } = p`, and a variant of an enum that has only one variant. A pattern that can fail, such as `let Circle(r) = s` or `let 1 = n`, is E0403. Use `if let` or `match` for those.
+The left side of `let` is a pattern too, but it must match **every** possible value. This is called being *irrefutable*. Examples are `let (a, _) = pair`, `let Point { x, .. } = p`, and a variant of an enum that has only one variant. A pattern that can fail, such as `let Circle(r) = s` or `let 1 = n`, is E0403. Use `if let` or `match` for those. (See [below](#patterns-in-let-exactly) for how this is decided.)
 
 ## Matching through references
 
@@ -120,4 +120,45 @@ impl Event {
 
 ## Exhaustiveness
 
-*Coming next:* the compiler will check that every `match` covers every possible value. Until then, a `match` where no arm matches panics at run time with "entered unreachable code".
+A `match` must cover every possible value of its scrutinee. If some value isn't matched by any arm, the program doesn't compile (E0401), and the error shows example values that are missing:
+
+```
+error[E0401]: non-exhaustive patterns: `Shape.Empty` not covered
+ --> main.fe:2:11
+  |
+2 |     match s {
+  |           ^ no arm matches these values
+  = hint: add arms for the missing cases, or a `_ =>` arm to match everything else
+```
+
+The check understands every pattern form. Enum variants, `true`/`false` and tuples combine as you would expect. Integer and `char` ranges are checked exactly: `0..=99` and `101..=255` on a `u8` leave out `100`. A missing integer range that reaches the end of the type is written open-ended, as in `..=-1` or `1..`.
+
+Arms with a guard don't count towards covering values, because the guard might be false. Add an unguarded arm for those values too:
+
+```ferro
+match c {
+    Red => 0
+    Green if fancy => 1
+    Green => 2      // needed: the guarded arm may not run
+    Blue => 3
+}
+```
+
+An enum with no variants has no values, so `match x {}` on one is complete.
+
+### Unreachable arms
+
+An arm that can never run, because the arms above it already match everything it matches, is reported with warning W0402. The program still compiles:
+
+```ferro
+match s {
+    _ => 0
+    Empty => 1      // warning[W0402]: unreachable pattern
+}
+```
+
+An `if let` or `while let` whose pattern always matches gets warning W0403: use a plain `let`, or `loop`, instead.
+
+### Patterns in `let`, exactly
+
+The same analysis decides whether a `let` pattern is irrefutable (E0403). So `let (true, n) | (false, n) = pair` is accepted: together the two alternatives match every pair.

@@ -16,8 +16,10 @@
 //!
 //! Each `expect-stderr` text must appear as a full line of stderr, in order.
 //!
-//! `tests/fail/*.fe`: must fail to compile with exactly the listed errors:
-//! `// error: E0201 @ 3` means error code E0201 with its primary label on line 3.
+//! `tests/fail/*.fe`: must produce exactly the listed errors and warnings:
+//! `// error: E0201 @ 3` means error code E0201 with its primary label on
+//! line 3, and `// warning: W0402 @ 7` a warning on line 7. A file with only
+//! warnings compiles. `tests/run` programs must compile without warnings.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -89,14 +91,19 @@ fn parse_expect(src: &str) -> Expect {
     }
 }
 
+/// The `// error:` and `// warning:` annotations, as (code, line).
 fn parse_errors(src: &str) -> Vec<(String, usize)> {
     let mut errors: Vec<(String, usize)> = src
         .lines()
-        .filter_map(|l| l.split_once("// error:").map(|(_, rest)| rest))
+        .filter_map(|l| {
+            l.split_once("// error:")
+                .or_else(|| l.split_once("// warning:"))
+                .map(|(_, rest)| rest)
+        })
         .map(|rest| {
             let (code, line) = rest
                 .split_once('@')
-                .expect("expected `// error: CODE @ LINE`");
+                .expect("expected `// error: CODE @ LINE` or `// warning: CODE @ LINE`");
             (
                 code.trim().to_string(),
                 line.trim().parse().expect("bad line number"),
@@ -118,7 +125,14 @@ fn run_one(path: &Path, out_dir: &Path, sanitize: bool, cc: &Option<String>) -> 
         cc: cc.clone(),
     };
     match ferro_driver::build_executable(&file, &exe, &opts, &mut Timings::default()) {
-        Ok(()) => {}
+        Ok(w) if w.is_empty() => {}
+        Ok(w) => {
+            return Err(format!(
+                "{}: unexpected warnings:\n{}",
+                file.name,
+                ferro_driver::render_diagnostics(&w, &file)
+            ));
+        }
         Err(BuildError::Compile(d)) => {
             return Err(format!(
                 "{}: failed to compile:\n{}",
@@ -213,17 +227,11 @@ fn fail_tests() {
         let expected = parse_errors(&file.text);
         assert!(
             !expected.is_empty(),
-            "{}: no `// error:` annotations",
+            "{}: no `// error:` or `// warning:` annotations",
             file.name
         );
         let diags = match ferro_driver::check(&file, &mut Timings::default()) {
-            Ok(_) => {
-                failures.push(format!(
-                    "{}: compiled successfully but errors were expected",
-                    file.name
-                ));
-                continue;
-            }
+            Ok(fe) => fe.warnings,
             Err(d) => d,
         };
         let mut got: Vec<(String, usize)> = diags
