@@ -37,10 +37,9 @@ $ ferro run fib.fe
 6. [Tuples](06-tuples.md): tuple values and types, `.0` access, destructuring with `let`
 7. [Structs and methods](07-structs-and-methods.md): declaring structs, literals, fields, `impl`, methods, `Self`
 8. [Enums](08-enums.md): declaring enums, variants with fields, building enum values
+9. [Pattern matching](09-pattern-matching.md): `match`, pattern forms, guards, `|`, `if let`, `while let`, patterns in `let`
 10. [The `ferro` tool](10-the-ferro-tool.md): `run`, `build`, `check`, and their flags
 11. [Error reference](11-errors.md): every compiler error code and what it means
-
-Chapter 9 (pattern matching) is being written as that feature lands.
 
 ## Status
 
@@ -55,7 +54,8 @@ Chapter 9 (pattern matching) is being written as that feature lands.
 | Overflow and division checks | Implemented |
 | Structs, methods, `impl`, `Self` | Implemented |
 | Enums with data | Implemented |
-| `match`, patterns, exhaustiveness checking | Planned (Plan 2) |
+| `match`, `if let`, `while let`, all pattern forms | Implemented |
+| Exhaustiveness and unreachable-arm checking | Planned (Plan 2) |
 | Ownership, borrows (`&T`, `&mut T`), `Box` | Planned (Plan 3) |
 | `String`, `Vec`, `Option`, `Result`, `?`, `for` | Planned (Plan 4) |
 | Traits, generics, closures | Planned (v0.2) |

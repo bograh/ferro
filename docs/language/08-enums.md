@@ -67,7 +67,17 @@ impl Shape {
 
 ## Using enum values
 
-You can't read a variant's fields with `.` (`s.r` is E0224), because the compiler can't know which variant `s` holds. To look inside an enum, use `match`, described in [chapter 9](09-pattern-matching.md).
+You can't read a variant's fields with `.` (`s.r` is E0224), because the compiler can't know which variant `s` holds. To look inside an enum, use `match` or `if let`, described in [chapter 9](09-pattern-matching.md):
+
+```ferro
+fn area(s: Shape) -> f64 {
+    match s {
+        Circle(r) => 3.14159 * r * r
+        Rect(w, h) => w * h
+        Empty => 0.0
+    }
+}
+```
 
 ## How enums are represented
 

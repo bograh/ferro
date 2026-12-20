@@ -7,7 +7,7 @@ use ferro_fir::*;
 
 mod types;
 
-use types::{c_type, field_name, int_c_type, write_value};
+use types::{c_type, field_name, int_c_type, variant_field_name, write_value};
 
 pub struct CodegenOptions {
     /// Panic on integer overflow (debug builds). When false, arithmetic wraps.
@@ -138,6 +138,9 @@ impl FnGen<'_> {
                     let _ = write!(out, ".{}", field_name(self.m, ty, *i));
                 }
                 Proj::Deref => out = format!("(*{out})"),
+                Proj::VariantField { variant, field } => {
+                    let _ = write!(out, ".{}", variant_field_name(self.m, ty, *variant, *field));
+                }
             }
             ty = project_ty(&self.m.tcx, ty, *proj).expect("projection checked by validate");
         }
@@ -190,6 +193,7 @@ impl FnGen<'_> {
                 let ops: Vec<String> = ops.iter().map(|o| self.operand(o)).collect();
                 format!("(({}){{ {} }})", c_type(self.m, *ty), ops.join(", "))
             }
+            Rvalue::Discriminant(place) => format!("{}.tag", self.place(place)),
             Rvalue::Variant(ty, v, ops) => {
                 let c_ty = c_type(self.m, *ty);
                 if ops.is_empty() {

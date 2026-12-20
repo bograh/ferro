@@ -528,6 +528,14 @@ impl Checker<'_> {
                         }
                     };
                     self.bind_pat(*pat, local_ty, *mutable);
+                    if local_ty != Ty::ERROR && !self.irrefutable(*pat) {
+                        let span = self.m.pat(*pat).span;
+                        self.err(
+                            Diagnostic::error("E0403", "refutable pattern in `let`")
+                                .primary(span, "this pattern doesn't match every value")
+                                .hint("use `if let` or `match` to handle the other cases"),
+                        );
+                    }
                 }
                 Stmt::Expr(e) => {
                     if self.expr(*e) == Ty::NEVER {
@@ -543,42 +551,6 @@ impl Checker<'_> {
         };
         self.scopes.pop();
         ty
-    }
-
-    /// Checks an irrefutable pattern against `ty` and brings its bindings
-    /// into the innermost scope.
-    pub(crate) fn bind_pat(&mut self, p: PatId, ty: Ty, mutable: bool) {
-        self.t.pat_ty[p.0 as usize] = ty;
-        match &self.m.pat(p).kind {
-            PatKind::Wild => {}
-            PatKind::Binding(name) => {
-                let local = self.new_local(*name, ty, mutable);
-                self.t.pat_local.insert(p, local);
-                self.scopes.last_mut().unwrap().insert(name.sym, local);
-            }
-            PatKind::Tuple(elems) => {
-                let elem_tys = match self.t.tcx.tuple_elems(ty) {
-                    Some(tys) if tys.len() == elems.len() => tys.to_vec(),
-                    _ => {
-                        if !matches!(ty, Ty::ERROR | Ty::NEVER) {
-                            let msg = format!(
-                                "expected `{}`, found a tuple pattern with {} element(s)",
-                                self.ty_name(ty),
-                                elems.len()
-                            );
-                            let span = self.m.pat(p).span;
-                            self.err(
-                                Diagnostic::error("E0202", "mismatched types").primary(span, msg),
-                            );
-                        }
-                        vec![Ty::ERROR; elems.len()]
-                    }
-                };
-                for (sub, sub_ty) in elems.iter().zip(elem_tys) {
-                    self.bind_pat(*sub, sub_ty, mutable);
-                }
-            }
-        }
     }
 }
 

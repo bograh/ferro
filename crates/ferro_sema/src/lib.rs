@@ -4,6 +4,7 @@
 mod check;
 mod expr;
 pub mod format;
+mod pat;
 mod tables;
 mod ty;
 

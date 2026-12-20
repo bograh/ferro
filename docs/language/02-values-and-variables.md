@@ -80,7 +80,7 @@ Every variable must be initialized when it is declared.
 let _ = compute()
 ```
 
-`_` is not a variable: you can't read it, and you can write `let _ = ...` as many times as you like. The left side of `let` is a *pattern*; `_` and a plain name are the two simplest patterns. More pattern forms come with tuples, structs and `match`.
+`_` is not a variable: you can't read it, and you can write `let _ = ...` as many times as you like. The left side of `let` is a *pattern*; `_` and a plain name are the two simplest patterns. Tuple and struct patterns can take a value apart; see [chapter 9](09-pattern-matching.md#patterns-in-let).
 
 ## Assignment
 

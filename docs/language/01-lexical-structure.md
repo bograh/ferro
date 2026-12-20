@@ -70,7 +70,7 @@ fn let var type struct enum impl match if else for in while loop
 break continue return true false self Self
 ```
 
-`enum`, `match`, `for` and `in` are reserved now and will be used by planned features. `mut` is not a keyword: it only appears in `&mut self`.
+`for` and `in` are reserved now and will be used by planned features. `mut` is not a keyword: it only appears in `&mut self`.
 
 ## Operators and punctuation
 

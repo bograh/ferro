@@ -45,7 +45,6 @@ pub(crate) fn field_name(m: &FirModule, ty: Ty, i: u32) -> String {
 
 /// The C member path of field `i` of variant `v` of the enum `ty`,
 /// relative to the enum value: `u.v1.f_w`.
-#[allow(dead_code)] // used by `match` lowering
 pub(crate) fn variant_field_name(m: &FirModule, ty: Ty, v: u32, i: u32) -> String {
     let TyKind::Adt(id) = m.tcx.kind(ty) else {
         unreachable!("variant field of a non-enum");

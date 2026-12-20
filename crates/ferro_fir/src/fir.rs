@@ -17,6 +17,9 @@ pub enum Proj {
     Field(u32),
     /// The value a reference points to.
     Deref,
+    /// Field `field` of variant `variant` of an enum. Only valid when the
+    /// enum holds that variant.
+    VariantField { variant: u32, field: u32 },
 }
 
 /// A memory location: a local, followed by projections into it
@@ -90,6 +93,8 @@ pub enum Rvalue {
     Variant(Ty, u32, Vec<Operand>),
     /// `&place` (`false`) or `&mut place` (`true`).
     Ref(bool, Place),
+    /// The index of the variant an enum place holds, as a `u32`.
+    Discriminant(Place),
 }
 
 #[derive(Clone, Debug)]
@@ -192,6 +197,10 @@ pub fn project_ty(tcx: &TyCtx, ty: Ty, p: Proj) -> Option<Ty> {
         (TyKind::Tuple(elems), Proj::Field(i)) => elems.get(i as usize).copied(),
         (TyKind::Adt(id), Proj::Field(i)) => tcx.adt(*id).fields().get(i as usize).map(|f| f.ty),
         (TyKind::Ref(_, inner), Proj::Deref) => Some(*inner),
+        (TyKind::Adt(id), Proj::VariantField { variant, field }) => {
+            let v = tcx.adt(*id).variants().get(variant as usize)?;
+            v.fields.get(field as usize).map(|f| f.ty)
+        }
         _ => None,
     }
 }

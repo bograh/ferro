@@ -53,9 +53,9 @@ The compiler reports as many independent errors as it can in one run.
 | E0217 | The number of placeholders doesn't match the number of arguments, or `panic` got more than one argument |
 | E0218 | Printing a type with `{}` that only supports `{:?}`, such as `()` |
 | E0219 | An operator applied to a type that doesn't support it, e.g. `true + true` or `-x` with `x: u8` |
-| E0221 | A struct literal that leaves out some fields |
-| E0223 | A struct literal that gives the same field twice |
-| E0224 | A field that doesn't exist, in a field access or a struct literal |
+| E0221 | A struct literal, or a struct pattern without `..`, that leaves out some fields |
+| E0223 | A struct literal or struct pattern that gives the same field twice |
+| E0224 | A field that doesn't exist, in a field access, struct literal or struct pattern |
 | E0225 | Calling a method or associated function that doesn't exist |
 | E0226 | An `as_` conversion that isn't allowed, e.g. `true.as_f64()` |
 | E0228 | A struct, or an enum variant, that declares the same field twice |
@@ -64,7 +64,7 @@ The compiler reports as many independent errors as it can in one run.
 | E0231 | A `self` parameter in a function outside an `impl` block |
 | E0232 | A method called on the type (`Counter.get()`), or an associated function called on a value (`c.new()`) |
 | E0233 | An enum that declares the same variant twice |
-| E0234 | A variant that doesn't exist, e.g. `Shape.Triangle` |
+| E0234 | A variant that doesn't exist, e.g. `Shape.Triangle`, in an expression or a pattern |
 | E0235 | A variant used in the wrong form: `Shape.Circle` without its fields, `Shape.Empty()` with parentheses, or a struct literal for an enum |
 | E0299 | A feature that isn't supported yet (e.g. string values) |
 
@@ -74,4 +74,14 @@ The compiler reports as many independent errors as it can in one run.
 |---|---|
 | E0302 | Calling a `&mut self` method on something you may not modify: a `let` variable, or `self` inside a `&self` method |
 
-The other ownership errors arrive with Plan 3. Pattern errors (E04xx) arrive with `match`.
+The other ownership errors arrive with Plan 3.
+
+## Patterns (E04xx)
+
+| Code | Meaning |
+|---|---|
+| E0403 | A `let` pattern that doesn't match every value, e.g. `let Circle(r) = s` |
+| E0404 | An or-pattern whose alternatives bind different variables, e.g. `A(x) \| B` |
+| E0405 | A variant pattern with the wrong number of fields, e.g. `Circle(a, b)` |
+| E0406 | A pattern that binds the same name twice, e.g. `(x, x)` |
+| E0407 | An empty range pattern (`10..=1`), or a range of `bool`s |

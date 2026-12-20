@@ -181,6 +181,49 @@ pub enum PatKind {
     Binding(Ident),
     /// `(p, q)`; `(p,)` is a one-element tuple pattern.
     Tuple(Vec<PatId>),
+    /// `1`, `-1`, `'a'`, `true`
+    Lit(PatLit),
+    /// `lo..=hi`, inclusive at both ends.
+    Range(PatLit, PatLit),
+    /// `V(p, ...)`, `E.V(p, ...)` or `E.V` (`args` is `None` without
+    /// parentheses). A bare `V` parses as a `Binding`; the type checker
+    /// decides whether it names a unit variant.
+    Variant {
+        enum_name: Option<Ident>,
+        name: Ident,
+        args: Option<Vec<PatId>>,
+    },
+    /// `Name { f: p, g, .. }`; the shorthand `g` is stored as `g: g`.
+    /// `rest` is true when `..` ends the field list.
+    Struct {
+        name: Ident,
+        fields: Vec<FieldPat>,
+        rest: bool,
+    },
+    /// `p | q | ...`
+    Or(Vec<PatId>),
+}
+
+/// A literal in a pattern. Integer literals carry their sign.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PatLit {
+    Int(i128),
+    Char(char),
+    Bool(bool),
+}
+
+#[derive(Debug)]
+pub struct FieldPat {
+    pub name: Ident,
+    pub pat: PatId,
+}
+
+/// `pat if guard => body` in a `match`.
+#[derive(Debug)]
+pub struct Arm {
+    pub pat: PatId,
+    pub guard: Option<ExprId>,
+    pub body: ExprId,
 }
 
 #[derive(Debug)]
@@ -216,7 +259,13 @@ pub enum ExprKind {
     TupleField(ExprId, u32, Span),
     /// `if cond { then } else <else>` where `else` is a `Block` or `If` expr.
     If(ExprId, Block, Option<ExprId>),
+    /// `if let pat = scrutinee { then } else <else>`
+    IfLet(PatId, ExprId, Block, Option<ExprId>),
     While(ExprId, Block),
+    /// `while let pat = scrutinee { body }`
+    WhileLet(PatId, ExprId, Block),
+    /// `match scrutinee { arms }`
+    Match(ExprId, Vec<Arm>),
     Loop(Block),
     Block(Block),
     Break(Option<ExprId>),

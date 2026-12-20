@@ -314,6 +314,22 @@ impl TyCtx {
         }
     }
 
+    /// True for types whose values are copied rather than moved: scalars,
+    /// `()`, and tuples made only of such types.
+    pub fn is_copy(&self, ty: Ty) -> bool {
+        match self.kind(ty) {
+            TyKind::Int(_)
+            | TyKind::Float(_)
+            | TyKind::Bool
+            | TyKind::Char
+            | TyKind::Unit
+            | TyKind::Never
+            | TyKind::Error => true,
+            TyKind::Tuple(elems) => elems.iter().all(|t| self.is_copy(*t)),
+            TyKind::Adt(_) | TyKind::Ref(..) => false,
+        }
+    }
+
     pub fn is_int(&self, ty: Ty) -> bool {
         self.int_ty(ty).is_some()
     }

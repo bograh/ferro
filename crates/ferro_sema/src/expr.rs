@@ -129,24 +129,13 @@ impl Checker<'_> {
             ExprKind::If(cond, then, els) => {
                 self.expect(*cond, Ty::BOOL);
                 let then_ty = self.block(then, expected);
-                match els {
-                    Some(els) => {
-                        let hint = if then_ty == Ty::NEVER {
-                            expected
-                        } else {
-                            Some(then_ty)
-                        };
-                        let else_ty = self.expr_with(*els, hint);
-                        let span = self.span(*els);
-                        self.join(then_ty, else_ty, span)
-                    }
-                    None => {
-                        let span = then.tail.map(|t| self.span(t)).unwrap_or(then.span);
-                        self.coerce(then_ty, Ty::UNIT, span);
-                        Ty::UNIT
-                    }
-                }
+                self.if_else_ty(then, then_ty, *els, expected)
             }
+            ExprKind::IfLet(pat, scrut, then, els) => {
+                self.if_let(*pat, *scrut, then, *els, expected)
+            }
+            ExprKind::WhileLet(pat, scrut, body) => self.while_let(*pat, *scrut, body),
+            ExprKind::Match(scrut, arms) => self.match_expr(*scrut, arms, expected),
             ExprKind::While(cond, body) => {
                 self.expect(*cond, Ty::BOOL);
                 self.loops.push(LoopCx {
@@ -194,6 +183,35 @@ impl Checker<'_> {
                 Ty::NEVER
             }
             ExprKind::Error => Ty::ERROR,
+        }
+    }
+
+    /// The type of an `if` (or `if let`) whose then-block has type
+    /// `then_ty`: both branches must agree, and without `else` the
+    /// then-block must be `()`.
+    pub(crate) fn if_else_ty(
+        &mut self,
+        then: &Block,
+        then_ty: Ty,
+        els: Option<ExprId>,
+        expected: Option<Ty>,
+    ) -> Ty {
+        match els {
+            Some(els) => {
+                let hint = if then_ty == Ty::NEVER {
+                    expected
+                } else {
+                    Some(then_ty)
+                };
+                let else_ty = self.expr_with(els, hint);
+                let span = self.span(els);
+                self.join(then_ty, else_ty, span)
+            }
+            None => {
+                let span = then.tail.map(|t| self.span(t)).unwrap_or(then.span);
+                self.coerce(then_ty, Ty::UNIT, span);
+                Ty::UNIT
+            }
         }
     }
 

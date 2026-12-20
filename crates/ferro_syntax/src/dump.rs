@@ -147,6 +147,44 @@ impl Dumper<'_> {
                 parts.extend(elems.iter().map(|p| self.pat(*p)));
                 format!("({})", parts.join(" "))
             }
+            PatKind::Lit(l) => lit(*l),
+            PatKind::Range(lo, hi) => format!("{}..={}", lit(*lo), lit(*hi)),
+            PatKind::Variant {
+                enum_name,
+                name,
+                args,
+            } => {
+                let mut head = String::new();
+                if let Some(e) = enum_name {
+                    head = format!("{}.", self.name(e.sym));
+                }
+                head.push_str(self.name(name.sym));
+                match args {
+                    None => head,
+                    Some(args) => {
+                        let mut parts = vec![head];
+                        parts.extend(args.iter().map(|p| self.pat(*p)));
+                        format!("({})", parts.join(" "))
+                    }
+                }
+            }
+            PatKind::Struct { name, fields, rest } => {
+                let mut parts = vec![format!("struct {}", self.name(name.sym))];
+                parts.extend(
+                    fields
+                        .iter()
+                        .map(|f| format!("({} {})", self.name(f.name.sym), self.pat(f.pat))),
+                );
+                if *rest {
+                    parts.push("..".to_string());
+                }
+                format!("({})", parts.join(" "))
+            }
+            PatKind::Or(alts) => {
+                let mut parts = vec!["|".to_string()];
+                parts.extend(alts.iter().map(|p| self.pat(*p)));
+                format!("({})", parts.join(" "))
+            }
         }
     }
 
@@ -208,6 +246,39 @@ impl Dumper<'_> {
                 ),
                 None => format!("(if {} {})", self.expr(*c), self.block(then)),
             },
+            ExprKind::IfLet(p, scrut, then, els) => {
+                let head = format!(
+                    "if-let {} {} {}",
+                    self.pat(*p),
+                    self.expr(*scrut),
+                    self.block(then)
+                );
+                match els {
+                    Some(e) => format!("({head} {})", self.expr(*e)),
+                    None => format!("({head})"),
+                }
+            }
+            ExprKind::WhileLet(p, scrut, body) => format!(
+                "(while-let {} {} {})",
+                self.pat(*p),
+                self.expr(*scrut),
+                self.block(body)
+            ),
+            ExprKind::Match(scrut, arms) => {
+                let mut parts = vec![format!("match {}", self.expr(*scrut))];
+                for arm in arms {
+                    let guard = arm
+                        .guard
+                        .map(|g| format!(" if {}", self.expr(g)))
+                        .unwrap_or_default();
+                    parts.push(format!(
+                        "({}{guard} => {})",
+                        self.pat(arm.pat),
+                        self.expr(arm.body)
+                    ));
+                }
+                format!("({})", parts.join(" "))
+            }
             ExprKind::While(c, body) => format!("(while {} {})", self.expr(*c), self.block(body)),
             ExprKind::Loop(body) => format!("(loop {})", self.block(body)),
             ExprKind::Block(b) => self.block(b),
@@ -222,5 +293,13 @@ impl Dumper<'_> {
             },
             ExprKind::Error => "<error>".to_string(),
         }
+    }
+}
+
+fn lit(l: PatLit) -> String {
+    match l {
+        PatLit::Int(v) => v.to_string(),
+        PatLit::Char(c) => format!("{c:?}"),
+        PatLit::Bool(b) => b.to_string(),
     }
 }

@@ -137,6 +137,16 @@ impl Validator<'_> {
                 }
                 Ok(*ty)
             }
+            Rvalue::Discriminant(place) => {
+                let ty = self.place_ty(place)?;
+                match self.m.tcx.adt_of(ty) {
+                    Some((_, def)) if def.is_enum() => Ok(Ty::U32),
+                    _ => Err(format!(
+                        "discriminant of `{}`, which is not an enum",
+                        self.ty_name(ty)
+                    )),
+                }
+            }
             Rvalue::Variant(ty, v, ops) => {
                 let Some(fields) = variant_field_tys(&self.m.tcx, *ty, *v) else {
                     return Err(format!("`{}` has no variant {v}", self.ty_name(*ty)));

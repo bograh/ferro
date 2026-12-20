@@ -13,6 +13,9 @@ pub fn place(p: &Place) -> String {
                 let _ = write!(out, ".{i}");
             }
             Proj::Deref => out = format!("(*{out})"),
+            Proj::VariantField { variant, field } => {
+                let _ = write!(out, ".v{variant}.{field}");
+            }
         }
     }
     out
@@ -52,6 +55,7 @@ fn rvalue(m: &FirModule, rv: &Rvalue) -> String {
             let ops: Vec<String> = ops.iter().map(operand).collect();
             format!("{name}({})", ops.join(", "))
         }
+        Rvalue::Discriminant(p) => format!("discriminant({})", place(p)),
         Rvalue::Use(op) => operand(op),
         Rvalue::Binary(op, a, b) => format!("{} {} {}", operand(a), op.as_str(), operand(b)),
         Rvalue::Unary(op, a) => format!("{}{}", op.as_str(), operand(a)),
@@ -247,6 +251,72 @@ fn main() -> () {
     branch _3 -> bb2, bb3
   bb7:
     return
+}
+";
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn match_tests_arms_in_order() {
+        let src = "type E enum { A(x: int), B }
+fn f(e: E) -> int {
+    match e {
+        A(1) | B => 0
+        A(n) if n > 5 => n
+        _ => 2
+    }
+}
+fn main() {}";
+        let got = pretty(src, 0);
+        let expected = "\
+fn f(_1: E) -> i64 {
+    let _2: u32
+    let _3: bool
+    let _4: bool
+    let _5: u32
+    let _6: bool
+    let _7: u32
+    let _8: bool
+    let _9: i64 // n
+    let _10: bool
+    let _11: i64
+  bb0:
+    _2 = discriminant(_1)
+    _3 = _2 == 0
+    branch _3 -> bb5, bb4
+  bb1:
+    return
+  bb2:
+    _7 = discriminant(_1)
+    _8 = _7 == 0
+    branch _8 -> bb9, bb8
+  bb3:
+    _0 = 0
+    goto bb1
+  bb4:
+    _5 = discriminant(_1)
+    _6 = _5 == 1
+    branch _6 -> bb7, bb2
+  bb5:
+    _4 = _1.v0.0 == 1
+    branch _4 -> bb6, bb4
+  bb6:
+    goto bb3
+  bb7:
+    goto bb3
+  bb8:
+    _0 = 2
+    goto bb1
+  bb9:
+    _9 = _1.v0.0
+    _11 = _9
+    _10 = _11 > 5
+    branch _10 -> bb10, bb8
+  bb10:
+    _0 = _9
+    goto bb1
+  bb11:
+    unreachable
 }
 ";
         assert_eq!(got, expected);

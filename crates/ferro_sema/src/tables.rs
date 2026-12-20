@@ -111,6 +111,9 @@ pub struct Tables {
     pub variant: HashMap<ExprId, (Ty, u32)>,
     /// Type of every pattern, indexed by `PatId`.
     pub pat_ty: Vec<Ty>,
+    /// The variant matched by each variant pattern (including a bare name
+    /// that resolved to a unit variant).
+    pub pat_variant: HashMap<PatId, u32>,
     /// The local introduced by each binding pattern.
     pub pat_local: HashMap<PatId, LocalId>,
     /// Parsed format string of each `print`/`println`/`eprintln` call, keyed by the call.

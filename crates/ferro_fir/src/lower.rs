@@ -10,10 +10,12 @@ use std::collections::HashMap;
 
 use ferro_diag::Span;
 use ferro_sema::{Builtin, FnId, LocalId, MethodRes, Res, Tables};
-use ferro_syntax::ast::{self, ExprId, ExprKind, Module, PatId, PatKind, ReceiverKind};
+use ferro_syntax::ast::{self, ExprId, ExprKind, Module, ReceiverKind};
 use ferro_syntax::{Interner, Symbol};
 
 use crate::fir::*;
+
+mod pat;
 
 pub fn lower_module(m: &Module, t: &Tables, interner: &Interner) -> FirModule {
     let fns = (0..t.fns.len())
@@ -170,48 +172,6 @@ impl<'a> FnLowerer<'a> {
             None => {
                 if self.place_is_unit(dest) {
                     self.assign_unit(dest, b.span);
-                }
-            }
-        }
-    }
-
-    fn lower_let(&mut self, pat: PatId, init: ExprId) {
-        if let PatKind::Binding(_) = self.m.pat(pat).kind {
-            // Common case: evaluate straight into the new variable.
-            let local = self.binding_local(pat);
-            self.lower_into(&local, init);
-            return;
-        }
-        let tmp = self.temp(self.t.ty(init));
-        self.lower_into(&tmp, init);
-        self.bind_irrefutable(pat, &tmp);
-    }
-
-    /// Creates the FIR local for a binding pattern.
-    fn binding_local(&mut self, pat: PatId) -> Place {
-        let PatKind::Binding(name) = self.m.pat(pat).kind else {
-            unreachable!("binding_local on a non-binding pattern")
-        };
-        let id = self.t.pat_local[&pat];
-        let ty = self.t.local(id).ty;
-        let name = self.interner.get(name.sym).to_string();
-        let local = self.new_local(ty, Some(name));
-        self.local_map.insert(id, local);
-        Place::local(local)
-    }
-
-    /// Binds the variables of an irrefutable pattern to the parts of `place`.
-    fn bind_irrefutable(&mut self, pat: PatId, place: &Place) {
-        let span = self.m.pat(pat).span;
-        match &self.m.pat(pat).kind {
-            PatKind::Wild => {}
-            PatKind::Binding(_) => {
-                let local = self.binding_local(pat);
-                self.assign(&local, Rvalue::Use(Operand::Copy(place.clone())), span);
-            }
-            PatKind::Tuple(elems) => {
-                for (i, sub) in elems.iter().enumerate() {
-                    self.bind_irrefutable(*sub, &place.project(Proj::Field(i as u32)));
                 }
             }
         }
@@ -431,6 +391,13 @@ impl<'a> FnLowerer<'a> {
                 }
                 self.goto(join);
                 self.switch_to(join);
+            }
+            ExprKind::Match(scrut, arms) => self.lower_match(dest, *scrut, arms),
+            ExprKind::IfLet(pat, scrut, then, els) => {
+                self.lower_if_let(dest, *pat, *scrut, then, *els)
+            }
+            ExprKind::WhileLet(pat, scrut, body) => {
+                self.lower_while_let(dest, span, *pat, *scrut, body)
             }
             ExprKind::While(cond, body) => {
                 let head = self.new_block();

@@ -66,6 +66,11 @@ impl Parser<'_> {
         self.tokens[self.pos].span
     }
 
+    /// The span of the last token consumed.
+    fn prev_span(&self) -> Span {
+        self.tokens[self.pos.saturating_sub(1)].span
+    }
+
     fn bump(&mut self) -> Token {
         let tok = self.tokens[self.pos].clone();
         if tok.kind != TokenKind::Eof {
@@ -568,7 +573,27 @@ impl Parser<'_> {
         Some((items, trailing_comma, end))
     }
 
+    /// A pattern, including `p | q` alternatives.
     fn parse_pattern(&mut self) -> Option<PatId> {
+        let first = self.parse_pattern_alt()?;
+        if !self.at(&TokenKind::Pipe) {
+            return Some(first);
+        }
+        let mut alts = vec![first];
+        while self.eat(&TokenKind::Pipe) {
+            self.skip_newlines();
+            alts.push(self.parse_pattern_alt()?);
+        }
+        let span = self
+            .module
+            .pat(first)
+            .span
+            .to(self.module.pat(*alts.last().unwrap()).span);
+        Some(self.module.alloc_pat(PatKind::Or(alts), span))
+    }
+
+    /// One alternative of a pattern (no top-level `|`).
+    fn parse_pattern_alt(&mut self) -> Option<PatId> {
         let span = self.peek_span();
         match *self.peek() {
             TokenKind::LParen => {
@@ -578,20 +603,203 @@ impl Parser<'_> {
                 }
                 Some(self.module.alloc_pat(PatKind::Tuple(elems), span.to(end)))
             }
-            TokenKind::Ident(sym) => {
-                self.bump();
-                let kind = if sym == self.underscore {
-                    PatKind::Wild
-                } else {
-                    PatKind::Binding(Ident { sym, span })
-                };
-                Some(self.module.alloc_pat(kind, span))
+            TokenKind::Ident(_) | TokenKind::SelfType => self.parse_named_pattern(),
+            TokenKind::Int(_)
+            | TokenKind::Minus
+            | TokenKind::Char(_)
+            | TokenKind::True
+            | TokenKind::False => {
+                let lo = self.parse_pat_lit()?;
+                if !self.eat(&TokenKind::DotDotEq) {
+                    let span = span.to(self.prev_span());
+                    return Some(self.module.alloc_pat(PatKind::Lit(lo), span));
+                }
+                let hi = self.parse_pat_lit()?;
+                let span = span.to(self.prev_span());
+                Some(self.module.alloc_pat(PatKind::Range(lo, hi), span))
             }
             _ => {
                 self.error_expected("a pattern");
                 None
             }
         }
+    }
+
+    /// `-1`, `'a'`, `true` in a pattern.
+    fn parse_pat_lit(&mut self) -> Option<PatLit> {
+        let negative = self.eat(&TokenKind::Minus);
+        let lit = match *self.peek() {
+            TokenKind::Int(v) => PatLit::Int(if negative { -(v as i128) } else { v as i128 }),
+            TokenKind::Char(c) if !negative => PatLit::Char(c),
+            TokenKind::True if !negative => PatLit::Bool(true),
+            TokenKind::False if !negative => PatLit::Bool(false),
+            _ => {
+                let what = if negative {
+                    "an integer literal"
+                } else {
+                    "an integer, character or `bool` literal"
+                };
+                self.error_expected(what);
+                return None;
+            }
+        };
+        self.bump();
+        Some(lit)
+    }
+
+    /// Patterns that start with a name: `_`, `x`, `V(..)`, `E.V`, `E.V(..)`
+    /// and `S { .. }`.
+    fn parse_named_pattern(&mut self) -> Option<PatId> {
+        let first = self.pattern_name()?;
+        if first.sym == self.underscore {
+            return Some(self.module.alloc_pat(PatKind::Wild, first.span));
+        }
+        match self.peek() {
+            TokenKind::LParen => {
+                let (args, _, end) = self.parse_parenthesized(Self::parse_pattern)?;
+                let kind = PatKind::Variant {
+                    enum_name: None,
+                    name: first,
+                    args: Some(args),
+                };
+                Some(self.module.alloc_pat(kind, first.span.to(end)))
+            }
+            TokenKind::Dot => {
+                self.bump();
+                let name = self.expect_ident("a variant name")?;
+                let (args, end) = if self.at(&TokenKind::LParen) {
+                    let (args, _, end) = self.parse_parenthesized(Self::parse_pattern)?;
+                    (Some(args), end)
+                } else {
+                    (None, name.span)
+                };
+                let kind = PatKind::Variant {
+                    enum_name: Some(first),
+                    name,
+                    args,
+                };
+                Some(self.module.alloc_pat(kind, first.span.to(end)))
+            }
+            TokenKind::LBrace => self.parse_struct_pattern(first),
+            _ => Some(self.module.alloc_pat(PatKind::Binding(first), first.span)),
+        }
+    }
+
+    /// An identifier, or `Self` as a type name, at the start of a pattern.
+    fn pattern_name(&mut self) -> Option<Ident> {
+        if self.at(&TokenKind::SelfType) {
+            let span = self.bump().span;
+            return Some(Ident {
+                sym: self.self_type,
+                span,
+            });
+        }
+        self.expect_ident("a pattern")
+    }
+
+    /// `Name { f: p, g, .. }` after `Name`.
+    fn parse_struct_pattern(&mut self, name: Ident) -> Option<PatId> {
+        self.expect(TokenKind::LBrace)?;
+        let mut fields = vec![];
+        let mut rest = false;
+        loop {
+            self.skip_newlines();
+            if self.at(&TokenKind::RBrace) {
+                break;
+            }
+            if self.eat(&TokenKind::DotDot) {
+                rest = true;
+                self.skip_newlines();
+                break;
+            }
+            let field = self.expect_ident("a field name")?;
+            let pat = if self.eat(&TokenKind::Colon) {
+                self.parse_pattern()?
+            } else {
+                self.module.alloc_pat(PatKind::Binding(field), field.span)
+            };
+            fields.push(FieldPat { name: field, pat });
+            self.skip_newlines();
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        let end = self.expect(TokenKind::RBrace)?;
+        let kind = PatKind::Struct { name, fields, rest };
+        Some(self.module.alloc_pat(kind, name.span.to(end)))
+    }
+
+    /// `match scrutinee { pat [if guard] => body ... }`; arms are separated
+    /// by newlines or commas.
+    fn parse_match(&mut self) -> Option<ExprId> {
+        let start = self.bump().span; // match
+        let scrut = self.parse_cond()?;
+        self.expect(TokenKind::LBrace)?;
+        let arms = self.with_struct_lits(true, |p| {
+            let mut arms = vec![];
+            loop {
+                while p.eat(&TokenKind::Newline) || p.eat(&TokenKind::Comma) {}
+                if p.at(&TokenKind::RBrace) {
+                    break;
+                }
+                let Some(arm) = p.parse_arm() else {
+                    // Skip the rest of the `match` so the error doesn't
+                    // cascade into the enclosing block.
+                    p.skip_to_close_brace();
+                    break;
+                };
+                arms.push(arm);
+                if !matches!(
+                    p.peek(),
+                    TokenKind::Newline | TokenKind::Comma | TokenKind::RBrace
+                ) {
+                    // Report it and carry on with the next arm.
+                    p.error_expected("a newline, `,` or `}` after the match arm");
+                }
+            }
+            Some(arms)
+        })?;
+        let end = self.expect(TokenKind::RBrace)?;
+        Some(self.alloc(ExprKind::Match(scrut, arms), start.to(end)))
+    }
+
+    /// `pat [if guard] => body`
+    fn parse_arm(&mut self) -> Option<Arm> {
+        let pat = self.parse_pattern()?;
+        let guard = if self.eat(&TokenKind::If) {
+            Some(self.parse_expr()?)
+        } else {
+            None
+        };
+        self.expect(TokenKind::FatArrow)?;
+        self.skip_newlines();
+        let body = self.parse_expr()?;
+        Some(Arm { pat, guard, body })
+    }
+
+    /// Skips tokens up to (not including) the `}` that closes the current
+    /// brace level.
+    fn skip_to_close_brace(&mut self) {
+        let mut depth = 0;
+        loop {
+            match self.peek() {
+                TokenKind::LBrace => depth += 1,
+                TokenKind::RBrace if depth == 0 => return,
+                TokenKind::RBrace => depth -= 1,
+                TokenKind::Eof => return,
+                _ => {}
+            }
+            self.bump();
+        }
+    }
+
+    /// `let pat = scrutinee` after `if` or `while`.
+    fn parse_let_cond(&mut self) -> Option<(PatId, ExprId)> {
+        self.expect(TokenKind::Let)?;
+        let pat = self.parse_pattern()?;
+        self.expect(TokenKind::Eq)?;
+        let scrut = self.parse_cond()?;
+        Some((pat, scrut))
     }
 
     // ----- expressions ---------------------------------------------------
@@ -728,6 +936,14 @@ impl Parser<'_> {
                 return Some(self.alloc(ExprKind::Block(block), span));
             }
             TokenKind::If => return self.parse_if(),
+            TokenKind::Match => return self.parse_match(),
+            TokenKind::While if self.peek_at(1) == &TokenKind::Let => {
+                self.bump();
+                let (pat, scrut) = self.parse_let_cond()?;
+                let body = self.parse_block()?;
+                let span = span.to(body.span);
+                return Some(self.alloc(ExprKind::WhileLet(pat, scrut, body), span));
+            }
             TokenKind::While => {
                 self.bump();
                 let cond = self.parse_cond()?;
@@ -843,7 +1059,12 @@ impl Parser<'_> {
 
     fn parse_if(&mut self) -> Option<ExprId> {
         let start = self.bump().span; // if
-        let cond = self.parse_cond()?;
+        // `Ok(cond)` for `if cond`, `Err((pat, scrutinee))` for `if let`.
+        let head = if self.at(&TokenKind::Let) {
+            Err(self.parse_let_cond()?)
+        } else {
+            Ok(self.parse_cond()?)
+        };
         let then = self.parse_block()?;
         let mut end = then.span;
         // Allow `else` on the line after the closing `}`.
@@ -863,7 +1084,11 @@ impl Parser<'_> {
             self.pos = save;
             None
         };
-        Some(self.alloc(ExprKind::If(cond, then, els), start.to(end)))
+        let kind = match head {
+            Ok(cond) => ExprKind::If(cond, then, els),
+            Err((pat, scrut)) => ExprKind::IfLet(pat, scrut, then, els),
+        };
+        Some(self.alloc(kind, start.to(end)))
     }
 }
 
@@ -992,6 +1217,41 @@ mod tests {
             ok("fn f(p: (int, (bool, u8)), q: (int,), r: (int)) {}"),
             "(fn f (p: (int, (bool, u8)) q: (int,) r: int) (block))"
         );
+    }
+
+    #[test]
+    fn patterns() {
+        assert_eq!(
+            body("let (a, _, Point { x, y: 0, .. }) = t"),
+            "(block (let (tuple a _ (struct Point (x x) (y 0) ..)) t))"
+        );
+        assert_eq!(
+            body(
+                "match s {\n  Circle(r) => r\n  Shape.Rect(w, _) if w > 0.0 => w,\n  Shape.Empty | Other => 0.0\n}"
+            ),
+            "(block => (match s ((Circle r) => r) ((Shape.Rect w _) if (> w 0.0) => w) ((| Shape.Empty Other) => 0.0)))"
+        );
+        assert_eq!(
+            body("match n { -5..=-1 => 1, 0 => 2, 'a'..='z' | true => 3, _ => {\n 4\n } }"),
+            "(block => (match n (-5..=-1 => 1) (0 => 2) ((| 'a'..='z' true) => 3) (_ => (block => 4))))"
+        );
+        // The scrutinee can't be a struct literal; `{` starts the arms.
+        assert_eq!(
+            body("match p { Point { x, .. } => x }"),
+            "(block => (match p ((struct Point (x x) ..) => x)))"
+        );
+        assert_eq!(
+            body("if let Some(x) = o { x } else if let None = o { 0 } else { 1 }"),
+            "(block => (if-let (Some x) o (block => x) (if-let None o (block => 0) (block => 1))))"
+        );
+        assert_eq!(
+            body("while let Cons(h, _) = l { }"),
+            "(block => (while-let (Cons h _) l (block)))"
+        );
+        let (_, codes) = parse_str("fn f() { match x { 1.5 => 0 } }");
+        assert_eq!(codes, vec!["E0101"]);
+        let (_, codes) = parse_str("fn f() { match x { 1 => 0 2 => 1 } }");
+        assert_eq!(codes, vec!["E0101"]);
     }
 
     #[test]

@@ -68,4 +68,6 @@ fn check(n: int) -> int {
 let x = if ok { 1 } else { return 0 }
 ```
 
-*Planned:* `for` loops over ranges and collections (Plan 4), and `match` (Plan 2).
+`match`, `if let` and `while let` are described in [chapter 9](09-pattern-matching.md).
+
+*Planned:* `for` loops over ranges and collections (Plan 4).
