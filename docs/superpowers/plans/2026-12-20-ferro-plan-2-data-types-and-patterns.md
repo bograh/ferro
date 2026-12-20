@@ -57,7 +57,7 @@ A refactor that the rest of the plan builds on, with one small feature (`let _ =
 - **Function ids independent of items.** `FnInfo.source: FnSource` says where a function is declared. Task 5 adds `FnSource::Method` for functions inside `impl` blocks.
 - **Patterns.** The AST gets a pattern arena (`PatId`), and `let` binds a pattern instead of a name. This task has `_` and plain names; Task 3 adds tuples, Task 7 the rest.
 - **FIR validator.** `ferro_fir::validate` type-checks every statement and terminator. The driver runs it in debug builds and treats a failure as an internal compiler error. Every later task's lowering is checked by it.
-- **Faster harness.** Test programs run on parallel threads, and a compiler panic is reported as that file's failure instead of aborting the whole run.
+- **Faster harness.** Test programs run on parallel threads. (Reporting a compiler panic as that file's failure, instead of failing the whole run, comes in Task 5.)
 
 **Files:**
 - Modify: `crates/ferro_codegen_c/src/lib.rs`
@@ -8587,6 +8587,7 @@ Adds `impl Name { fn ... }`.
 - **`Self`** names the `impl` type in signatures, struct literals and paths (`Self.new()`).
 - **References** exist only as receivers for now: `TyKind::Ref(mutable, Ty)`, with field access through them (auto-deref). `&T` parameters and `&x` expressions come with ownership in Plan 3.
 - **Symbols:** each FIR function has a unique C symbol: `f_<name>` for free functions and `m<adt>_<name>` for methods.
+- **Harness:** a compiler panic while building one test program is caught (`catch_unwind`) and reported as that file's failure, instead of stopping every worker.
 
 **Files:**
 - Modify: `crates/ferro_codegen_c/src/lib.rs`
