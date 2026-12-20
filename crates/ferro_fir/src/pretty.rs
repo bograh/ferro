@@ -289,7 +289,7 @@ fn f(_1: E) -> i64 {
   bb2:
     _7 = discriminant(_1)
     _8 = _7 == 0
-    branch _8 -> bb9, bb8
+    branch _8 -> bb10, bb8
   bb3:
     _0 = 0
     goto bb1
@@ -308,13 +308,13 @@ fn f(_1: E) -> i64 {
     _0 = 2
     goto bb1
   bb9:
+    _0 = _9
+    goto bb1
+  bb10:
     _9 = _1.v0.0
     _11 = _9
     _10 = _11 > 5
-    branch _10 -> bb10, bb8
-  bb10:
-    _0 = _9
-    goto bb1
+    branch _10 -> bb9, bb8
   bb11:
     unreachable
 }

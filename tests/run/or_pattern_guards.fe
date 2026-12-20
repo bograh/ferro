@@ -1,0 +1,40 @@
+// A guard on an or-pattern is tried once per matching alternative, as in
+// Rust: if it fails for one alternative, the later ones are tried.
+type Ev enum { A(x: int), B(x: int), C }
+
+fn pick(t: (int, int)) -> int {
+    match t {
+        (x, _) | (_, x) if x > 1 => x
+        _ => 0
+    }
+}
+
+fn nested(p: (Ev, Ev)) -> int {
+    match p {
+        (A(x) | B(x), _) | (_, A(x) | B(x)) if x > 1 => x
+        (C, C) => -2
+        _ => -1
+    }
+}
+
+fn count(t: (int, int, int)) -> int {
+    var calls = 0
+    let r = match t {
+        (x, _, _) | (_, x, _) | (_, _, x) if { calls += 1; x == 3 } => x * 10
+        _ => 0
+    }
+    r + calls
+}
+
+fn main() {
+    println("{} {} {}", pick((1, 2)), pick((5, 2)), pick((0, 1)))
+    println("{} {}", nested((Ev.A(1), Ev.B(7))), nested((Ev.B(4), Ev.C)))
+    println("{} {}", nested((Ev.A(0), Ev.C)), nested((Ev.C, Ev.C)))
+    println("{} {} {}", count((3, 0, 0)), count((0, 0, 3)), count((0, 0, 0)))
+}
+
+// expect:
+// 2 5 0
+// 7 4
+// -1 -2
+// 31 33 3

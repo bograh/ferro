@@ -538,10 +538,15 @@ impl<'a> FnLowerer<'a> {
                 self.assign(&tmp, Rvalue::Ref(wanted_mut, place), span);
                 Operand::Copy(tmp)
             }
+            // A value receiver is read before the arguments are evaluated,
+            // so copy it into a temporary (`b.sum(b.bump())`).
             (ReceiverKind::Value, Some(_)) => {
-                Operand::Copy(self.place_of(recv).project(Proj::Deref))
+                let place = self.place_of(recv).project(Proj::Deref);
+                let tmp = self.temp(param_ty);
+                self.assign(&tmp, Rvalue::Use(Operand::Copy(place)), span);
+                Operand::Copy(tmp)
             }
-            (ReceiverKind::Value, None) => self.operand(recv),
+            (ReceiverKind::Value, None) => self.stable_operand(recv),
         }
     }
 

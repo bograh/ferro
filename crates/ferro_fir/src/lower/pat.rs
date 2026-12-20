@@ -11,7 +11,11 @@ use ferro_syntax::ast::{self, Arm, ExprId, PatId, PatKind, PatLit};
 use super::FnLowerer;
 use crate::fir::*;
 
-impl FnLowerer<'_> {
+/// Called once a guarded arm's pattern has matched, in the matched block,
+/// with the block to go to if the guard fails. It must end the block.
+type OnMatch<'k, 'a> = dyn FnMut(&mut FnLowerer<'a>, BlockId) + 'k;
+
+impl<'a> FnLowerer<'a> {
     pub(super) fn lower_let(&mut self, pat: PatId, init: ExprId) {
         if let PatKind::Binding(_) = self.m.pat(pat).kind
             && !self.t.pat_variant.contains_key(&pat)
@@ -32,16 +36,23 @@ impl FnLowerer<'_> {
         let join = self.new_block();
         for arm in arms {
             let next = self.new_block();
-            self.match_pat(arm.pat, place.clone(), Some(next));
-            if let Some(guard) = arm.guard {
-                let cond = self.operand(guard);
-                let body_bb = self.new_block();
-                self.terminate(Terminator::Branch {
-                    cond,
-                    then_bb: body_bb,
-                    else_bb: next,
-                });
-                self.switch_to(body_bb);
+            match arm.guard {
+                None => self.match_pat(arm.pat, place.clone(), Some(next)),
+                Some(guard) => {
+                    // The guard runs once per alternative of an or-pattern
+                    // that matches; if it fails, the next alternative is
+                    // tried, as in Rust. The body is lowered once.
+                    let body_bb = self.new_block();
+                    self.match_pats_then(vec![(arm.pat, place.clone())], next, &mut |s, fail| {
+                        let cond = s.operand(guard);
+                        s.terminate(Terminator::Branch {
+                            cond,
+                            then_bb: body_bb,
+                            else_bb: fail,
+                        });
+                    });
+                    self.switch_to(body_bb);
+                }
             }
             self.lower_into(dest, arm.body);
             self.goto(join);
@@ -146,19 +157,91 @@ impl FnLowerer<'_> {
     /// Tests `pat` against `place`, jumping to `fail` if it doesn't match,
     /// and assigns its bindings. Continues in the block where it matched.
     /// `fail` is `None` for irrefutable patterns, which need no tests.
-    fn match_pat(&mut self, pat: PatId, mut place: Place, fail: Option<BlockId>) {
-        let span = self.m.pat(pat).span;
+    fn match_pat(&mut self, pat: PatId, place: Place, fail: Option<BlockId>) {
+        let place = self.pat_place(pat, place);
+        let PatKind::Or(alts) = &self.m.pat(pat).kind else {
+            for (sub, place) in self.match_head(pat, place, fail) {
+                self.match_pat(sub, place, fail);
+            }
+            return;
+        };
+        // Each alternative but the last falls through to the next one; the
+        // last falls through to `fail`.
+        let matched = self.new_block();
+        let (last, rest) = alts.split_last().unwrap();
+        // Even when the whole pattern can't fail, we must find out which
+        // alternative matched to bind from the right place.
+        let fail = fail.unwrap_or_else(|| self.new_block());
+        for alt in rest {
+            let next = self.new_block();
+            self.match_pat(*alt, place.clone(), Some(next));
+            self.goto(matched);
+            self.switch_to(next);
+        }
+        self.match_pat(*last, place, Some(fail));
+        self.goto(matched);
+        self.switch_to(matched);
+    }
+
+    /// Tests the patterns in `todo` (a stack: the last entry is tested
+    /// first) and calls `on_match` in each block where all of them matched.
+    /// Unlike `match_pat`, the alternatives of an or-pattern don't join:
+    /// each one continues with the rest of the patterns and its own call
+    /// to `on_match`, whose `fail` block tries the next alternative.
+    fn match_pats_then(
+        &mut self,
+        mut todo: Vec<(PatId, Place)>,
+        fail: BlockId,
+        on_match: &mut OnMatch<'_, 'a>,
+    ) {
+        while let Some((pat, place)) = todo.pop() {
+            let place = self.pat_place(pat, place);
+            if let PatKind::Or(alts) = &self.m.pat(pat).kind {
+                let (last, rest) = alts.split_last().unwrap();
+                for alt in rest {
+                    let next = self.new_block();
+                    let mut alt_todo = todo.clone();
+                    alt_todo.push((*alt, place.clone()));
+                    self.match_pats_then(alt_todo, next, on_match);
+                    self.switch_to(next);
+                }
+                todo.push((*last, place));
+                continue;
+            }
+            let subs = self.match_head(pat, place, Some(fail));
+            todo.extend(subs.into_iter().rev());
+        }
+        on_match(self, fail);
+    }
+
+    /// `place`, dereferenced as far as `pat` matches through references,
+    /// as the type checker did.
+    fn pat_place(&self, pat: PatId, mut place: Place) -> Place {
         let kind = &self.m.pat(pat).kind;
-        let variant = self.t.pat_variant.get(&pat).copied();
-        let structural = !matches!(kind, PatKind::Wild | PatKind::Binding(_)) || variant.is_some();
+        let variant = self.t.pat_variant.contains_key(&pat);
+        let structural = !matches!(kind, PatKind::Wild | PatKind::Binding(_)) || variant;
         if structural {
-            // Match through references, as the type checker did.
             while self.t.tcx.pointee(self.place_ty(&place)).is_some() {
                 place = place.project(Proj::Deref);
             }
         }
+        place
+    }
+
+    /// Tests the outermost part of `pat` (not an or-pattern) against
+    /// `place`, jumping to `fail` on mismatch, and assigns a binding.
+    /// Returns the sub-patterns still to match, with their places.
+    fn match_head(
+        &mut self,
+        pat: PatId,
+        place: Place,
+        fail: Option<BlockId>,
+    ) -> Vec<(PatId, Place)> {
+        let span = self.m.pat(pat).span;
+        let kind = &self.m.pat(pat).kind;
+        let variant = self.t.pat_variant.get(&pat).copied();
         match kind {
-            PatKind::Wild => {}
+            PatKind::Wild => vec![],
             PatKind::Binding(_) if variant.is_none() => {
                 let local = self.local_for(self.t.pat_local[&pat]);
                 let local_ty = self.place_ty(&local);
@@ -171,6 +254,7 @@ impl FnLowerer<'_> {
                     _ => Rvalue::Use(Operand::Copy(place)),
                 };
                 self.assign(&local, rvalue, span);
+                vec![]
             }
             PatKind::Binding(_) | PatKind::Variant { .. } => {
                 let vi = variant.expect("variant resolved by sema");
@@ -184,30 +268,37 @@ impl FnLowerer<'_> {
                         span,
                     );
                 }
-                if let PatKind::Variant {
-                    args: Some(args), ..
-                } = kind
-                {
-                    for (i, sub) in args.iter().enumerate() {
-                        let field = place.project(Proj::VariantField {
-                            variant: vi,
-                            field: i as u32,
-                        });
-                        self.match_pat(*sub, field, fail);
-                    }
+                match kind {
+                    PatKind::Variant {
+                        args: Some(args), ..
+                    } => args
+                        .iter()
+                        .enumerate()
+                        .map(|(i, sub)| {
+                            let field = place.project(Proj::VariantField {
+                                variant: vi,
+                                field: i as u32,
+                            });
+                            (*sub, field)
+                        })
+                        .collect(),
+                    _ => vec![],
                 }
             }
-            PatKind::Tuple(elems) => {
-                for (i, sub) in elems.iter().enumerate() {
-                    self.match_pat(*sub, place.project(Proj::Field(i as u32)), fail);
-                }
-            }
+            PatKind::Tuple(elems) => elems
+                .iter()
+                .enumerate()
+                .map(|(i, sub)| (*sub, place.project(Proj::Field(i as u32))))
+                .collect(),
             PatKind::Struct { fields, .. } => {
                 let ty = self.place_ty(&place);
-                for f in fields {
-                    let i = self.field_index(ty, f.name.sym);
-                    self.match_pat(f.pat, place.project(Proj::Field(i)), fail);
-                }
+                fields
+                    .iter()
+                    .map(|f| {
+                        let i = self.field_index(ty, f.name.sym);
+                        (f.pat, place.project(Proj::Field(i)))
+                    })
+                    .collect()
             }
             PatKind::Lit(lit) => {
                 let c = self.pat_const(*lit, pat);
@@ -216,6 +307,7 @@ impl FnLowerer<'_> {
                     fail,
                     span,
                 );
+                vec![]
             }
             PatKind::Range(lo, hi) => {
                 let (lo, hi) = (self.pat_const(*lo, pat), self.pat_const(*hi, pat));
@@ -229,25 +321,9 @@ impl FnLowerer<'_> {
                     fail,
                     span,
                 );
+                vec![]
             }
-            PatKind::Or(alts) => {
-                // Each alternative but the last falls through to the next
-                // one; the last falls through to `fail`.
-                let matched = self.new_block();
-                let (last, rest) = alts.split_last().unwrap();
-                // Even when the whole pattern can't fail, we must find out
-                // which alternative matched to bind from the right place.
-                let fail = fail.unwrap_or_else(|| self.new_block());
-                for alt in rest {
-                    let next = self.new_block();
-                    self.match_pat(*alt, place.clone(), Some(next));
-                    self.goto(matched);
-                    self.switch_to(next);
-                }
-                self.match_pat(*last, place, Some(fail));
-                self.goto(matched);
-                self.switch_to(matched);
-            }
+            PatKind::Or(_) => unreachable!("or-patterns are handled by the caller"),
         }
     }
 
