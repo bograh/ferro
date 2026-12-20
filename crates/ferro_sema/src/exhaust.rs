@@ -269,13 +269,12 @@ impl Cx<'_> {
                 }
             }
             (Ctor::Range(lo, hi), TyKind::Int(it)) => {
-                // Ranges reaching the type's limits are written open-ended.
+                // Ranges are written closed, so they can be pasted into a
+                // new arm as they are.
                 match (*lo == it.min(), *hi == it.max()) {
                     _ if lo == hi => lo.to_string(),
                     (true, true) => "_".to_string(),
-                    (true, false) => format!("..={hi}"),
-                    (false, true) => format!("{lo}.."),
-                    (false, false) => format!("{lo}..={hi}"),
+                    _ => format!("{lo}..={hi}"),
                 }
             }
             _ => "_".to_string(),
@@ -390,7 +389,7 @@ mod tests {
         let r = check_match(&tcx, Ty::U8, &arms(vec![range(0, 9), range(20, 255)]));
         assert_eq!(r.missing, vec!["10..=19"]);
         let r = check_match(&tcx, Ty::U8, &arms(vec![range(1, 9)]));
-        assert_eq!(r.missing, vec!["0", "10.."]);
+        assert_eq!(r.missing, vec!["0", "10..=255"]);
         // A range covered by earlier ranges is unreachable.
         let r = check_match(
             &tcx,
@@ -400,7 +399,10 @@ mod tests {
         assert_eq!(r.unreachable, vec![2]);
         // i64 with no catch-all.
         let r = check_match(&tcx, Ty::I64, &arms(vec![range(0, 0)]));
-        assert_eq!(r.missing, vec!["..=-1", "1.."]);
+        assert_eq!(
+            r.missing,
+            vec!["-9223372036854775808..=-1", "1..=9223372036854775807"]
+        );
     }
 
     #[test]

@@ -108,7 +108,9 @@ impl Checker<'_> {
                     self.pat(*sub, sub_ty, mode, mutable, b);
                 }
             }
-            PatKind::Lit(lit) => self.lit_pat(*lit, ty, span),
+            PatKind::Lit(lit) => {
+                self.lit_pat(*lit, ty, span);
+            }
             PatKind::Range(lo, hi) => {
                 if matches!(lo, PatLit::Bool(_)) || matches!(hi, PatLit::Bool(_)) {
                     self.err(
@@ -117,8 +119,11 @@ impl Checker<'_> {
                     );
                     return;
                 }
-                self.lit_pat(*lo, ty, span);
-                self.lit_pat(*hi, ty, span);
+                // One error per range: a bound of the wrong type usually
+                // means both are.
+                if !self.lit_pat(*lo, ty, span) || !self.lit_pat(*hi, ty, span) {
+                    return;
+                }
                 if let (Some(l), Some(h)) = (lit_value(*lo), lit_value(*hi))
                     && l > h
                 {
@@ -211,7 +216,8 @@ impl Checker<'_> {
         self.err(Diagnostic::error("E0202", "mismatched types").primary(span, msg));
     }
 
-    fn lit_pat(&mut self, lit: PatLit, ty: Ty, span: Span) {
+    /// Checks a literal pattern against `ty`; false if it reported an error.
+    fn lit_pat(&mut self, lit: PatLit, ty: Ty, span: Span) -> bool {
         match lit {
             PatLit::Int(v) if self.t.tcx.is_int(ty) => {
                 let it = self.t.tcx.int_ty(ty).unwrap();
@@ -224,13 +230,24 @@ impl Checker<'_> {
                         it.max()
                     );
                     self.err(Diagnostic::error("E0205", msg).primary(span, label));
+                    return false;
                 }
+                true
             }
-            PatLit::Char(_) if ty == Ty::CHAR => {}
-            PatLit::Bool(_) if ty == Ty::BOOL => {}
-            PatLit::Int(_) => self.pat_mismatch(span, ty, "an integer literal"),
-            PatLit::Char(_) => self.pat_mismatch(span, ty, "a `char` literal"),
-            PatLit::Bool(_) => self.pat_mismatch(span, ty, "a `bool` literal"),
+            PatLit::Char(_) if ty == Ty::CHAR => true,
+            PatLit::Bool(_) if ty == Ty::BOOL => true,
+            PatLit::Int(_) => {
+                self.pat_mismatch(span, ty, "an integer literal");
+                false
+            }
+            PatLit::Char(_) => {
+                self.pat_mismatch(span, ty, "a `char` literal");
+                false
+            }
+            PatLit::Bool(_) => {
+                self.pat_mismatch(span, ty, "a `bool` literal");
+                false
+            }
         }
     }
 
@@ -336,7 +353,10 @@ impl Checker<'_> {
                 field_tys.len(),
                 args.len()
             );
-            self.err(Diagnostic::error("E0405", msg).primary(name_span, ""));
+            self.err(
+                Diagnostic::error("E0405", msg)
+                    .primary(name_span, format!("expected {} field(s)", field_tys.len())),
+            );
         }
         for (i, sub) in args.iter().enumerate() {
             let sub_ty = field_tys.get(i).copied().unwrap_or(Ty::ERROR);
@@ -391,6 +411,8 @@ impl Checker<'_> {
                         .primary(f.name.span, "used again here")
                         .secondary(first, "first used here"),
                 );
+                // Still bind its names so uses don't cascade into E0201.
+                self.bind_names_as_error(f.pat, mutable, b);
                 continue;
             }
             seen.push((f.name.sym, f.name.span));
@@ -407,7 +429,7 @@ impl Checker<'_> {
                 let msg = format!("pattern does not mention field(s) {}", missing.join(", "));
                 self.err(
                     Diagnostic::error("E0221", msg)
-                        .primary(span, "")
+                        .primary(span, format!("missing {}", missing.join(", ")))
                         .hint("add `..` at the end to ignore the other fields"),
                 );
             }

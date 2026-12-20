@@ -1,0 +1,8 @@
+type int struct { x: int } // error: E0212 @ 1
+type bool enum { A } // error: E0212 @ 2
+
+fn main() {
+    let b: bool = true
+    let p: int = 5
+    println("{} {}", b, p)
+}

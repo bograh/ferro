@@ -43,11 +43,11 @@ Warnings (codes starting with `W`) print the same way, but with `warning[...]`. 
 | E0205 | An integer literal out of range for its type, e.g. `let x: u8 = 256` |
 | E0206 | The same name used for two parameters of one function |
 | E0207 | A function name used as a value without calling it |
-| E0208 | Assignment to a `let` variable; declare it with `var` to make it mutable |
+| E0208 | Assignment to a `let` variable; declare it with `var` to make it mutable. Parameters and `self` can't be `var`: copy them into one first (`var s = self`) |
 | E0209 | `break` or `continue` outside a loop |
 | E0210 | `break` with a value inside `while` (only `loop` can produce a value) |
 | E0211 | No `fn main()`, or `main` has parameters or a return type |
-| E0212 | Two functions, or two types, with the same name |
+| E0212 | Two functions, or two types, with the same name, or a type named after a built-in type (`type int struct`) |
 | E0213 | The left side of `=` is not a variable or a field of one |
 | E0214 | Calling something that isn't a function |
 | E0215 | `print`/`println`/`eprintln`/`panic` whose first argument isn't a string literal |

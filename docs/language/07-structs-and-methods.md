@@ -15,6 +15,8 @@ Write one field per line, or separate fields with commas: `type Point struct { x
 
 A struct with no fields is written `type Empty struct {}`.
 
+A type can't be named after a built-in type such as `int`, `bool` or `char` (E0212).
+
 ## Creating values
 
 A struct literal names the type and gives every field a value, in any order:
@@ -36,9 +38,11 @@ Every field must be given exactly once. A missing field is E0221, a field the st
 In the condition of `if` and `while`, `Name {` starts the body of the `if`, not a struct literal (the same rule as Rust). Wrap the literal in parentheses when you need one there:
 
 ```ferro
-if p == origin { ... }                  // `origin` is a variable
+if p.x == origin.x { ... }              // no literal: works as written
 while (Point { x: 0, y: 0 }).x < n { }  // parentheses allow the literal
 ```
+
+Without the parentheses, `while Point { x: 0, y: 0 }.x < n { }` would read `{ x: 0, y: 0 }` as the loop body. (Structs can't be compared with `==` yet, E0219, so compare their fields.)
 
 ## Fields
 
@@ -128,7 +132,7 @@ The first parameter decides what the method receives:
 | `&mut self` | a mutable reference to the value | yes, and the caller sees the change |
 | `self` | its own copy of the value | only its copy |
 
-You never write `&` at the call site: `c.bump()` borrows `c` automatically. Calling a `&mut self` method needs a value you're allowed to modify, so `c` must be a `var` (E0302 otherwise). Inside a method, `self.field` reads and writes go through the reference; assigning a field through `&self` is E0208, and calling a `&mut self` method from a `&self` method is E0302.
+You never write `&` at the call site: `c.bump()` borrows `c` automatically. Calling a `&mut self` method needs a value you're allowed to modify, so `c` must be a `var` (E0302 otherwise). Inside a method, `self.field` reads and writes go through the reference; assigning a field through `&self` is E0208, and calling a `&mut self` method from a `&self` method is E0302. A by-value `self`, like any parameter, is immutable and can't be declared with `var`; to change it, copy it into a variable first (`var s = self`), which is what the E0208 and E0302 hints suggest.
 
 A method can be called on any expression of the right type, including a temporary: `Counter.new(2).get()`, or `Rect { w: 2.0, h: 0.25 }.area()`.
 

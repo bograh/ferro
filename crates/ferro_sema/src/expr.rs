@@ -21,6 +21,23 @@ pub(crate) enum PlaceMut {
 }
 
 impl Checker<'_> {
+    /// How to make immutable local `l` mutable. Parameters and `self`
+    /// can't be declared with `var`, so they have to be copied into one.
+    fn immutable_hint(&self, l: LocalId) -> String {
+        let name = self.name(self.t.local(l).name).to_string();
+        let is_param = self.t.fns.iter().any(|f| f.params.contains(&l));
+        match (is_param, name.as_str()) {
+            (true, "self") => {
+                "`self` can't be declared with `var`; copy it into one first: `var s = self`"
+                    .to_string()
+            }
+            (true, _) => format!(
+                "a parameter can't be declared with `var`; copy it into one first: `var {name} = {name}`"
+            ),
+            (false, _) => "declare it with `var` to make it mutable".to_string(),
+        }
+    }
+
     /// Checks `e` with no expected type.
     pub(crate) fn expr(&mut self, e: ExprId) -> Ty {
         self.expr_with(e, None)
@@ -447,7 +464,7 @@ impl Checker<'_> {
                     Diagnostic::error("E0208", msg)
                         .primary(lhs_span, "cannot assign")
                         .secondary(info.span, "declared here")
-                        .hint("declare it with `var` to make it mutable"),
+                        .hint(self.immutable_hint(l)),
                 );
             }
             PlaceMut::BehindRef(false) => {
@@ -478,7 +495,15 @@ impl Checker<'_> {
 
     fn struct_lit(&mut self, e: ExprId, name: Ident, fields: &[FieldInit]) -> Ty {
         let ty = if self.name(name.sym) == "Self" {
-            self.self_ty.filter(|t| *t != Ty::ERROR)
+            if self.self_ty == Some(Ty::ERROR) {
+                // `Self` names a type that wasn't found; that is reported
+                // already.
+                for f in fields {
+                    self.expr(f.value);
+                }
+                return Ty::ERROR;
+            }
+            self.self_ty
         } else {
             self.type_by_name.get(&name.sym).copied()
         };
@@ -505,7 +530,7 @@ impl Checker<'_> {
             };
             self.err(
                 Diagnostic::error("E0235", msg)
-                    .primary(name.span, "")
+                    .primary(name.span, "not a struct")
                     .hint(hint),
             );
             return Ty::ERROR;
@@ -548,7 +573,10 @@ impl Checker<'_> {
                 def.name
             );
             let span = self.span(e);
-            self.err(Diagnostic::error("E0221", msg).primary(span, ""));
+            self.err(
+                Diagnostic::error("E0221", msg)
+                    .primary(span, format!("missing {}", missing.join(", "))),
+            );
         }
         ty
     }
@@ -785,14 +813,22 @@ impl Checker<'_> {
             None if !params.is_empty() => {
                 let msg = format!("variant `{what}` has fields, so it must be called");
                 let hint = format!("pass the field values: `{what}(...)`");
-                self.err(Diagnostic::error("E0235", msg).primary(span, "").hint(hint));
+                self.err(
+                    Diagnostic::error("E0235", msg)
+                        .primary(span, "missing field values")
+                        .hint(hint),
+                );
                 return Ty::ERROR;
             }
             Some(args) if params.is_empty() => {
                 self.check_args_only(args);
                 let msg = format!("variant `{what}` has no fields");
                 let hint = format!("write it without parentheses: `{what}`");
-                self.err(Diagnostic::error("E0235", msg).primary(span, "").hint(hint));
+                self.err(
+                    Diagnostic::error("E0235", msg)
+                        .primary(span, "called with arguments")
+                        .hint(hint),
+                );
                 return Ty::ERROR;
             }
             Some(args) => self.check_call_args(e, &format!("variant `{what}`"), &params, args),
@@ -950,7 +986,7 @@ impl Checker<'_> {
                     Diagnostic::error("E0302", msg)
                         .primary(span, "")
                         .secondary(info.span, "declared here")
-                        .hint("declare it with `var` to make it mutable"),
+                        .hint(self.immutable_hint(l)),
                 );
             }
             PlaceMut::BehindRef(false) => {

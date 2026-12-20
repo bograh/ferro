@@ -1,0 +1,14 @@
+// Each mistake below is reported once, without follow-on errors.
+type P struct { x: int, y: int }
+
+impl Nope { // error: E0204 @ 4
+    fn c() -> Self { Self { x: 1 } }
+}
+
+fn main() {
+    let n = 5
+    let _ = match n { 'a'..='z' => 1, _ => 2 } // error: E0202 @ 10
+    let p = P { x: 1, y: 2 }
+    let P { x: a, x: b, y } = p // error: E0223 @ 12
+    println("{} {} {}", a, b, y)
+}

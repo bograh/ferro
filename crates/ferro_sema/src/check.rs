@@ -158,6 +158,15 @@ impl Checker<'_> {
                 Item::Enum(en) => (en.name, AdtKind::Enum(vec![])),
                 Item::Fn(_) | Item::Impl(_) => continue,
             };
+            if primitive_type(self.name(name.sym)).is_some() {
+                let msg = format!("the name `{}` is a built-in type", self.name(name.sym));
+                self.err(
+                    Diagnostic::error("E0212", msg)
+                        .primary(name.span, "can't be used as a type name")
+                        .hint("choose another name for this type"),
+                );
+                continue;
+            }
             if let Some(&prev) = self.type_by_name.get(&name.sym) {
                 let prev_span = self.t.tcx.adt_of(prev).unwrap().1.span;
                 let msg = format!(
@@ -938,5 +947,64 @@ impl Counter {
         ok(
             "type A struct {}\ntype B struct {}\nimpl A { fn f(&self) {} }\nimpl B { fn f(&self) {} }\nfn main() { A {}.f()\n B {}.f() }",
         );
+    }
+
+    /// The hints of every diagnostic reported for `src`.
+    fn hints(src: &str) -> Vec<String> {
+        let file = SourceFile::new("t.fe", src);
+        let mut interner = Interner::new();
+        let mut diags = Diagnostics::new();
+        let m = parse(&file, &mut interner, &mut diags);
+        check(&m, &interner, &mut diags);
+        diags.iter().flat_map(|d| d.hints.clone()).collect()
+    }
+
+    #[test]
+    fn immutable_hints_fit_the_binding() {
+        let var_hint = "declare it with `var` to make it mutable";
+        assert_eq!(hints("fn main() { let x = 1\n x = 2 }"), [var_hint]);
+        let h = hints("fn f(x: int) { x = 2 }\nfn main() {}");
+        assert_eq!(
+            h,
+            ["a parameter can't be declared with `var`; copy it into one first: `var x = x`"]
+        );
+        let h = hints(
+            "type P struct { x: int }\nimpl P {\n fn f(self) { self.x = 5 }\n}\nfn main() {}",
+        );
+        assert_eq!(
+            h,
+            ["`self` can't be declared with `var`; copy it into one first: `var s = self`"]
+        );
+        let h = hints(
+            "type P struct { x: int }\nimpl P {\n fn g(&mut self) {}\n fn f(self) { self.g() }\n}\nfn main() {}",
+        );
+        assert_eq!(
+            h,
+            ["`self` can't be declared with `var`; copy it into one first: `var s = self`"]
+        );
+    }
+
+    #[test]
+    fn primary_labels_are_not_empty() {
+        let src = "type S enum { C(r: f64), E }\ntype P struct { x: int, y: int }\nfn main() {\n let _ = S { r: 1.0 }\n let _ = S.C\n let _ = S.E()\n let _ = P { x: 1 }\n let P { x } = P { x: 1, y: 2 }\n let _ = match S.E { C(a, b) => 1, _ => 2 }\n}";
+        let file = SourceFile::new("t.fe", src);
+        let mut interner = Interner::new();
+        let mut diags = Diagnostics::new();
+        let m = parse(&file, &mut interner, &mut diags);
+        check(&m, &interner, &mut diags);
+        let got: Vec<(&str, String)> = diags
+            .iter()
+            .map(|d| {
+                let label = d.labels.iter().find(|l| l.primary).unwrap();
+                (d.code, label.message.clone())
+            })
+            .collect();
+        assert_eq!(
+            got.iter().map(|(c, _)| *c).collect::<Vec<_>>(),
+            ["E0235", "E0235", "E0235", "E0221", "E0221", "E0405"]
+        );
+        for (code, label) in got {
+            assert!(!label.is_empty(), "{code} has an empty primary label");
+        }
     }
 }
