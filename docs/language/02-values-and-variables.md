@@ -32,6 +32,16 @@ let done: bool = false
 
 Every variable must be initialized when it is declared.
 
+### Discarding a value with `_`
+
+`let _ = expr` evaluates `expr` and throws the result away without creating a variable. Use it to call a function only for its side effects and make it clear that the result is ignored on purpose:
+
+```ferro
+let _ = compute()
+```
+
+`_` is not a variable: you can't read it, and you can write `let _ = ...` as many times as you like. The left side of `let` is a *pattern*; `_` and a plain name are the two simplest patterns. More pattern forms come with tuples, structs and `match`.
+
 ## Assignment
 
 `=` and the compound forms `+=`, `-=`, `*=`, `/=` and `%=` work only on `var` bindings. An assignment is an expression of type `()`.

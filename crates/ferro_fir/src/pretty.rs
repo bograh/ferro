@@ -24,14 +24,14 @@ fn rvalue(rv: &Rvalue) -> String {
 pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
     let mut out = String::new();
     let params: Vec<String> = (1..=f.param_count)
-        .map(|i| format!("_{i}: {}", f.locals[i].ty.name()))
+        .map(|i| format!("_{i}: {}", m.tcx.display(f.locals[i].ty)))
         .collect();
     let _ = writeln!(
         out,
         "fn {}({}) -> {} {{",
         f.name,
         params.join(", "),
-        f.ret_ty.name()
+        m.tcx.display(f.ret_ty)
     );
     for (i, l) in f.locals.iter().enumerate().skip(f.param_count + 1) {
         let name = l
@@ -39,7 +39,7 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
             .as_ref()
             .map(|n| format!(" // {n}"))
             .unwrap_or_default();
-        let _ = writeln!(out, "    let _{i}: {}{name}", l.ty.name());
+        let _ = writeln!(out, "    let _{i}: {}{name}", m.tcx.display(l.ty));
     }
     for (i, bb) in f.blocks.iter().enumerate() {
         let _ = writeln!(out, "  bb{i}:");
@@ -118,7 +118,9 @@ mod tests {
         let m = parse(&file, &mut interner, &mut diags);
         let t = ferro_sema::check(&m, &interner, &mut diags);
         assert!(!diags.has_errors(), "{:?}", diags.into_vec());
-        lower_module(&m, &t, &interner)
+        let fir = lower_module(&m, &t, &interner);
+        crate::validate(&fir).unwrap();
+        fir
     }
 
     fn pretty(src: &str, fn_index: usize) -> String {

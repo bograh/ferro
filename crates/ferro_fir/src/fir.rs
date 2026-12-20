@@ -1,5 +1,5 @@
 use ferro_diag::Span;
-pub use ferro_sema::{FmtPiece, Ty};
+pub use ferro_sema::{FmtPiece, Ty, TyCtx, TyKind};
 pub use ferro_syntax::ast::{BinOp, UnOp};
 
 /// A local slot. `Local(0)` is the return value; `Local(1..=param_count)`
@@ -51,7 +51,7 @@ pub enum StatementKind {
 
 #[derive(Clone, Debug)]
 pub enum Callee {
-    /// Index into `FirModule::fns`.
+    /// Index into `FirModule::fns` (equal to the callee's `FnId`).
     Fn(usize),
     Print {
         pieces: Vec<FmtPiece>,
@@ -113,16 +113,19 @@ impl FirFn {
     pub fn operand_ty(&self, op: &Operand) -> Ty {
         match op {
             Operand::Copy(p) => self.local_ty(p.local),
-            Operand::Const(Const::Int(_)) => Ty::Int,
-            Operand::Const(Const::Bool(_)) => Ty::Bool,
-            Operand::Const(Const::Unit) => Ty::Unit,
+            Operand::Const(Const::Int(_)) => Ty::INT,
+            Operand::Const(Const::Bool(_)) => Ty::BOOL,
+            Operand::Const(Const::Unit) => Ty::UNIT,
         }
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct FirModule {
+    /// Indexed by `FnId`.
     pub fns: Vec<FirFn>,
     /// Index of `main` in `fns`.
     pub main: usize,
+    /// Every type the program uses; `Ty` ids in the FIR index into it.
+    pub tcx: TyCtx,
 }

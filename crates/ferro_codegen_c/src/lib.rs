@@ -16,7 +16,7 @@ pub fn generate(m: &FirModule, file: &SourceFile, opts: &CodegenOptions) -> Stri
     let _ = writeln!(out, "#define FERRO_CHECKED {}", opts.checked as u8);
     out.push_str("#include \"ferro_rt.h\"\n\n");
     for f in &m.fns {
-        let _ = writeln!(out, "{};", signature(f));
+        let _ = writeln!(out, "{};", signature(m, f));
     }
     out.push('\n');
     for f in &m.fns {
@@ -36,24 +36,24 @@ pub fn generate(m: &FirModule, file: &SourceFile, opts: &CodegenOptions) -> Stri
     out
 }
 
-fn c_type(ty: Ty) -> &'static str {
-    match ty {
-        Ty::Int => "int64_t",
-        Ty::Bool => "bool",
-        Ty::Unit | Ty::Never | Ty::Error => "ferro_unit",
+fn c_type(m: &FirModule, ty: Ty) -> &'static str {
+    match m.tcx.kind(ty) {
+        TyKind::Int => "int64_t",
+        TyKind::Bool => "bool",
+        TyKind::Unit | TyKind::Never | TyKind::Error => "ferro_unit",
     }
 }
 
-fn signature(f: &FirFn) -> String {
+fn signature(m: &FirModule, f: &FirFn) -> String {
     let params: Vec<String> = (1..=f.param_count)
-        .map(|i| format!("{} _{i}", c_type(f.locals[i].ty)))
+        .map(|i| format!("{} _{i}", c_type(m, f.locals[i].ty)))
         .collect();
     let params = if params.is_empty() {
         "void".to_string()
     } else {
         params.join(", ")
     };
-    format!("static {} f_{}({})", c_type(f.ret_ty), f.name, params)
+    format!("static {} f_{}({})", c_type(m, f.ret_ty), f.name, params)
 }
 
 /// A C string literal for arbitrary bytes. Non-printable bytes, quotes,
@@ -81,12 +81,12 @@ struct FnGen<'a> {
 
 impl FnGen<'_> {
     fn emit(&mut self) {
-        let _ = writeln!(self.out, "{} {{", signature(self.f));
+        let _ = writeln!(self.out, "{} {{", signature(self.m, self.f));
         for (i, l) in self.f.locals.iter().enumerate() {
             if i >= 1 && i <= self.f.param_count {
                 continue;
             }
-            let _ = writeln!(self.out, "    {} _{i};", c_type(l.ty));
+            let _ = writeln!(self.out, "    {} _{i};", c_type(self.m, l.ty));
         }
         for (i, bb) in self.f.blocks.iter().enumerate() {
             let _ = writeln!(self.out, "bb{i}:;");
@@ -119,7 +119,7 @@ impl FnGen<'_> {
                 format!("ferro_neg({}, {})", self.operand(a), self.loc(span))
             }
             Rvalue::Unary(UnOp::Not, a) => {
-                let prefix = if self.f.operand_ty(a) == Ty::Bool {
+                let prefix = if self.f.operand_ty(a) == Ty::BOOL {
                     "!"
                 } else {
                     "~"
@@ -217,7 +217,7 @@ impl FnGen<'_> {
                                 FmtPiece::Arg => {
                                     let a = args.next().expect("placeholder count checked by sema");
                                     let writer = match self.f.operand_ty(a) {
-                                        Ty::Bool => "ferro_write_bool",
+                                        Ty::BOOL => "ferro_write_bool",
                                         _ => "ferro_write_i64",
                                     };
                                     format!("{writer}({stream}, {});", self.operand(a))

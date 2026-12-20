@@ -11,22 +11,24 @@ use std::collections::HashMap;
 use ferro_diag::Span;
 use ferro_sema::{Builtin, FnId, LocalId, Res, Tables};
 use ferro_syntax::Interner;
-use ferro_syntax::ast::{self, ExprId, ExprKind, Item, Module};
+use ferro_syntax::ast::{self, ExprId, ExprKind, Module, PatKind};
 
 use crate::fir::*;
 
 pub fn lower_module(m: &Module, t: &Tables, interner: &Interner) -> FirModule {
-    let fns = m
-        .items
-        .iter()
-        .enumerate()
-        .map(|(i, item)| {
-            let Item::Fn(decl) = item;
-            FnLowerer::new(m, t, interner, FnId(i as u32)).lower(decl)
+    let fns = (0..t.fns.len())
+        .map(|i| {
+            let id = FnId(i as u32);
+            let decl = t.fn_info(id).source.decl(m);
+            FnLowerer::new(m, t, interner, id).lower(decl)
         })
         .collect();
     let main = t.main_fn.expect("lowering requires a checked `main`").0 as usize;
-    FirModule { fns, main }
+    FirModule {
+        fns,
+        main,
+        tcx: t.tcx.clone(),
+    }
 }
 
 struct LoopFrame {
@@ -146,13 +148,20 @@ impl<'a> FnLowerer<'a> {
     fn lower_block_into(&mut self, dest: Place, b: &ast::Block) {
         for stmt in &b.stmts {
             match stmt {
-                ast::Stmt::Let { name, init, .. } => {
-                    let id = self.t.let_local[init];
-                    let ty = self.t.local(id).ty;
-                    let local = self.new_local(ty, Some(self.interner.get(name.sym).to_string()));
-                    self.local_map.insert(id, local);
-                    self.lower_into(Place { local }, *init);
-                }
+                ast::Stmt::Let { pat, init, .. } => match &self.m.pat(*pat).kind {
+                    PatKind::Binding(name) => {
+                        let id = self.t.pat_local[pat];
+                        let ty = self.t.local(id).ty;
+                        let name = self.interner.get(name.sym).to_string();
+                        let local = self.new_local(ty, Some(name));
+                        self.local_map.insert(id, local);
+                        self.lower_into(Place { local }, *init);
+                    }
+                    PatKind::Wild => {
+                        let tmp = self.temp(self.t.ty(*init));
+                        self.lower_into(tmp, *init);
+                    }
+                },
                 ast::Stmt::Expr(e) => {
                     let tmp = self.temp(self.t.ty(*e));
                     self.lower_into(tmp, *e);
@@ -162,7 +171,7 @@ impl<'a> FnLowerer<'a> {
         match b.tail {
             Some(tail) => self.lower_into(dest, tail),
             None => {
-                if self.locals[dest.local.0 as usize].ty == Ty::Unit {
+                if self.locals[dest.local.0 as usize].ty == Ty::UNIT {
                     self.assign_unit(dest, b.span);
                 }
             }
@@ -290,7 +299,7 @@ impl<'a> FnLowerer<'a> {
                     continue_bb: head,
                     dest: None,
                 });
-                let tmp = self.temp(Ty::Unit);
+                let tmp = self.temp(Ty::UNIT);
                 self.lower_block_into(tmp, body);
                 self.loops.pop();
                 self.goto(head);
@@ -307,7 +316,7 @@ impl<'a> FnLowerer<'a> {
                     continue_bb: body_bb,
                     dest: Some(dest),
                 });
-                let tmp = self.temp(Ty::Unit);
+                let tmp = self.temp(Ty::UNIT);
                 self.lower_block_into(tmp, body);
                 self.loops.pop();
                 self.goto(body_bb);
@@ -322,7 +331,7 @@ impl<'a> FnLowerer<'a> {
                 let (break_bb, loop_dest) = (frame.break_bb, frame.dest);
                 match (value, loop_dest) {
                     (Some(v), Some(d)) => self.lower_into(d, *v),
-                    (None, Some(d)) if self.locals[d.local.0 as usize].ty == Ty::Unit => {
+                    (None, Some(d)) if self.locals[d.local.0 as usize].ty == Ty::UNIT => {
                         self.assign_unit(d, span)
                     }
                     (Some(_), None) => {

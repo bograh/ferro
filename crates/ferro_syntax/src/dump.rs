@@ -72,7 +72,7 @@ impl Dumper<'_> {
     fn stmt(&self, s: &Stmt) -> String {
         match s {
             Stmt::Let {
-                name,
+                pat,
                 mutable,
                 ty,
                 init,
@@ -83,9 +83,16 @@ impl Dumper<'_> {
                     .as_ref()
                     .map(|t| format!(": {}", self.ty(t)))
                     .unwrap_or_default();
-                format!("({kw} {}{ty} {})", self.name(name.sym), self.expr(*init))
+                format!("({kw} {}{ty} {})", self.pat(*pat), self.expr(*init))
             }
             Stmt::Expr(e) => format!("{};", self.expr(*e)),
+        }
+    }
+
+    fn pat(&self, id: PatId) -> String {
+        match &self.m.pat(id).kind {
+            PatKind::Wild => "_".to_string(),
+            PatKind::Binding(name) => self.name(name.sym).to_string(),
         }
     }
 

@@ -8,5 +8,5 @@ mod ty;
 
 pub use check::{check, check_with};
 pub use format::FmtPiece;
-pub use tables::{Builtin, FnId, FnInfo, FnSig, LocalId, LocalInfo, Res, Tables};
-pub use ty::Ty;
+pub use tables::{Builtin, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, Res, Tables};
+pub use ty::{Ty, TyCtx, TyKind};

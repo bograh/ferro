@@ -6,19 +6,21 @@
 
 use ferro_diag::{Diagnostic, Diagnostics, SourceFile, Span};
 
-use crate::Interner;
 use crate::ast::*;
 use crate::lexer::lex;
 use crate::token::{Token, TokenKind};
+use crate::{Interner, Symbol};
 
 /// Lex and parse a whole file.
 pub fn parse(file: &SourceFile, interner: &mut Interner, diags: &mut Diagnostics) -> Module {
     let tokens = lex(&file.text, interner, diags);
+    let underscore = interner.intern("_");
     Parser {
         tokens,
         pos: 0,
         module: Module::default(),
         diags,
+        underscore,
     }
     .parse_module()
 }
@@ -28,6 +30,8 @@ struct Parser<'a> {
     pos: usize,
     module: Module,
     diags: &'a mut Diagnostics,
+    /// The symbol for `_`, which is a wildcard pattern rather than a name.
+    underscore: Symbol,
 }
 
 impl Parser<'_> {
@@ -286,7 +290,7 @@ impl Parser<'_> {
     fn parse_let(&mut self) -> Option<Stmt> {
         let kw = self.bump();
         let mutable = kw.kind == TokenKind::Var;
-        let name = self.expect_ident("a variable name")?;
+        let pat = self.parse_pattern()?;
         let ty = if self.eat(&TokenKind::Colon) {
             Some(self.parse_type()?)
         } else {
@@ -306,12 +310,33 @@ impl Parser<'_> {
         }
         let span = kw.span.to(self.span_of(init));
         Some(Stmt::Let {
-            name,
+            pat,
             mutable,
             ty,
             init,
             span,
         })
+    }
+
+    // ----- patterns ------------------------------------------------------
+
+    fn parse_pattern(&mut self) -> Option<PatId> {
+        let span = self.peek_span();
+        match *self.peek() {
+            TokenKind::Ident(sym) => {
+                self.bump();
+                let kind = if sym == self.underscore {
+                    PatKind::Wild
+                } else {
+                    PatKind::Binding(Ident { sym, span })
+                };
+                Some(self.module.alloc_pat(kind, span))
+            }
+            _ => {
+                self.error_expected("a pattern");
+                None
+            }
+        }
     }
 
     // ----- expressions ---------------------------------------------------
@@ -593,6 +618,7 @@ mod tests {
         assert_eq!(body("f()\ng()"), "(block (call f); => (call g))");
         assert_eq!(body("return\n"), "(block => (return))");
         assert_eq!(body("()"), "(block => ())");
+        assert_eq!(body("let _ = f()"), "(block (let _ (call f)))");
     }
 
     #[test]

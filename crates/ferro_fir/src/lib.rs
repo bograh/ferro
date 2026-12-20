@@ -4,7 +4,9 @@
 mod fir;
 mod lower;
 mod pretty;
+mod validate;
 
 pub use fir::*;
 pub use lower::lower_module;
 pub use pretty::pretty_fn;
+pub use validate::validate;

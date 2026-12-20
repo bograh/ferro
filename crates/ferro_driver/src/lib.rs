@@ -91,7 +91,14 @@ pub fn compile_to_c(
 ) -> Result<String, Vec<Diagnostic>> {
     let fe = check(file, timings)?;
     let fir = stage("lower", timings, || {
-        ferro_fir::lower_module(&fe.module, &fe.tables, &fe.interner)
+        let fir = ferro_fir::lower_module(&fe.module, &fe.tables, &fe.interner);
+        if cfg!(debug_assertions) {
+            // A panic here is reported as an internal compiler error.
+            if let Err(e) = ferro_fir::validate(&fir) {
+                panic!("{e}");
+            }
+        }
+        fir
     });
     let c = stage("codegen", timings, || {
         ferro_codegen_c::generate(&fir, file, &CodegenOptions { checked: !release })

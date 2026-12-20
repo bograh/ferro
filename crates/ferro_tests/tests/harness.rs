@@ -107,53 +107,68 @@ fn parse_errors(src: &str) -> Vec<(String, usize)> {
     errors
 }
 
-fn run_all(sanitize: bool, cc: Option<String>) {
-    let mut failures = vec![];
-    let out_dir = ferro_driver::temp_dir("ferro-tests").unwrap();
-    for path in fe_files("tests/run") {
-        let file = load(&path);
-        let expect = parse_expect(&file.text);
-        let exe = out_dir.join(path.file_stem().unwrap());
-        let opts = BuildOptions {
-            sanitize,
-            release: expect.release,
-            cc: cc.clone(),
-        };
-        match ferro_driver::build_executable(&file, &exe, &opts, &mut Timings::default()) {
-            Ok(()) => {}
-            Err(BuildError::Compile(d)) => {
-                failures.push(format!(
-                    "{}: failed to compile:\n{}",
-                    file.name,
-                    ferro_driver::render_diagnostics(&d, &file)
-                ));
-                continue;
-            }
-            Err(e) => {
-                failures.push(format!("{}: build error: {e:?}", file.name));
-                continue;
-            }
-        }
-        let output = Command::new(&exe).output().unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let code = output.status.code().unwrap_or(-1);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let mut lines = stderr.lines();
-        let stderr_ok = expect
-            .stderr
-            .iter()
-            .all(|want| lines.any(|l| l == want.as_str()));
-        if stdout != expect.stdout || code != expect.exit || !stderr_ok {
-            failures.push(format!(
-                "{}: expected exit {} and stdout:\n{}\nand stderr lines {:?}\ngot exit {code} and stdout:\n{stdout}\nstderr:\n{stderr}",
+/// Builds and runs one `tests/run` program; `Err` describes the failure.
+fn run_one(path: &Path, out_dir: &Path, sanitize: bool, cc: &Option<String>) -> Result<(), String> {
+    let file = load(path);
+    let expect = parse_expect(&file.text);
+    let exe = out_dir.join(path.file_stem().unwrap());
+    let opts = BuildOptions {
+        sanitize,
+        release: expect.release,
+        cc: cc.clone(),
+    };
+    match ferro_driver::build_executable(&file, &exe, &opts, &mut Timings::default()) {
+        Ok(()) => {}
+        Err(BuildError::Compile(d)) => {
+            return Err(format!(
+                "{}: failed to compile:\n{}",
                 file.name,
-                expect.exit,
-                expect.stdout,
-                expect.stderr
+                ferro_driver::render_diagnostics(&d, &file)
             ));
         }
+        Err(e) => return Err(format!("{}: build error: {e:?}", file.name)),
     }
+    let output = Command::new(&exe).output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let code = output.status.code().unwrap_or(-1);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut lines = stderr.lines();
+    let stderr_ok = expect
+        .stderr
+        .iter()
+        .all(|want| lines.any(|l| l == want.as_str()));
+    if stdout != expect.stdout || code != expect.exit || !stderr_ok {
+        return Err(format!(
+            "{}: expected exit {} and stdout:\n{}\nand stderr lines {:?}\ngot exit {code} and stdout:\n{stdout}\nstderr:\n{stderr}",
+            file.name, expect.exit, expect.stdout, expect.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// Runs every `tests/run` program, several at a time.
+fn run_all(sanitize: bool, cc: Option<String>) {
+    let out_dir = ferro_driver::temp_dir("ferro-tests").unwrap();
+    let files = fe_files("tests/run");
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failures = std::sync::Mutex::new(vec![]);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(path) = files.get(i) else { break };
+                    if let Err(e) = run_one(path, &out_dir, sanitize, &cc) {
+                        failures.lock().unwrap().push(e);
+                    }
+                }
+            });
+        }
+    });
     let _ = std::fs::remove_dir_all(&out_dir);
+    let mut failures = failures.into_inner().unwrap();
+    failures.sort();
     assert!(
         failures.is_empty(),
         "{} run test(s) failed:\n\n{}",
