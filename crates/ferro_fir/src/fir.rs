@@ -1,5 +1,5 @@
 use ferro_diag::Span;
-pub use ferro_sema::{FmtPiece, Ty, TyCtx, TyKind};
+pub use ferro_sema::{FloatTy, FmtPiece, IntTy, Ty, TyCtx, TyKind};
 pub use ferro_syntax::ast::{BinOp, UnOp};
 
 /// A local slot. `Local(0)` is the return value; `Local(1..=param_count)`
@@ -16,25 +16,42 @@ pub struct Place {
     pub local: Local,
 }
 
+/// A constant value. Its type is carried by the enclosing `Operand::Const`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Const {
-    Int(i64),
+    /// Any integer type; the value is always within the type's range.
+    Int(i128),
+    Float(f64),
     Bool(bool),
+    Char(char),
     Unit,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Operand {
     Copy(Place),
-    Const(Const),
+    Const(Const, Ty),
+}
+
+impl Operand {
+    pub fn unit() -> Operand {
+        Operand::Const(Const::Unit, Ty::UNIT)
+    }
+
+    pub fn bool(b: bool) -> Operand {
+        Operand::Const(Const::Bool(b), Ty::BOOL)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Rvalue {
     Use(Operand),
-    /// Never `And`/`Or`: those are lowered to branches.
+    /// Never `And`/`Or`: those are lowered to branches. Both operands have
+    /// the same type, except that a shift amount may be any integer type.
     Binary(BinOp, Operand, Operand),
     Unary(UnOp, Operand),
+    /// A primitive conversion (`x.as_T()`) to the given type.
+    Cast(Operand, Ty),
 }
 
 #[derive(Clone, Debug)]
@@ -113,9 +130,7 @@ impl FirFn {
     pub fn operand_ty(&self, op: &Operand) -> Ty {
         match op {
             Operand::Copy(p) => self.local_ty(p.local),
-            Operand::Const(Const::Int(_)) => Ty::INT,
-            Operand::Const(Const::Bool(_)) => Ty::BOOL,
-            Operand::Const(Const::Unit) => Ty::UNIT,
+            Operand::Const(_, ty) => *ty,
         }
     }
 }

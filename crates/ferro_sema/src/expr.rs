@@ -1,0 +1,642 @@
+//! Expression checking. Every expression is checked with an optional
+//! *expected type* from its context (`expr_with`); number literals take their
+//! type from it, and it flows into block tails, branches and `break` values.
+
+use ferro_diag::{Diagnostic, Span};
+use ferro_syntax::Symbol;
+use ferro_syntax::ast::*;
+
+use crate::check::{Checker, LoopCx, LoopKind};
+use crate::format::parse_format;
+use crate::{Builtin, FmtPiece, MethodRes, Res, Ty, TyKind};
+
+impl Checker<'_> {
+    /// Checks `e` with no expected type.
+    pub(crate) fn expr(&mut self, e: ExprId) -> Ty {
+        self.expr_with(e, None)
+    }
+
+    /// Checks `e`, then requires its type to be `expected` (E0202).
+    pub(crate) fn expect(&mut self, e: ExprId, expected: Ty) -> Ty {
+        let ty = self.expr_with(e, Some(expected));
+        let span = self.span(e);
+        self.coerce(ty, expected, span);
+        ty
+    }
+
+    /// Checks `e` and records its type. `expected` is a hint only: callers
+    /// that require a type use `expect`.
+    pub(crate) fn expr_with(&mut self, e: ExprId, expected: Option<Ty>) -> Ty {
+        let ty = self.expr_inner(e, expected);
+        self.t.expr_ty[e.0 as usize] = ty;
+        ty
+    }
+
+    fn unsupported(&mut self, e: ExprId, what: &str) -> Ty {
+        let span = self.span(e);
+        self.err(
+            Diagnostic::error("E0299", format!("{what} are not supported yet"))
+                .primary(span, "not supported in this version of ferro"),
+        );
+        Ty::ERROR
+    }
+
+    fn expr_inner(&mut self, e: ExprId, expected: Option<Ty>) -> Ty {
+        let span = self.span(e);
+        match &self.m.expr(e).kind {
+            ExprKind::Int(v) => self.int_literal(*v as i128, span, expected),
+            ExprKind::Float(_) => match expected {
+                Some(Ty::F32) => Ty::F32,
+                _ => Ty::F64,
+            },
+            ExprKind::Char(_) => Ty::CHAR,
+            ExprKind::Str(_) => self.unsupported(e, "string values outside of `println`"),
+            ExprKind::Bool(_) => Ty::BOOL,
+            ExprKind::Unit => Ty::UNIT,
+            ExprKind::Name(sym) => self.name_expr(e, *sym),
+            ExprKind::Unary(op, a) => self.unary(e, *op, *a, expected),
+            ExprKind::Binary(op, a, b) => self.binary(e, *op, *a, *b, expected),
+            ExprKind::Assign(op, lhs, rhs) => self.assign(*op, *lhs, *rhs),
+            ExprKind::Call(callee, args) => self.call(e, *callee, args),
+            ExprKind::MethodCall(recv, name, args) => self.method_call(e, *recv, *name, args),
+            ExprKind::Field(base, name) => {
+                let base_ty = self.expr(*base);
+                if base_ty != Ty::ERROR {
+                    let msg = format!(
+                        "no field `{}` on type `{}`",
+                        self.name(name.sym),
+                        self.ty_name(base_ty)
+                    );
+                    self.err(Diagnostic::error("E0224", msg).primary(name.span, "unknown field"));
+                }
+                Ty::ERROR
+            }
+            ExprKind::If(cond, then, els) => {
+                self.expect(*cond, Ty::BOOL);
+                let then_ty = self.block(then, expected);
+                match els {
+                    Some(els) => {
+                        let hint = if then_ty == Ty::NEVER {
+                            expected
+                        } else {
+                            Some(then_ty)
+                        };
+                        let else_ty = self.expr_with(*els, hint);
+                        let span = self.span(*els);
+                        self.join(then_ty, else_ty, span)
+                    }
+                    None => {
+                        let span = then.tail.map(|t| self.span(t)).unwrap_or(then.span);
+                        self.coerce(then_ty, Ty::UNIT, span);
+                        Ty::UNIT
+                    }
+                }
+            }
+            ExprKind::While(cond, body) => {
+                self.expect(*cond, Ty::BOOL);
+                self.loops.push(LoopCx {
+                    kind: LoopKind::While,
+                    break_ty: None,
+                    expected: None,
+                });
+                let ty = self.block(body, Some(Ty::UNIT));
+                self.loops.pop();
+                self.coerce(ty, Ty::UNIT, body.span);
+                Ty::UNIT
+            }
+            ExprKind::Loop(body) => {
+                self.loops.push(LoopCx {
+                    kind: LoopKind::Loop,
+                    break_ty: None,
+                    expected,
+                });
+                let ty = self.block(body, Some(Ty::UNIT));
+                let cx = self.loops.pop().unwrap();
+                self.coerce(ty, Ty::UNIT, body.span);
+                cx.break_ty.unwrap_or(Ty::NEVER)
+            }
+            ExprKind::Block(b) => self.block(b, expected),
+            ExprKind::Break(value) => self.break_expr(span, *value),
+            ExprKind::Continue => {
+                if self.loops.is_empty() {
+                    self.err(
+                        Diagnostic::error("E0209", "`continue` outside of a loop")
+                            .primary(span, ""),
+                    );
+                }
+                Ty::NEVER
+            }
+            ExprKind::Return(value) => {
+                let ret = self.ret_ty;
+                match value {
+                    Some(v) => {
+                        self.expect(*v, ret);
+                    }
+                    None => {
+                        self.coerce(Ty::UNIT, ret, span);
+                    }
+                }
+                Ty::NEVER
+            }
+            ExprKind::Error => Ty::ERROR,
+        }
+    }
+
+    // ----- literals ------------------------------------------------------
+
+    /// An integer literal with value `value` (already negated for `-5`).
+    /// Its type is the expected integer type, or `i64`.
+    fn int_literal(&mut self, value: i128, span: Span, expected: Option<Ty>) -> Ty {
+        let ty = match expected {
+            Some(t) if self.t.tcx.is_int(t) => t,
+            _ => Ty::I64,
+        };
+        let it = self.t.tcx.int_ty(ty).unwrap();
+        // A negative literal of an unsigned type is reported as E0219 by
+        // the caller, not as out of range.
+        let negative_unsigned = !it.signed() && value < 0;
+        if !negative_unsigned && (value < it.min() || value > it.max()) {
+            let msg = format!("integer literal is out of range for `{}`", it.name());
+            let label = format!(
+                "the range of `{}` is {}..={}",
+                it.name(),
+                it.min(),
+                it.max()
+            );
+            self.err(Diagnostic::error("E0205", msg).primary(span, label));
+        }
+        ty
+    }
+
+    /// True for literals whose type comes from context: `1`, `-1`, `1.5`.
+    fn is_number_literal(&self, e: ExprId) -> bool {
+        match &self.m.expr(e).kind {
+            ExprKind::Int(_) | ExprKind::Float(_) => true,
+            ExprKind::Unary(UnOp::Neg, a) => self.is_number_literal(*a),
+            _ => false,
+        }
+    }
+
+    // ----- operators -----------------------------------------------------
+
+    fn op_error(&mut self, span: Span, op: &str, ty: Ty) {
+        let msg = format!(
+            "cannot apply operator `{op}` to type `{}`",
+            self.ty_name(ty)
+        );
+        self.err(Diagnostic::error("E0219", msg).primary(span, ""));
+    }
+
+    fn unary(&mut self, e: ExprId, op: UnOp, a: ExprId, expected: Option<Ty>) -> Ty {
+        let span = self.span(e);
+        if op == UnOp::Neg
+            && let ExprKind::Int(v) = self.m.expr(a).kind
+        {
+            // `-5` is one literal, so `-128` fits in `i8`.
+            let ty = self.int_literal(-(v as i128), span, expected);
+            self.t.expr_ty[a.0 as usize] = ty;
+            if !self.t.tcx.int_ty(ty).unwrap().signed() {
+                self.op_error(span, "-", ty);
+            }
+            return ty;
+        }
+        let ty = self.expr_with(a, expected);
+        if matches!(ty, Ty::ERROR | Ty::NEVER) {
+            return Ty::ERROR;
+        }
+        let ok = match (op, self.t.tcx.kind(ty)) {
+            (UnOp::Neg, TyKind::Int(it)) => it.signed(),
+            (UnOp::Neg, TyKind::Float(_)) => true,
+            (UnOp::Not, TyKind::Int(_) | TyKind::Bool) => true,
+            _ => false,
+        };
+        if !ok {
+            self.op_error(span, op.as_str(), ty);
+            return Ty::ERROR;
+        }
+        ty
+    }
+
+    /// Checks the two operands of a binary operator that must have the same
+    /// type. A number literal on the left takes its type from the right
+    /// (`2 + x`). Returns the operand type, or `None` after an error.
+    fn same_type_operands(
+        &mut self,
+        e: ExprId,
+        op: BinOp,
+        a: ExprId,
+        b: ExprId,
+        expected: Option<Ty>,
+    ) -> Option<Ty> {
+        let swapped = self.is_number_literal(a) && !self.is_number_literal(b);
+        let (first, second) = if swapped { (b, a) } else { (a, b) };
+        let ty = self.expr_with(first, expected);
+        if ty == Ty::ERROR {
+            self.expr(second);
+            return None;
+        }
+        if ty == Ty::NEVER {
+            let other = self.expr_with(second, expected);
+            return (other != Ty::ERROR).then_some(other);
+        }
+        if !self.operator_applies(op, ty) {
+            // For `1 + true`, blame the right operand, as if the literal
+            // had been checked first.
+            let lit_ty = if swapped {
+                self.expr(second)
+            } else {
+                Ty::ERROR
+            };
+            if swapped && self.operator_applies(op, lit_ty) {
+                let span = self.span(first);
+                self.coerce(ty, lit_ty, span);
+            } else {
+                let span = self.span(e);
+                self.op_error(span, op.as_str(), ty);
+                if !swapped {
+                    self.expr(second);
+                }
+            }
+            return None;
+        }
+        self.expect(second, ty);
+        Some(ty)
+    }
+
+    fn operator_applies(&self, op: BinOp, ty: Ty) -> bool {
+        use BinOp::*;
+        let kind = self.t.tcx.kind(ty);
+        match op {
+            Add | Sub | Mul | Div | Rem => matches!(kind, TyKind::Int(_) | TyKind::Float(_)),
+            BitAnd | BitOr | BitXor => matches!(kind, TyKind::Int(_) | TyKind::Bool),
+            Shl | Shr => matches!(kind, TyKind::Int(_)),
+            Lt | Le | Gt | Ge => matches!(
+                kind,
+                TyKind::Int(_) | TyKind::Float(_) | TyKind::Char | TyKind::Bool
+            ),
+            Eq | Ne => matches!(
+                kind,
+                TyKind::Int(_) | TyKind::Float(_) | TyKind::Char | TyKind::Bool | TyKind::Unit
+            ),
+            And | Or => matches!(kind, TyKind::Bool),
+        }
+    }
+
+    fn binary(&mut self, e: ExprId, op: BinOp, a: ExprId, b: ExprId, expected: Option<Ty>) -> Ty {
+        use BinOp::*;
+        match op {
+            And | Or => {
+                self.expect(a, Ty::BOOL);
+                self.expect(b, Ty::BOOL);
+                Ty::BOOL
+            }
+            Shl | Shr => {
+                // The shift amount may be any integer type.
+                let ty = self.expr_with(a, expected);
+                let amount = self.expr(b);
+                let mut result = ty;
+                if !matches!(ty, Ty::ERROR | Ty::NEVER) && !self.t.tcx.is_int(ty) {
+                    let span = self.span(e);
+                    self.op_error(span, op.as_str(), ty);
+                    result = Ty::ERROR;
+                }
+                if !matches!(amount, Ty::ERROR | Ty::NEVER) && !self.t.tcx.is_int(amount) {
+                    let span = self.span(b);
+                    self.op_error(span, op.as_str(), amount);
+                    result = Ty::ERROR;
+                }
+                result
+            }
+            Eq | Ne | Lt | Le | Gt | Ge => {
+                self.same_type_operands(e, op, a, b, None);
+                Ty::BOOL
+            }
+            Add | Sub | Mul | Div | Rem | BitAnd | BitOr | BitXor => self
+                .same_type_operands(e, op, a, b, expected)
+                .unwrap_or(Ty::ERROR),
+        }
+    }
+
+    fn assign(&mut self, op: Option<BinOp>, lhs: ExprId, rhs: ExprId) -> Ty {
+        let lhs_span = self.span(lhs);
+        let ExprKind::Name(sym) = self.m.expr(lhs).kind else {
+            self.expr(rhs);
+            self.err(
+                Diagnostic::error("E0213", "invalid left-hand side of assignment")
+                    .primary(lhs_span, "cannot assign to this expression"),
+            );
+            return Ty::UNIT;
+        };
+        let lhs_ty = self.name_expr(lhs, sym);
+        self.t.expr_ty[lhs.0 as usize] = lhs_ty;
+        if let Some(Res::Local(l)) = self.t.res.get(&lhs).copied() {
+            let info = self.t.local(l).clone();
+            if !info.mutable {
+                let msg = format!("cannot assign to immutable variable `{}`", self.name(sym));
+                self.err(
+                    Diagnostic::error("E0208", msg)
+                        .primary(lhs_span, "cannot assign")
+                        .secondary(info.span, "declared here")
+                        .hint("declare it with `var` to make it mutable"),
+                );
+            }
+        }
+        // Compound assignment exists only for `+ - * / %` (see the lexer).
+        match op {
+            Some(op) if lhs_ty != Ty::ERROR && !self.operator_applies(op, lhs_ty) => {
+                self.op_error(lhs_span, &format!("{}=", op.as_str()), lhs_ty);
+                self.expr(rhs);
+            }
+            _ => {
+                self.expect(rhs, lhs_ty);
+            }
+        }
+        Ty::UNIT
+    }
+
+    // ----- control flow --------------------------------------------------
+
+    fn break_expr(&mut self, span: Span, value: Option<ExprId>) -> Ty {
+        let hint = self
+            .loops
+            .last()
+            .and_then(|cx| cx.break_ty.filter(|t| *t != Ty::NEVER).or(cx.expected));
+        let value_ty = value.map(|v| self.expr_with(v, hint)).unwrap_or(Ty::UNIT);
+        let Some(cx) = self.loops.last() else {
+            self.err(Diagnostic::error("E0209", "`break` outside of a loop").primary(span, ""));
+            return Ty::NEVER;
+        };
+        if value.is_some() && cx.kind == LoopKind::While {
+            self.err(
+                Diagnostic::error(
+                    "E0210",
+                    "`break` with a value is only allowed inside `loop`",
+                )
+                .primary(span, "cannot break with a value from `while`"),
+            );
+            return Ty::NEVER;
+        }
+        let cur = cx.break_ty.unwrap_or(Ty::NEVER);
+        let joined = self.join(cur, value_ty, span);
+        if !matches!(joined, Ty::NEVER | Ty::ERROR) {
+            self.loops.last_mut().unwrap().break_ty = Some(joined);
+        }
+        Ty::NEVER
+    }
+
+    // ----- names and calls -----------------------------------------------
+
+    pub(crate) fn lookup(&self, sym: Symbol) -> Option<Res> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(&l) = scope.get(&sym) {
+                return Some(Res::Local(l));
+            }
+        }
+        if let Some(&f) = self.fn_by_name.get(&sym) {
+            return Some(Res::Fn(f));
+        }
+        Some(Res::Builtin(match self.name(sym) {
+            "print" => Builtin::Print,
+            "println" => Builtin::Println,
+            "eprintln" => Builtin::Eprintln,
+            "panic" => Builtin::Panic,
+            _ => return None,
+        }))
+    }
+
+    fn name_expr(&mut self, e: ExprId, sym: Symbol) -> Ty {
+        let span = self.span(e);
+        match self.lookup(sym) {
+            Some(Res::Local(l)) => {
+                self.t.res.insert(e, Res::Local(l));
+                self.t.local(l).ty
+            }
+            Some(_) => {
+                let msg = format!(
+                    "`{}` is a function and cannot be used as a value yet",
+                    self.name(sym)
+                );
+                self.err(
+                    Diagnostic::error("E0207", msg)
+                        .primary(span, "")
+                        .hint("did you mean to call it?"),
+                );
+                Ty::ERROR
+            }
+            None => {
+                let msg = format!("cannot find value `{}` in this scope", self.name(sym));
+                self.err(Diagnostic::error("E0201", msg).primary(span, "not found in this scope"));
+                Ty::ERROR
+            }
+        }
+    }
+
+    fn check_args_only(&mut self, args: &[ExprId]) {
+        for a in args {
+            self.expr(*a);
+        }
+    }
+
+    fn call(&mut self, call: ExprId, callee: ExprId, args: &[ExprId]) -> Ty {
+        let span = self.span(callee);
+        let ExprKind::Name(sym) = self.m.expr(callee).kind else {
+            self.check_args_only(args);
+            self.err(
+                Diagnostic::error("E0214", "this expression cannot be called").primary(span, ""),
+            );
+            return Ty::ERROR;
+        };
+        self.t.expr_ty[callee.0 as usize] = Ty::UNIT;
+        match self.lookup(sym) {
+            None => {
+                self.check_args_only(args);
+                let msg = format!("cannot find function `{}` in this scope", self.name(sym));
+                self.err(Diagnostic::error("E0201", msg).primary(span, "not found in this scope"));
+                Ty::ERROR
+            }
+            Some(Res::Local(_)) => {
+                self.check_args_only(args);
+                let msg = format!("`{}` is a variable, not a function", self.name(sym));
+                self.err(Diagnostic::error("E0214", msg).primary(span, "not a function"));
+                Ty::ERROR
+            }
+            Some(Res::Fn(id)) => {
+                self.t.res.insert(callee, Res::Fn(id));
+                let sig = self.t.fns[id.0 as usize].sig.clone();
+                let what = format!("function `{}`", self.name(sym));
+                self.check_call_args(call, &what, &sig.params, args);
+                sig.ret
+            }
+            Some(Res::Builtin(b)) => {
+                self.t.res.insert(callee, Res::Builtin(b));
+                self.builtin_call(call, b, sym, args)
+            }
+        }
+    }
+
+    /// Checks call arguments against parameter types (E0203 on a count
+    /// mismatch; extra arguments are still checked).
+    fn check_call_args(&mut self, call: ExprId, what: &str, params: &[Ty], args: &[ExprId]) {
+        if params.len() != args.len() {
+            let msg = format!(
+                "{what} takes {} argument(s) but {} were supplied",
+                params.len(),
+                args.len()
+            );
+            let call_span = self.span(call);
+            self.err(Diagnostic::error("E0203", msg).primary(call_span, ""));
+        }
+        for (i, a) in args.iter().enumerate() {
+            match params.get(i) {
+                Some(&p) => {
+                    self.expect(*a, p);
+                }
+                None => {
+                    self.expr(*a);
+                }
+            }
+        }
+    }
+
+    fn method_call(&mut self, e: ExprId, recv: ExprId, name: Ident, args: &[ExprId]) -> Ty {
+        let recv_ty = self.expr(recv);
+        if recv_ty == Ty::ERROR {
+            self.check_args_only(args);
+            return Ty::ERROR;
+        }
+        let method = self.name(name.sym).to_string();
+        if let Some(target) = method
+            .strip_prefix("as_")
+            .and_then(crate::check::primitive_type)
+        {
+            self.check_call_args(e, &format!("method `{method}`"), &[], args);
+            if !self.can_convert(recv_ty, target) {
+                let msg = format!(
+                    "cannot convert `{}` to `{}`",
+                    self.ty_name(recv_ty),
+                    self.ty_name(target)
+                );
+                self.err(Diagnostic::error("E0226", msg).primary(name.span, ""));
+                return Ty::ERROR;
+            }
+            self.t.method.insert(e, MethodRes::Cast(target));
+            return target;
+        }
+        self.check_args_only(args);
+        let msg = format!(
+            "no method named `{method}` found for type `{}`",
+            self.ty_name(recv_ty)
+        );
+        self.err(Diagnostic::error("E0225", msg).primary(name.span, "method not found"));
+        Ty::ERROR
+    }
+
+    /// The conversions `x.as_T()` allows (the same set as Rust's `as`
+    /// between primitive types).
+    fn can_convert(&self, from: Ty, to: Ty) -> bool {
+        let numeric = |k: &TyKind| matches!(k, TyKind::Int(_) | TyKind::Float(_));
+        match (self.t.tcx.kind(from), self.t.tcx.kind(to)) {
+            (TyKind::Never, _) => true,
+            (f, t) if numeric(f) && numeric(t) => true,
+            (TyKind::Bool | TyKind::Char, TyKind::Int(_)) => true,
+            (_, TyKind::Char) => from == Ty::U8 || from == Ty::CHAR,
+            (TyKind::Bool, TyKind::Bool) => true,
+            _ => false,
+        }
+    }
+
+    fn builtin_call(&mut self, call: ExprId, b: Builtin, sym: Symbol, args: &[ExprId]) -> Ty {
+        let call_span = self.span(call);
+        let fname = self.name(sym).to_string();
+        let lit = args.first().and_then(|a| match &self.m.expr(*a).kind {
+            ExprKind::Str(s) => Some(s.clone()),
+            _ => None,
+        });
+        let Some(lit) = lit else {
+            self.check_args_only(args);
+            self.err(
+                Diagnostic::error(
+                    "E0215",
+                    format!("the first argument to `{fname}` must be a string literal"),
+                )
+                .primary(call_span, ""),
+            );
+            return if b == Builtin::Panic {
+                Ty::NEVER
+            } else {
+                Ty::UNIT
+            };
+        };
+        self.t.expr_ty[args[0].0 as usize] = Ty::UNIT;
+        let fmt_span = self.span(args[0]);
+        if b == Builtin::Panic {
+            self.check_args_only(&args[1..]);
+            if args.len() != 1 {
+                self.err(
+                    Diagnostic::error("E0217", "`panic` takes exactly one string literal")
+                        .primary(call_span, ""),
+                );
+            }
+            return Ty::NEVER;
+        }
+        let pieces = match parse_format(&lit) {
+            Ok(p) => p,
+            Err(msg) => {
+                self.check_args_only(&args[1..]);
+                self.err(
+                    Diagnostic::error("E0216", format!("invalid format string: {msg}"))
+                        .primary(fmt_span, ""),
+                );
+                return Ty::UNIT;
+            }
+        };
+        let placeholders: Vec<bool> = pieces
+            .iter()
+            .filter_map(|p| match p {
+                FmtPiece::Arg { debug } => Some(*debug),
+                FmtPiece::Lit(_) => None,
+            })
+            .collect();
+        if placeholders.len() != args.len() - 1 {
+            self.err(
+                Diagnostic::error(
+                    "E0217",
+                    format!(
+                        "format string has {} placeholder(s) but {} argument(s) were supplied",
+                        placeholders.len(),
+                        args.len() - 1
+                    ),
+                )
+                .primary(call_span, ""),
+            );
+        }
+        for (i, a) in args[1..].iter().enumerate() {
+            let ty = self.expr(*a);
+            let debug = placeholders.get(i).copied().unwrap_or(true);
+            if !debug && !self.displayable(ty) {
+                let span = self.span(*a);
+                let msg = format!("`{}` cannot be formatted with `{{}}`", self.ty_name(ty));
+                self.err(
+                    Diagnostic::error("E0218", msg)
+                        .primary(span, "")
+                        .hint("use `{:?}` for debug output"),
+                );
+            }
+        }
+        self.t.fmt.insert(call, pieces);
+        Ty::UNIT
+    }
+
+    /// Types that `{}` can print: numbers, `bool` and `char`.
+    fn displayable(&self, ty: Ty) -> bool {
+        matches!(
+            self.t.tcx.kind(ty),
+            TyKind::Int(_)
+                | TyKind::Float(_)
+                | TyKind::Bool
+                | TyKind::Char
+                | TyKind::Never
+                | TyKind::Error
+        )
+    }
+}

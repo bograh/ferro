@@ -38,9 +38,54 @@ pub fn generate(m: &FirModule, file: &SourceFile, opts: &CodegenOptions) -> Stri
 
 fn c_type(m: &FirModule, ty: Ty) -> &'static str {
     match m.tcx.kind(ty) {
-        TyKind::Int => "int64_t",
+        TyKind::Int(it) => int_c_type(*it),
+        TyKind::Float(FloatTy::F32) => "float",
+        TyKind::Float(FloatTy::F64) => "double",
         TyKind::Bool => "bool",
+        TyKind::Char => "uint32_t",
         TyKind::Unit | TyKind::Never | TyKind::Error => "ferro_unit",
+    }
+}
+
+fn int_c_type(it: IntTy) -> &'static str {
+    match it {
+        IntTy::I8 => "int8_t",
+        IntTy::I16 => "int16_t",
+        IntTy::I32 => "int32_t",
+        IntTy::I64 => "int64_t",
+        IntTy::U8 => "uint8_t",
+        IntTy::U16 => "uint16_t",
+        IntTy::U32 => "uint32_t",
+        IntTy::U64 => "uint64_t",
+    }
+}
+
+/// A C expression for an integer constant of type `it`.
+fn int_const(it: IntTy, v: i128) -> String {
+    match it {
+        IntTy::I64 if v == i64::MIN as i128 => "INT64_MIN".to_string(),
+        IntTy::I64 => format!("INT64_C({v})"),
+        IntTy::U64 => format!("UINT64_C({v})"),
+        IntTy::I32 if v == i32::MIN as i128 => "INT32_MIN".to_string(),
+        _ => format!("(({}){v})", int_c_type(it)),
+    }
+}
+
+/// A C expression for a float constant. `{:?}` prints the shortest
+/// representation that reads back as the same `f64`, e.g. `1.0` or `1e20`.
+fn float_const(ft: FloatTy, v: f64) -> String {
+    let lit = if v.is_infinite() {
+        if v > 0.0 {
+            "HUGE_VAL".to_string()
+        } else {
+            "(-HUGE_VAL)".to_string()
+        }
+    } else {
+        format!("{v:?}")
+    };
+    match ft {
+        FloatTy::F64 => lit,
+        FloatTy::F32 => format!("((float){lit})"),
     }
 }
 
@@ -105,43 +150,102 @@ impl FnGen<'_> {
     fn operand(&self, op: &Operand) -> String {
         match op {
             Operand::Copy(p) => format!("_{}", p.local.0),
-            Operand::Const(Const::Int(i64::MIN)) => "INT64_MIN".to_string(),
-            Operand::Const(Const::Int(v)) => format!("INT64_C({v})"),
-            Operand::Const(Const::Bool(b)) => b.to_string(),
-            Operand::Const(Const::Unit) => "0".to_string(),
+            Operand::Const(c, ty) => match (c, self.m.tcx.kind(*ty)) {
+                (Const::Int(v), TyKind::Int(it)) => int_const(*it, *v),
+                (Const::Float(v), TyKind::Float(ft)) => float_const(*ft, *v),
+                (Const::Bool(b), _) => b.to_string(),
+                (Const::Char(c), _) => format!("UINT32_C({})", *c as u32),
+                (Const::Unit, _) => "0".to_string(),
+                (c, _) => panic!("constant {c:?} does not fit its type"),
+            },
+        }
+    }
+
+    fn ty(&self, op: &Operand) -> Ty {
+        self.f.operand_ty(op)
+    }
+
+    /// The `ferro_<op>_<suffix>` helper suffix for an integer type.
+    fn int_suffix(&self, ty: Ty) -> Option<&'static str> {
+        self.m.tcx.int_ty(ty).map(|it| it.name())
+    }
+
+    fn cast(&self, op: &Operand, to: Ty) -> String {
+        let from = self.ty(op);
+        let v = self.operand(op);
+        let to_c = c_type(self.m, to);
+        match (self.m.tcx.kind(from), self.m.tcx.kind(to)) {
+            // Rust's float -> int conversion saturates; C's is undefined
+            // out of range.
+            (TyKind::Float(_), TyKind::Int(it)) => format!("ferro_f2i_{}({v})", it.name()),
+            _ => format!("(({to_c}){v})"),
         }
     }
 
     fn rvalue(&self, rv: &Rvalue, span: Span) -> String {
         match rv {
             Rvalue::Use(op) => self.operand(op),
-            Rvalue::Unary(UnOp::Neg, a) => {
-                format!("ferro_neg({}, {})", self.operand(a), self.loc(span))
-            }
+            Rvalue::Cast(op, ty) => self.cast(op, *ty),
+            Rvalue::Unary(UnOp::Neg, a) => match self.int_suffix(self.ty(a)) {
+                Some(sfx) => format!("ferro_neg_{sfx}({}, {})", self.operand(a), self.loc(span)),
+                None => format!("(-{})", self.operand(a)),
+            },
             Rvalue::Unary(UnOp::Not, a) => {
-                let prefix = if self.f.operand_ty(a) == Ty::BOOL {
-                    "!"
+                let ty = self.ty(a);
+                if ty == Ty::BOOL {
+                    format!("(!{})", self.operand(a))
                 } else {
-                    "~"
-                };
-                format!("{prefix}{}", self.operand(a))
+                    format!("(({})~{})", c_type(self.m, ty), self.operand(a))
+                }
             }
             Rvalue::Binary(op, a, b) => {
+                let ty = self.ty(a);
                 let (a, b) = (self.operand(a), self.operand(b));
-                let helper = match op {
-                    BinOp::Add => "ferro_add",
-                    BinOp::Sub => "ferro_sub",
-                    BinOp::Mul => "ferro_mul",
-                    BinOp::Div => "ferro_div",
-                    BinOp::Rem => "ferro_rem",
-                    BinOp::Shl => "ferro_shl",
-                    BinOp::Shr => "ferro_shr",
+                let loc = self.loc(span);
+                let name = match op {
+                    BinOp::Add => "add",
+                    BinOp::Sub => "sub",
+                    BinOp::Mul => "mul",
+                    BinOp::Div => "div",
+                    BinOp::Rem => "rem",
+                    BinOp::Shl => "shl",
+                    BinOp::Shr => "shr",
                     BinOp::And | BinOp::Or => {
                         unreachable!("short-circuit ops are lowered to branches")
                     }
+                    BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                        return format!("(({})({a} {} {b}))", c_type(self.m, ty), op.as_str());
+                    }
                     _ => return format!("({a} {} {b})", op.as_str()),
                 };
-                format!("{helper}({a}, {b}, {})", self.loc(span))
+                match self.m.tcx.kind(ty) {
+                    TyKind::Int(it) if matches!(op, BinOp::Shl | BinOp::Shr) => {
+                        format!("ferro_{name}_{}({a}, (int64_t)({b}), {loc})", it.name())
+                    }
+                    TyKind::Int(it) => format!("ferro_{name}_{}({a}, {b}, {loc})", it.name()),
+                    TyKind::Float(ft) => match op {
+                        BinOp::Rem if *ft == FloatTy::F32 => format!("fmodf({a}, {b})"),
+                        BinOp::Rem => format!("fmod({a}, {b})"),
+                        _ => format!("({a} {} {b})", op.as_str()),
+                    },
+                    _ => unreachable!("arithmetic on a non-number"),
+                }
+            }
+        }
+    }
+
+    /// A C statement that prints `op` with `{}` (`debug: false`) or `{:?}`.
+    fn write_value(&self, stream: &str, op: &Operand, debug: bool) -> String {
+        let v = self.operand(op);
+        match self.m.tcx.kind(self.ty(op)) {
+            TyKind::Int(it) if it.signed() => format!("ferro_write_i64({stream}, (int64_t){v});"),
+            TyKind::Int(_) => format!("ferro_write_u64({stream}, (uint64_t){v});"),
+            TyKind::Float(FloatTy::F64) => format!("ferro_write_f64({stream}, {v}, {debug});"),
+            TyKind::Float(FloatTy::F32) => format!("ferro_write_f32({stream}, {v}, {debug});"),
+            TyKind::Char => format!("ferro_write_char({stream}, {v}, {debug});"),
+            TyKind::Bool => format!("ferro_write_bool({stream}, {v});"),
+            TyKind::Unit | TyKind::Never | TyKind::Error => {
+                format!("ferro_write_str({stream}, \"()\", 2);")
             }
         }
     }
@@ -214,13 +318,9 @@ impl FnGen<'_> {
                                         s.len()
                                     )
                                 }
-                                FmtPiece::Arg => {
+                                FmtPiece::Arg { debug } => {
                                     let a = args.next().expect("placeholder count checked by sema");
-                                    let writer = match self.f.operand_ty(a) {
-                                        Ty::BOOL => "ferro_write_bool",
-                                        _ => "ferro_write_i64",
-                                    };
-                                    format!("{writer}({stream}, {});", self.operand(a))
+                                    self.write_value(stream, a, *debug)
                                 }
                             };
                             let _ = writeln!(self.out, "    {line}");

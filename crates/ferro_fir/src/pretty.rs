@@ -7,14 +7,19 @@ use crate::fir::*;
 fn operand(op: &Operand) -> String {
     match op {
         Operand::Copy(p) => format!("_{}", p.local.0),
-        Operand::Const(Const::Int(v)) => v.to_string(),
-        Operand::Const(Const::Bool(b)) => b.to_string(),
-        Operand::Const(Const::Unit) => "()".to_string(),
+        Operand::Const(c, _) => match c {
+            Const::Int(v) => v.to_string(),
+            Const::Float(v) => format!("{v:?}"),
+            Const::Bool(b) => b.to_string(),
+            Const::Char(c) => format!("{c:?}"),
+            Const::Unit => "()".to_string(),
+        },
     }
 }
 
-fn rvalue(rv: &Rvalue) -> String {
+fn rvalue(m: &FirModule, rv: &Rvalue) -> String {
     match rv {
+        Rvalue::Cast(op, ty) => format!("{} as {}", operand(op), m.tcx.display(*ty)),
         Rvalue::Use(op) => operand(op),
         Rvalue::Binary(op, a, b) => format!("{} {} {}", operand(a), op.as_str(), operand(b)),
         Rvalue::Unary(op, a) => format!("{}{}", op.as_str(), operand(a)),
@@ -45,7 +50,7 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
         let _ = writeln!(out, "  bb{i}:");
         for s in &bb.stmts {
             let StatementKind::Assign(p, rv) = &s.kind;
-            let _ = writeln!(out, "    _{} = {}", p.local.0, rvalue(rv));
+            let _ = writeln!(out, "    _{} = {}", p.local.0, rvalue(m, rv));
         }
         let term = match &bb.term {
             Terminator::Goto(t) => format!("goto bb{}", t.0),

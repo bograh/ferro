@@ -1,9 +1,13 @@
 /* Ferro runtime. Arithmetic helpers implement Rust-style semantics:
  * with FERRO_CHECKED=1 (debug builds) overflow panics; with 0 (release)
- * it wraps. Division by zero always panics. */
+ * it wraps. Division by zero always panics.
+ *
+ * Helpers are named ferro_<op>_<type>, e.g. ferro_add_u8. Shift amounts are
+ * passed as int64_t (the generated code converts any integer type). */
 #ifndef FERRO_RT_H
 #define FERRO_RT_H
 
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -18,30 +22,103 @@ typedef uint8_t ferro_unit;
 _Noreturn void ferro_panic(const char *msg, const char *loc);
 void ferro_write_str(FILE *f, const char *s, size_t len);
 void ferro_write_i64(FILE *f, int64_t v);
+void ferro_write_u64(FILE *f, uint64_t v);
 void ferro_write_bool(FILE *f, bool v);
+/* Display (`{}`) or Debug (`{:?}`) of a float, matching Rust's output. */
+void ferro_write_f64(FILE *f, double v, bool debug);
+void ferro_write_f32(FILE *f, float v, bool debug);
+/* Display (`x`) or Debug (`'x'`) of a char (a Unicode scalar value). */
+void ferro_write_char(FILE *f, uint32_t c, bool debug);
 void ferro_write_newline(FILE *f);
 
-static inline int64_t ferro_wrap(uint64_t v) { return (int64_t)v; }
+#define FERRO_OVERFLOW(cond, msg)                                              \
+    do {                                                                       \
+        if (FERRO_CHECKED && (cond)) ferro_panic(msg, loc);                    \
+    } while (0)
 
-static inline int64_t ferro_add(int64_t a, int64_t b, const char *loc) {
-#if FERRO_CHECKED
-    if ((b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b))
-        ferro_panic("attempt to add with overflow", loc);
-#endif
-    (void)loc;
-    return ferro_wrap((uint64_t)a + (uint64_t)b);
+/* Arithmetic right shift of a signed value, written portably: right-shifting
+ * a negative signed value is implementation-defined in C. */
+static inline int64_t ferro_sar64(int64_t a, unsigned s) {
+    return a < 0 ? ~(int64_t)(~(uint64_t)a >> s) : (int64_t)((uint64_t)a >> s);
 }
 
-static inline int64_t ferro_sub(int64_t a, int64_t b, const char *loc) {
-#if FERRO_CHECKED
-    if ((b < 0 && a > INT64_MAX + b) || (b > 0 && a < INT64_MIN + b))
-        ferro_panic("attempt to subtract with overflow", loc);
-#endif
+/* ----- signed integers --------------------------------------------------
+ * i8/i16/i32 compute in int64_t and check the range; i64 checks first. */
+
+#define FERRO_SIGNED_SMALL(N, T, MIN, MAX, BITS)                               \
+    static inline T ferro_add_##N(T a, T b, const char *loc) {                 \
+        int64_t r = (int64_t)a + b;                                            \
+        FERRO_OVERFLOW(r < MIN || r > MAX, "attempt to add with overflow");    \
+        (void)loc;                                                             \
+        return (T)(uint64_t)r;                                                 \
+    }                                                                          \
+    static inline T ferro_sub_##N(T a, T b, const char *loc) {                 \
+        int64_t r = (int64_t)a - b;                                            \
+        FERRO_OVERFLOW(r < MIN || r > MAX, "attempt to subtract with overflow"); \
+        (void)loc;                                                             \
+        return (T)(uint64_t)r;                                                 \
+    }                                                                          \
+    static inline T ferro_mul_##N(T a, T b, const char *loc) {                 \
+        int64_t r = (int64_t)a * b;                                            \
+        FERRO_OVERFLOW(r < MIN || r > MAX, "attempt to multiply with overflow"); \
+        (void)loc;                                                             \
+        return (T)(uint64_t)r;                                                 \
+    }                                                                          \
+    static inline T ferro_neg_##N(T a, const char *loc) {                      \
+        FERRO_OVERFLOW(a == MIN, "attempt to negate with overflow");           \
+        (void)loc;                                                             \
+        return (T)(uint64_t)(-(int64_t)a);                                     \
+    }                                                                          \
+    FERRO_SIGNED_COMMON(N, T, MIN, BITS)
+
+#define FERRO_SIGNED_COMMON(N, T, MIN, BITS)                                   \
+    static inline T ferro_div_##N(T a, T b, const char *loc) {                 \
+        if (b == 0) ferro_panic("attempt to divide by zero", loc);             \
+        if (a == MIN && b == -1) {                                             \
+            FERRO_OVERFLOW(1, "attempt to divide with overflow");              \
+            return MIN;                                                        \
+        }                                                                      \
+        return (T)(a / b);                                                     \
+    }                                                                          \
+    static inline T ferro_rem_##N(T a, T b, const char *loc) {                 \
+        if (b == 0)                                                            \
+            ferro_panic("attempt to calculate the remainder with a divisor of zero", loc); \
+        if (a == MIN && b == -1) {                                             \
+            FERRO_OVERFLOW(1, "attempt to calculate the remainder with overflow"); \
+            return 0;                                                          \
+        }                                                                      \
+        return (T)(a % b);                                                     \
+    }                                                                          \
+    static inline T ferro_shl_##N(T a, int64_t b, const char *loc) {           \
+        FERRO_OVERFLOW(b < 0 || b >= BITS, "attempt to shift left with overflow"); \
+        (void)loc;                                                             \
+        return (T)((uint64_t)(int64_t)a << (b & (BITS - 1)));                  \
+    }                                                                          \
+    static inline T ferro_shr_##N(T a, int64_t b, const char *loc) {           \
+        FERRO_OVERFLOW(b < 0 || b >= BITS, "attempt to shift right with overflow"); \
+        (void)loc;                                                             \
+        return (T)ferro_sar64((int64_t)a, (unsigned)(b & (BITS - 1)));         \
+    }
+
+FERRO_SIGNED_SMALL(i8, int8_t, INT8_MIN, INT8_MAX, 8)
+FERRO_SIGNED_SMALL(i16, int16_t, INT16_MIN, INT16_MAX, 16)
+FERRO_SIGNED_SMALL(i32, int32_t, INT32_MIN, INT32_MAX, 32)
+
+static inline int64_t ferro_add_i64(int64_t a, int64_t b, const char *loc) {
+    FERRO_OVERFLOW((b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b),
+                   "attempt to add with overflow");
     (void)loc;
-    return ferro_wrap((uint64_t)a - (uint64_t)b);
+    return (int64_t)((uint64_t)a + (uint64_t)b);
 }
 
-static inline int64_t ferro_mul(int64_t a, int64_t b, const char *loc) {
+static inline int64_t ferro_sub_i64(int64_t a, int64_t b, const char *loc) {
+    FERRO_OVERFLOW((b < 0 && a > INT64_MAX + b) || (b > 0 && a < INT64_MIN + b),
+                   "attempt to subtract with overflow");
+    (void)loc;
+    return (int64_t)((uint64_t)a - (uint64_t)b);
+}
+
+static inline int64_t ferro_mul_i64(int64_t a, int64_t b, const char *loc) {
 #if FERRO_CHECKED
     bool overflow;
     if (a > 0) {
@@ -52,59 +129,80 @@ static inline int64_t ferro_mul(int64_t a, int64_t b, const char *loc) {
     if (overflow) ferro_panic("attempt to multiply with overflow", loc);
 #endif
     (void)loc;
-    return ferro_wrap((uint64_t)a * (uint64_t)b);
+    return (int64_t)((uint64_t)a * (uint64_t)b);
 }
 
-static inline int64_t ferro_div(int64_t a, int64_t b, const char *loc) {
-    if (b == 0) ferro_panic("attempt to divide by zero", loc);
-    if (a == INT64_MIN && b == -1) {
-#if FERRO_CHECKED
-        ferro_panic("attempt to divide with overflow", loc);
-#endif
-        return INT64_MIN;
-    }
-    return a / b;
-}
-
-static inline int64_t ferro_rem(int64_t a, int64_t b, const char *loc) {
-    if (b == 0) ferro_panic("attempt to calculate the remainder with a divisor of zero", loc);
-    if (a == INT64_MIN && b == -1) {
-#if FERRO_CHECKED
-        ferro_panic("attempt to calculate the remainder with overflow", loc);
-#endif
-        return 0;
-    }
-    return a % b;
-}
-
-static inline int64_t ferro_neg(int64_t a, const char *loc) {
-    if (a == INT64_MIN) {
-#if FERRO_CHECKED
-        ferro_panic("attempt to negate with overflow", loc);
-#endif
-        return INT64_MIN;
-    }
+static inline int64_t ferro_neg_i64(int64_t a, const char *loc) {
+    FERRO_OVERFLOW(a == INT64_MIN, "attempt to negate with overflow");
     (void)loc;
-    return -a;
+    return (int64_t)(0 - (uint64_t)a);
 }
 
-static inline int64_t ferro_shl(int64_t a, int64_t b, const char *loc) {
-#if FERRO_CHECKED
-    if (b < 0 || b >= 64) ferro_panic("attempt to shift left with overflow", loc);
-#endif
-    (void)loc;
-    return ferro_wrap((uint64_t)a << (b & 63));
-}
+FERRO_SIGNED_COMMON(i64, int64_t, INT64_MIN, 64)
 
-static inline int64_t ferro_shr(int64_t a, int64_t b, const char *loc) {
-#if FERRO_CHECKED
-    if (b < 0 || b >= 64) ferro_panic("attempt to shift right with overflow", loc);
-#endif
-    (void)loc;
-    /* Arithmetic shift written portably: right-shifting a negative signed
-     * value is implementation-defined in C. */
-    uint64_t s = (uint64_t)(b & 63);
-    return a < 0 ? ~(int64_t)(~(uint64_t)a >> s) : (int64_t)((uint64_t)a >> s);
-}
+/* ----- unsigned integers ------------------------------------------------ */
+
+#define FERRO_UNSIGNED(N, T, MAX, BITS)                                        \
+    static inline T ferro_add_##N(T a, T b, const char *loc) {                 \
+        T r = (T)(a + b);                                                      \
+        FERRO_OVERFLOW(r < a, "attempt to add with overflow");                 \
+        (void)loc;                                                             \
+        return r;                                                              \
+    }                                                                          \
+    static inline T ferro_sub_##N(T a, T b, const char *loc) {                 \
+        FERRO_OVERFLOW(a < b, "attempt to subtract with overflow");            \
+        (void)loc;                                                             \
+        return (T)(a - b);                                                     \
+    }                                                                          \
+    static inline T ferro_mul_##N(T a, T b, const char *loc) {                 \
+        FERRO_OVERFLOW(b != 0 && a > MAX / b, "attempt to multiply with overflow"); \
+        (void)loc;                                                             \
+        return (T)((uint64_t)a * (uint64_t)b);                                 \
+    }                                                                          \
+    static inline T ferro_div_##N(T a, T b, const char *loc) {                 \
+        if (b == 0) ferro_panic("attempt to divide by zero", loc);             \
+        return (T)(a / b);                                                     \
+    }                                                                          \
+    static inline T ferro_rem_##N(T a, T b, const char *loc) {                 \
+        if (b == 0)                                                            \
+            ferro_panic("attempt to calculate the remainder with a divisor of zero", loc); \
+        return (T)(a % b);                                                     \
+    }                                                                          \
+    static inline T ferro_shl_##N(T a, int64_t b, const char *loc) {           \
+        FERRO_OVERFLOW(b < 0 || b >= BITS, "attempt to shift left with overflow"); \
+        (void)loc;                                                             \
+        return (T)((uint64_t)a << (b & (BITS - 1)));                           \
+    }                                                                          \
+    static inline T ferro_shr_##N(T a, int64_t b, const char *loc) {           \
+        FERRO_OVERFLOW(b < 0 || b >= BITS, "attempt to shift right with overflow"); \
+        (void)loc;                                                             \
+        return (T)((uint64_t)a >> (b & (BITS - 1)));                           \
+    }
+
+FERRO_UNSIGNED(u8, uint8_t, UINT8_MAX, 8)
+FERRO_UNSIGNED(u16, uint16_t, UINT16_MAX, 16)
+FERRO_UNSIGNED(u32, uint32_t, UINT32_MAX, 32)
+FERRO_UNSIGNED(u64, uint64_t, UINT64_MAX, 64)
+
+/* ----- float -> integer conversions --------------------------------------
+ * Like Rust's `as`: truncate toward zero, saturate at the type's bounds,
+ * and map NaN to 0. */
+
+#define FERRO_F2I(N, T, MIN, MAX)                                              \
+    static inline T ferro_f2i_##N(double v) {                                  \
+        if (v != v) return 0;                                                  \
+        if (v <= (double)MIN) return MIN;                                      \
+        if (v >= (double)MAX) return MAX;                                      \
+        return (T)v;                                                           \
+    }
+
+FERRO_F2I(i8, int8_t, INT8_MIN, INT8_MAX)
+FERRO_F2I(i16, int16_t, INT16_MIN, INT16_MAX)
+FERRO_F2I(i32, int32_t, INT32_MIN, INT32_MAX)
+FERRO_F2I(i64, int64_t, INT64_MIN, INT64_MAX)
+FERRO_F2I(u8, uint8_t, 0, UINT8_MAX)
+FERRO_F2I(u16, uint16_t, 0, UINT16_MAX)
+FERRO_F2I(u32, uint32_t, 0, UINT32_MAX)
+FERRO_F2I(u64, uint64_t, 0, UINT64_MAX)
 
 #endif

@@ -10,8 +10,8 @@
 
 The first argument must be a **string literal** containing a format string:
 
-- `{}` is replaced by the next argument;
-- `{:?}` is accepted too, and today prints the same as `{}` (it will show debug output for structs and enums once those exist);
+- `{}` is replaced by the next argument, formatted for display;
+- `{:?}` is replaced by the next argument, formatted for debugging;
 - `{{` and `}}` print a literal `{` or `}`.
 
 ```ferro
@@ -19,7 +19,20 @@ println("{} + {} = {}", 2, 3, 2 + 3)    // 2 + 3 = 5
 println("{{}} {}", true)                 // {} true
 ```
 
-The number of placeholders must match the number of arguments (E0217). Arguments can be `int` or `bool`; `()` cannot be printed (E0218).
+The number of placeholders must match the number of arguments (E0217). `{}` accepts numbers, `bool` and `char`; `{:?}` also accepts `()`. Using `{}` on any other type is error E0218.
+
+### How values print
+
+| Type | `{}` | `{:?}` |
+|---|---|---|
+| integers | `42`, `-7` | same |
+| `bool` | `true` | same |
+| `char` | `a` | `'a'`, with escapes: `'\n'`, `'\''` |
+| floats | shortest form that reads back exactly, never in scientific notation: `2`, `0.1`, `100000000000000000000`, `0.0000001` | always has a fractional part: `2.0`; scientific notation below `1e-4` or from `1e16` up: `1e20`, `1e-7` |
+| special floats | `inf`, `-inf`, `NaN`, `-0` | `inf`, `-inf`, `NaN`, `-0.0` |
+| `()` | (not allowed) | `()` |
+
+These match what Rust prints for the same values.
 
 ## `panic`
 
@@ -45,8 +58,10 @@ Integer overflow depends on the build mode:
 | Operation | Debug build (default) | Release build (`--release`) |
 |---|---|---|
 | `+` `-` `*` overflow | panics (`attempt to add with overflow`, ...) | wraps around (two's complement) |
-| `-x` where `x` is the minimum `int` | panics | wraps (stays the minimum) |
+| `-x` where `x` is the type's minimum | panics | wraps (stays the minimum) |
 | `minimum / -1`, `minimum % -1` | panics | `minimum` / `0` |
-| shift by a negative amount or by ≥ 64 | panics | the amount is masked to 0–63 |
+| shift by a negative amount or by at least the type's width | panics | the amount is masked to the width (e.g. 0–7 for `u8`) |
+
+The checks apply to every integer type at its own width: `var x: u8 = 255; x += 1` panics in a debug build and gives `0` in a release build. Float arithmetic never panics. Conversions with `as_` never panic either (they truncate or saturate; see [chapter 2](02-values-and-variables.md#no-implicit-conversions)).
 
 Like Rust, debug builds catch overflow bugs while you develop, and release builds don't pay for the checks.

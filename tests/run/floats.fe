@@ -1,0 +1,28 @@
+// Floats print like Rust: `{}` is positional, `{:?}` always shows a
+// fractional part and switches to scientific notation for extremes.
+fn main() {
+    let a = 1.5
+    let b: f64 = 2.0
+    println("{} {} {}", a, b, a * b)
+    println("{:?} {:?}", b, a)
+    println("{}", 0.1 + 0.2)
+    println("{} {:?}", 1e20, 1e20)
+    println("{} {:?}", 0.0000001, 0.0000001)
+    println("{} {}", 7.5 % 2.0, -0.0)
+    let x: f32 = 0.1
+    println("{} {:?}", x, x * 3.0)
+    println("{}", 10.0 / 4.0 < 2.5)
+    let inf = 1.0 / 0.0
+    println("{} {} {}", inf, -inf, inf - inf)
+}
+
+// expect:
+// 1.5 2 3
+// 2.0 1.5
+// 0.30000000000000004
+// 100000000000000000000 1e20
+// 0.0000001 1e-7
+// 1.5 -0
+// 0.1 0.3
+// false
+// inf -inf NaN

@@ -198,7 +198,8 @@ pub fn build_executable(
     cmd.arg("-o")
         .arg(out)
         .arg(&c_path)
-        .arg(dir.join(ferro_runtime::SOURCE_NAME));
+        .arg(dir.join(ferro_runtime::SOURCE_NAME))
+        .arg("-lm");
     let result = stage("cc", timings, || cmd.output());
     let _ = std::fs::remove_dir_all(&dir);
     let output =

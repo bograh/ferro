@@ -48,6 +48,13 @@ pub enum Res {
     Builtin(Builtin),
 }
 
+/// What a `receiver.name(args)` expression does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MethodRes {
+    /// `x.as_T()`: a primitive conversion to the given type.
+    Cast(Ty),
+}
+
 #[derive(Clone, Debug)]
 pub struct LocalInfo {
     pub name: Symbol,
@@ -81,6 +88,8 @@ pub struct Tables {
     pub expr_ty: Vec<Ty>,
     /// Resolution of every `Name` expression.
     pub res: HashMap<ExprId, Res>,
+    /// Resolution of every `MethodCall` expression.
+    pub method: HashMap<ExprId, MethodRes>,
     /// Type of every pattern, indexed by `PatId`.
     pub pat_ty: Vec<Ty>,
     /// The local introduced by each binding pattern.

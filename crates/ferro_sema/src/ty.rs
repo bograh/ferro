@@ -8,25 +8,120 @@ use std::collections::HashMap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Ty(pub u32);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IntTy {
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+}
+
+impl IntTy {
+    pub const ALL: [IntTy; 8] = [
+        IntTy::I8,
+        IntTy::I16,
+        IntTy::I32,
+        IntTy::I64,
+        IntTy::U8,
+        IntTy::U16,
+        IntTy::U32,
+        IntTy::U64,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            IntTy::I8 => "i8",
+            IntTy::I16 => "i16",
+            IntTy::I32 => "i32",
+            IntTy::I64 => "i64",
+            IntTy::U8 => "u8",
+            IntTy::U16 => "u16",
+            IntTy::U32 => "u32",
+            IntTy::U64 => "u64",
+        }
+    }
+
+    pub fn bits(self) -> u32 {
+        match self {
+            IntTy::I8 | IntTy::U8 => 8,
+            IntTy::I16 | IntTy::U16 => 16,
+            IntTy::I32 | IntTy::U32 => 32,
+            IntTy::I64 | IntTy::U64 => 64,
+        }
+    }
+
+    pub fn signed(self) -> bool {
+        matches!(self, IntTy::I8 | IntTy::I16 | IntTy::I32 | IntTy::I64)
+    }
+
+    pub fn min(self) -> i128 {
+        if self.signed() {
+            -(1i128 << (self.bits() - 1))
+        } else {
+            0
+        }
+    }
+
+    pub fn max(self) -> i128 {
+        if self.signed() {
+            (1i128 << (self.bits() - 1)) - 1
+        } else {
+            (1i128 << self.bits()) - 1
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FloatTy {
+    F32,
+    F64,
+}
+
+impl FloatTy {
+    pub fn name(self) -> &'static str {
+        match self {
+            FloatTy::F32 => "f32",
+            FloatTy::F64 => "f64",
+        }
+    }
+}
+
 /// The structure of a type. `Never` is the type of `return`, `break`,
 /// `continue` and `panic(...)`; it coerces to every type. `Error` marks an
 /// expression whose type could not be determined (an error was already
 /// reported).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TyKind {
-    Int,
+    Int(IntTy),
+    Float(FloatTy),
     Bool,
+    /// A Unicode scalar value.
+    Char,
     Unit,
     Never,
     Error,
 }
 
 impl Ty {
-    pub const INT: Ty = Ty(0);
-    pub const BOOL: Ty = Ty(1);
-    pub const UNIT: Ty = Ty(2);
-    pub const NEVER: Ty = Ty(3);
-    pub const ERROR: Ty = Ty(4);
+    pub const I8: Ty = Ty(0);
+    pub const I16: Ty = Ty(1);
+    pub const I32: Ty = Ty(2);
+    pub const I64: Ty = Ty(3);
+    pub const U8: Ty = Ty(4);
+    pub const U16: Ty = Ty(5);
+    pub const U32: Ty = Ty(6);
+    pub const U64: Ty = Ty(7);
+    pub const F32: Ty = Ty(8);
+    pub const F64: Ty = Ty(9);
+    pub const BOOL: Ty = Ty(10);
+    pub const CHAR: Ty = Ty(11);
+    pub const UNIT: Ty = Ty(12);
+    pub const NEVER: Ty = Ty(13);
+    pub const ERROR: Ty = Ty(14);
 }
 
 /// Owns every type in a program. `TyCtx::new` pre-interns the primitive
@@ -49,9 +144,14 @@ impl TyCtx {
             kinds: vec![],
             map: HashMap::new(),
         };
+        for it in IntTy::ALL {
+            tcx.intern(TyKind::Int(it));
+        }
         for kind in [
-            TyKind::Int,
+            TyKind::Float(FloatTy::F32),
+            TyKind::Float(FloatTy::F64),
             TyKind::Bool,
+            TyKind::Char,
             TyKind::Unit,
             TyKind::Never,
             TyKind::Error,
@@ -75,11 +175,28 @@ impl TyCtx {
         &self.kinds[ty.0 as usize]
     }
 
-    /// The type as written in error messages, e.g. `i64`.
+    pub fn int_ty(&self, ty: Ty) -> Option<IntTy> {
+        match self.kind(ty) {
+            TyKind::Int(it) => Some(*it),
+            _ => None,
+        }
+    }
+
+    pub fn is_int(&self, ty: Ty) -> bool {
+        self.int_ty(ty).is_some()
+    }
+
+    pub fn is_float(&self, ty: Ty) -> bool {
+        matches!(self.kind(ty), TyKind::Float(_))
+    }
+
+    /// The type as written in error messages, e.g. `i64` or `f32`.
     pub fn display(&self, ty: Ty) -> String {
         match self.kind(ty) {
-            TyKind::Int => "i64".into(),
+            TyKind::Int(it) => it.name().into(),
+            TyKind::Float(ft) => ft.name().into(),
             TyKind::Bool => "bool".into(),
+            TyKind::Char => "char".into(),
             TyKind::Unit => "()".into(),
             TyKind::Never => "!".into(),
             TyKind::Error => "{error}".into(),
@@ -94,12 +211,25 @@ mod tests {
     #[test]
     fn primitives_have_fixed_ids() {
         let mut tcx = TyCtx::new();
-        assert_eq!(tcx.intern(TyKind::Int), Ty::INT);
+        assert_eq!(tcx.intern(TyKind::Int(IntTy::I64)), Ty::I64);
+        assert_eq!(tcx.intern(TyKind::Int(IntTy::U8)), Ty::U8);
+        assert_eq!(tcx.intern(TyKind::Float(FloatTy::F64)), Ty::F64);
         assert_eq!(tcx.intern(TyKind::Bool), Ty::BOOL);
+        assert_eq!(tcx.intern(TyKind::Char), Ty::CHAR);
         assert_eq!(tcx.intern(TyKind::Unit), Ty::UNIT);
         assert_eq!(tcx.intern(TyKind::Never), Ty::NEVER);
         assert_eq!(tcx.intern(TyKind::Error), Ty::ERROR);
-        assert_eq!(tcx.display(Ty::INT), "i64");
+        assert_eq!(tcx.display(Ty::I64), "i64");
+        assert_eq!(tcx.display(Ty::F32), "f32");
         assert_eq!(tcx.display(Ty::UNIT), "()");
+    }
+
+    #[test]
+    fn integer_ranges() {
+        assert_eq!(IntTy::I8.min(), -128);
+        assert_eq!(IntTy::I8.max(), 127);
+        assert_eq!(IntTy::U8.max(), 255);
+        assert_eq!(IntTy::I64.min(), i64::MIN as i128);
+        assert_eq!(IntTy::U64.max(), u64::MAX as i128);
     }
 }

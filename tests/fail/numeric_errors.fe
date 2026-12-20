@@ -1,0 +1,11 @@
+fn main() {
+    let a: u8 = 256 // error: E0205 @ 2
+    let b: i32 = 1
+    let c: i64 = 2
+    let _ = b + c // error: E0202 @ 5
+    let _ = -a // error: E0219 @ 6
+    let _: f64 = 1 // error: E0202 @ 7
+    let _ = 'a'.as_f64() // error: E0226 @ 8
+    let _ = b.frobnicate() // error: E0225 @ 9
+    let _ = true + true // error: E0219 @ 10
+}

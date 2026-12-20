@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use ferro_diag::Span;
-use ferro_sema::{Builtin, FnId, LocalId, Res, Tables};
+use ferro_sema::{Builtin, FnId, LocalId, MethodRes, Res, Tables};
 use ferro_syntax::Interner;
 use ferro_syntax::ast::{self, ExprId, ExprKind, Module, PatKind};
 
@@ -120,7 +120,7 @@ impl<'a> FnLowerer<'a> {
     }
 
     fn assign_unit(&mut self, place: Place, span: Span) {
-        self.assign(place, Rvalue::Use(Operand::Const(Const::Unit)), span);
+        self.assign(place, Rvalue::Use(Operand::unit()), span);
     }
 
     /// Ends the current block. The caller must `switch_to` a block next.
@@ -181,17 +181,28 @@ impl<'a> FnLowerer<'a> {
     /// Lowers `e` to an operand. Literals become constants and variables
     /// are read in place; everything else is computed into a temporary.
     fn operand(&mut self, e: ExprId) -> Operand {
+        let ty = self.t.ty(e);
         match &self.m.expr(e).kind {
-            ExprKind::Int(v) => Operand::Const(Const::Int(*v as i64)),
-            ExprKind::Bool(b) => Operand::Const(Const::Bool(*b)),
-            ExprKind::Unit => Operand::Const(Const::Unit),
+            ExprKind::Int(v) => Operand::Const(Const::Int(*v as i128), ty),
+            ExprKind::Float(v) => Operand::Const(Const::Float(*v), ty),
+            ExprKind::Char(c) => Operand::Const(Const::Char(*c), ty),
+            ExprKind::Bool(b) => Operand::Const(Const::Bool(*b), ty),
+            ExprKind::Unit => Operand::unit(),
+            // `-5` is a single constant, so `-128i8` and `i64::MIN` work.
+            ExprKind::Unary(ast::UnOp::Neg, a) => match self.m.expr(*a).kind {
+                ExprKind::Int(v) => Operand::Const(Const::Int(-(v as i128)), ty),
+                ExprKind::Float(v) => Operand::Const(Const::Float(-v), ty),
+                _ => self.operand_via_temp(e),
+            },
             ExprKind::Name(_) => Operand::Copy(self.place_of_name(e)),
-            _ => {
-                let tmp = self.temp(self.t.ty(e));
-                self.lower_into(tmp, e);
-                Operand::Copy(tmp)
-            }
+            _ => self.operand_via_temp(e),
         }
+    }
+
+    fn operand_via_temp(&mut self, e: ExprId) -> Operand {
+        let tmp = self.temp(self.t.ty(e));
+        self.lower_into(tmp, e);
+        Operand::Copy(tmp)
     }
 
     /// Like `operand`, but copies variables into a temporary so the value is
@@ -234,7 +245,18 @@ impl<'a> FnLowerer<'a> {
     fn lower_into(&mut self, dest: Place, e: ExprId) {
         let span = self.m.expr(e).span;
         match &self.m.expr(e).kind {
-            ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Unit | ExprKind::Name(_) => {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Char(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Unit
+            | ExprKind::Name(_) => {
+                let op = self.operand(e);
+                self.assign(dest, Rvalue::Use(op), span);
+            }
+            ExprKind::Unary(ast::UnOp::Neg, a)
+                if matches!(self.m.expr(*a).kind, ExprKind::Int(_) | ExprKind::Float(_)) =>
+            {
                 let op = self.operand(e);
                 self.assign(dest, Rvalue::Use(op), span);
             }
@@ -242,6 +264,12 @@ impl<'a> FnLowerer<'a> {
                 let a = self.operand(*a);
                 self.assign(dest, Rvalue::Unary(*op, a), span);
             }
+            ExprKind::MethodCall(recv, _, _) => match self.t.method[&e] {
+                MethodRes::Cast(ty) => {
+                    let op = self.operand(*recv);
+                    self.assign(dest, Rvalue::Cast(op, ty), span);
+                }
+            },
             ExprKind::Binary(ast::BinOp::And, a, b) => self.short_circuit(dest, *a, *b, true),
             ExprKind::Binary(ast::BinOp::Or, a, b) => self.short_circuit(dest, *a, *b, false),
             ExprKind::Binary(op, a, b) => {
@@ -357,7 +385,7 @@ impl<'a> FnLowerer<'a> {
                 }
                 self.diverge(Terminator::Return);
             }
-            ExprKind::Float(_) | ExprKind::Char(_) | ExprKind::Str(_) | ExprKind::Error => {
+            ExprKind::Str(_) | ExprKind::Field(..) | ExprKind::Error => {
                 panic!(
                     "unexpected expression in lowering at {span:?}; type checking should have rejected it"
                 )
@@ -386,11 +414,7 @@ impl<'a> FnLowerer<'a> {
         self.lower_into(dest, b);
         self.goto(join);
         self.switch_to(short_bb);
-        self.assign(
-            dest,
-            Rvalue::Use(Operand::Const(Const::Bool(!is_and))),
-            span,
-        );
+        self.assign(dest, Rvalue::Use(Operand::bool(!is_and)), span);
         self.goto(join);
         self.switch_to(join);
     }

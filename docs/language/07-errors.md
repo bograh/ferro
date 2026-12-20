@@ -38,8 +38,8 @@ The compiler reports as many independent errors as it can in one run.
 | E0201 | Unknown variable or function name |
 | E0202 | Mismatched types: the message says what was expected and what was found |
 | E0203 | Wrong number of arguments in a function call |
-| E0204 | Unknown type name (today only `int`, `i64`, `bool` and `()` exist) |
-| E0205 | An integer literal larger than the maximum `int` |
+| E0204 | Unknown type name |
+| E0205 | An integer literal out of range for its type, e.g. `let x: u8 = 256` |
 | E0206 | The same name used for two parameters of one function |
 | E0207 | A function name used as a value without calling it |
 | E0208 | Assignment to a `let` variable; declare it with `var` to make it mutable |
@@ -52,7 +52,11 @@ The compiler reports as many independent errors as it can in one run.
 | E0215 | `print`/`println`/`eprintln`/`panic` whose first argument isn't a string literal |
 | E0216 | A malformed format string (an unclosed `{`, or a stray `}`) |
 | E0217 | The number of placeholders doesn't match the number of arguments, or `panic` got more than one argument |
-| E0218 | Trying to print `()` |
-| E0299 | A feature that isn't supported yet (e.g. float or string values) |
+| E0218 | Printing a type with `{}` that only supports `{:?}`, such as `()` |
+| E0219 | An operator applied to a type that doesn't support it, e.g. `true + true` or `-x` with `x: u8` |
+| E0224 | Accessing a field that doesn't exist |
+| E0225 | Calling a method that doesn't exist |
+| E0226 | An `as_` conversion that isn't allowed, e.g. `true.as_f64()` |
+| E0299 | A feature that isn't supported yet (e.g. string values) |
 
 Ownership errors (E03xx) and pattern errors (E04xx) arrive with Plans 3 and 2.

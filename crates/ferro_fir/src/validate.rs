@@ -60,7 +60,7 @@ impl Validator<'_> {
     fn operand_ty(&self, op: &Operand) -> Result<Ty, String> {
         match op {
             Operand::Copy(p) => self.place_ty(p),
-            Operand::Const(_) => Ok(self.f.operand_ty(op)),
+            Operand::Const(_, ty) => Ok(*ty),
         }
     }
 
@@ -88,8 +88,18 @@ impl Validator<'_> {
         match rv {
             Rvalue::Use(op) => self.operand_ty(op),
             Rvalue::Unary(_, a) => self.operand_ty(a),
+            Rvalue::Cast(a, ty) => {
+                self.operand_ty(a)?;
+                Ok(*ty)
+            }
             Rvalue::Binary(op, a, b) => {
                 let (ta, tb) = (self.operand_ty(a)?, self.operand_ty(b)?);
+                if matches!(op, BinOp::Shl | BinOp::Shr) {
+                    if !self.m.tcx.is_int(ta) || !self.m.tcx.is_int(tb) {
+                        return Err("shift operands must be integers".into());
+                    }
+                    return Ok(ta);
+                }
                 self.expect_ty("right operand", tb, ta)?;
                 Ok(match op {
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
@@ -164,8 +174,10 @@ impl Validator<'_> {
                         Ok(())
                     }
                     Callee::Print { pieces, .. } => {
-                        let placeholders =
-                            pieces.iter().filter(|p| matches!(p, FmtPiece::Arg)).count();
+                        let placeholders = pieces
+                            .iter()
+                            .filter(|p| matches!(p, FmtPiece::Arg { .. }))
+                            .count();
                         if placeholders != args.len() {
                             return Err("print argument count does not match format".into());
                         }
@@ -213,7 +225,7 @@ mod tests {
                     name: None,
                 },
                 LocalDecl {
-                    ty: Ty::INT,
+                    ty: Ty::I64,
                     name: Some("x".into()),
                 },
             ],
@@ -237,8 +249,8 @@ mod tests {
     fn accepts_well_formed_fir() {
         let f = unit_fn(
             vec![
-                assign(1, Rvalue::Use(Operand::Const(Const::Int(1)))),
-                assign(0, Rvalue::Use(Operand::Const(Const::Unit))),
+                assign(1, Rvalue::Use(Operand::Const(Const::Int(1), Ty::I64))),
+                assign(0, Rvalue::Use(Operand::unit())),
             ],
             Terminator::Return,
         );
@@ -248,7 +260,7 @@ mod tests {
     #[test]
     fn rejects_type_mismatch_and_bad_targets() {
         let f = unit_fn(
-            vec![assign(1, Rvalue::Use(Operand::Const(Const::Bool(true))))],
+            vec![assign(1, Rvalue::Use(Operand::bool(true)))],
             Terminator::Return,
         );
         assert_eq!(
@@ -263,7 +275,7 @@ mod tests {
             Err("invalid FIR in `main`: bb0: jump to missing block bb7".into())
         );
         let f = unit_fn(
-            vec![assign(9, Rvalue::Use(Operand::Const(Const::Unit)))],
+            vec![assign(9, Rvalue::Use(Operand::unit()))],
             Terminator::Return,
         );
         assert_eq!(

@@ -135,6 +135,10 @@ pub enum ExprKind {
     /// `lhs = rhs` (op is `None`) or `lhs op= rhs`.
     Assign(Option<BinOp>, ExprId, ExprId),
     Call(ExprId, Vec<ExprId>),
+    /// `receiver.name(args)`
+    MethodCall(ExprId, Ident, Vec<ExprId>),
+    /// `base.name`
+    Field(ExprId, Ident),
     /// `if cond { then } else <else>` where `else` is a `Block` or `If` expr.
     If(ExprId, Block, Option<ExprId>),
     While(ExprId, Block),

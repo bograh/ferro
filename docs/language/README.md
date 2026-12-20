@@ -30,7 +30,7 @@ $ ferro run fib.fe
 ## Chapters
 
 1. [Lexical structure](01-lexical-structure.md): source files, comments, line breaks, literals, keywords
-2. [Values and variables](02-values-and-variables.md): types, `let` and `var`, assignment, scope
+2. [Values and variables](02-values-and-variables.md): types, number literals, conversions, `let` and `var`, assignment, scope
 3. [Expressions and operators](03-expressions-and-operators.md): arithmetic, comparison, logic, precedence, blocks
 4. [Functions and control flow](04-functions-and-control-flow.md): `fn`, `if`, `while`, `loop`, `break`, `continue`, `return`
 5. [Printing, panics and overflow](05-printing-panics-and-overflow.md): `print`, `println`, format strings, `panic`, runtime checks
@@ -43,6 +43,7 @@ $ ferro run fib.fe
 |---|---|
 | Lexer: comments, newline rules, all literal forms | Implemented |
 | `int` (`i64`), `bool`, `()` | Implemented |
+| All integer widths, `f32`/`f64`, `char`, `as_` conversions | Implemented |
 | Functions, `let`/`var`, `if`/`while`/`loop` | Implemented |
 | `print`/`println`/`eprintln`, `panic` | Implemented |
 | Overflow and division checks | Implemented |

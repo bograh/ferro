@@ -118,6 +118,18 @@ impl Dumper<'_> {
                 parts.extend(args.iter().map(|a| self.expr(*a)));
                 format!("({})", parts.join(" "))
             }
+            ExprKind::MethodCall(recv, name, args) => {
+                let mut parts = vec![
+                    "method".to_string(),
+                    self.expr(*recv),
+                    self.name(name.sym).to_string(),
+                ];
+                parts.extend(args.iter().map(|a| self.expr(*a)));
+                format!("({})", parts.join(" "))
+            }
+            ExprKind::Field(base, name) => {
+                format!("(. {} {})", self.expr(*base), self.name(name.sym))
+            }
             ExprKind::If(c, then, els) => match els {
                 Some(e) => format!(
                     "(if {} {} {})",

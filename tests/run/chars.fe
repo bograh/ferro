@@ -1,0 +1,18 @@
+fn main() {
+    let c = 'A'
+    let e = 'é'
+    println("{} {} {:?}", c, e, c)
+    println("{:?} {:?} {:?}", '\n', '\'', '\\')
+    println("{}", c < 'a')
+    println("{}", c.as_u32() + 1)
+    println("{}", 98.as_u8().as_char())
+    println("{}", '\u{1F600}'.as_u32())
+}
+
+// expect:
+// A é 'A'
+// '\n' '\'' '\\'
+// true
+// 66
+// b
+// 128512

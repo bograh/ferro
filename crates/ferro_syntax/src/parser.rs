@@ -411,26 +411,49 @@ impl Parser<'_> {
 
     fn parse_postfix(&mut self) -> Option<ExprId> {
         let mut expr = self.parse_primary()?;
-        while self.at(&TokenKind::LParen) {
-            self.bump();
-            let mut args = vec![];
-            loop {
-                self.skip_newlines();
-                if self.at(&TokenKind::RParen) {
-                    break;
+        loop {
+            match self.peek() {
+                TokenKind::LParen => {
+                    let (args, end) = self.parse_args()?;
+                    let span = self.span_of(expr).to(end);
+                    expr = self.alloc(ExprKind::Call(expr, args), span);
                 }
-                args.push(self.parse_expr()?);
-                self.skip_newlines();
-                if !self.eat(&TokenKind::Comma) {
-                    break;
+                TokenKind::Dot => {
+                    self.bump();
+                    let name = self.expect_ident("a field or method name")?;
+                    if self.at(&TokenKind::LParen) {
+                        let (args, end) = self.parse_args()?;
+                        let span = self.span_of(expr).to(end);
+                        expr = self.alloc(ExprKind::MethodCall(expr, name, args), span);
+                    } else {
+                        let span = self.span_of(expr).to(name.span);
+                        expr = self.alloc(ExprKind::Field(expr, name), span);
+                    }
                 }
+                _ => return Some(expr),
             }
-            self.skip_newlines();
-            let end = self.expect(TokenKind::RParen)?;
-            let span = self.span_of(expr).to(end);
-            expr = self.alloc(ExprKind::Call(expr, args), span);
         }
-        Some(expr)
+    }
+
+    /// `( expr, ... )` with optional newlines and a trailing comma. Returns
+    /// the arguments and the span of the closing `)`.
+    fn parse_args(&mut self) -> Option<(Vec<ExprId>, Span)> {
+        self.expect(TokenKind::LParen)?;
+        let mut args = vec![];
+        loop {
+            self.skip_newlines();
+            if self.at(&TokenKind::RParen) {
+                break;
+            }
+            args.push(self.parse_expr()?);
+            self.skip_newlines();
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.skip_newlines();
+        let end = self.expect(TokenKind::RParen)?;
+        Some((args, end))
     }
 
     fn parse_primary(&mut self) -> Option<ExprId> {
@@ -606,6 +629,12 @@ mod tests {
         );
         assert_eq!(body("f(\n  1,\n  2,\n)"), "(block => (call f 1 2))");
         assert_eq!(body("f()"), "(block => (call f))");
+        assert_eq!(body("x.as_u8()"), "(block => (method x as_u8))");
+        assert_eq!(
+            body("f(x).a.b(1, 2)"),
+            "(block => (method (. (call f x) a) b 1 2))"
+        );
+        assert_eq!(body("x\n  .as_f64()"), "(block => (method x as_f64))");
     }
 
     #[test]

@@ -4,13 +4,52 @@
 
 | Type | Values | Notes |
 |---|---|---|
-| `int` | −2⁶³ … 2⁶³−1 | Another name for `i64` |
+| `i8` `i16` `i32` `i64` | signed integers of 8 to 64 bits | `int` is another name for `i64` |
+| `u8` `u16` `u32` `u64` | unsigned integers of 8 to 64 bits | `uint` is another name for `u64` |
+| `f32` `f64` | IEEE 754 floating point | |
 | `bool` | `true`, `false` | |
+| `char` | one Unicode scalar value, e.g. `'a'`, `'é'`, `'\u{1F600}'` | 32 bits |
 | `()` | `()` | "Unit": the type of expressions that produce no useful value |
 
-Error messages print `int` as `i64`, because they are the same type. The smallest `int` can't be written as a single literal (the literal `9223372036854775808` is out of range before the `-` applies), so write `-9223372036854775807 - 1`.
+Error messages print `int` as `i64` and `uint` as `u64`, because they are the same types.
 
-There is **no nil** and there are **no implicit conversions**: an `int` is never silently treated as a `bool`, or the other way round. Other integer widths, `f64`, `char`, structs, enums, `String`, `Vec`, `Option` and `Result` are *planned*.
+### Number literals take their type from context
+
+A literal such as `5` or `2.5` has no fixed type. It takes the type its context expects, and defaults to `i64` (integers) or `f64` (floats) when nothing constrains it:
+
+```ferro
+let a = 5             // i64
+let b: u8 = 5         // u8
+let c: f32 = 2.5      // f32
+let d = b + 1         // u8: `1` takes the type of `b`
+let e = 1 + b         // u8 as well
+fn half(x: u16) -> u16 { x / 2 }
+let f = half(10)      // `10` is a u16 argument
+```
+
+A literal that doesn't fit its type is an error (E0205): `let x: u8 = 256`. A minus sign in front of a literal is part of the literal, so `let x: i8 = -128` and `let m = -9223372036854775808` (the smallest `i64`) both work. An integer literal can never be a float: `let x: f64 = 1` is an error; write `1.0`.
+
+### No implicit conversions
+
+There is **no nil** and there are **no implicit conversions**. Both operands of an arithmetic operator must have the same type, so `a + b` with `a: u8` and `b: i32` is an error (E0202). Convert explicitly with an `as_` method:
+
+| Method | Converts to |
+|---|---|
+| `x.as_i8()` … `x.as_i64()`, `x.as_int()` | a signed integer |
+| `x.as_u8()` … `x.as_u64()`, `x.as_uint()` | an unsigned integer |
+| `x.as_f32()`, `x.as_f64()` | a float |
+| `x.as_char()` | a `char`; only from `u8` |
+
+The conversions behave like Rust's `as`:
+
+- Integer to integer keeps the low bits: `300.as_u8()` is `44` and `(-1).as_u32()` is `4294967295`.
+- Float to integer drops the fraction (rounding toward zero) and saturates at the target's limits: `2.9.as_i64()` is `2`, `1e10.as_i32()` is `2147483647`, `(-5.0).as_u8()` is `0`. NaN becomes `0`.
+- Integer to float rounds to the nearest representable value.
+- `bool` and `char` convert to any integer type (`true.as_int()` is `1`, `'A'.as_u32()` is `65`).
+
+Other conversions, such as `bool` to `f64` or `char` to `f64`, are errors (E0226). A method call binds tighter than a minus sign, so `-5.0.as_u8()` means `-(5.0.as_u8())`; write `(-5.0).as_u8()`.
+
+Structs, enums, tuples, `String`, `Vec`, `Option` and `Result` are *planned*.
 
 ## `let` and `var`
 
@@ -28,6 +67,7 @@ The compiler infers the type from the initializer. You can also write it out:
 ```ferro
 let limit: int = 100
 let done: bool = false
+let ratio: f64 = 0.75
 ```
 
 Every variable must be initialized when it is declared.
