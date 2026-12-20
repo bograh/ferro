@@ -633,7 +633,12 @@ impl Checker<'_> {
     /// Reports a `match` that doesn't cover every value (E0401) and arms
     /// that can never run (W0402).
     fn check_arms(&mut self, scrut: ExprId, scrut_ty: Ty, arms: &[Arm]) {
-        if scrut_ty == Ty::ERROR {
+        // An arm that failed to parse leaves an `Error` body: the arms are
+        // incomplete, so missing cases would be false alarms.
+        let malformed = arms
+            .iter()
+            .any(|a| matches!(self.m.expr(a.body).kind, ExprKind::Error));
+        if scrut_ty == Ty::ERROR || malformed {
             return;
         }
         let Some(pats) = arms

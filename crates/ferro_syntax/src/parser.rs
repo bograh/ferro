@@ -168,6 +168,40 @@ impl Parser<'_> {
         }
     }
 
+    /// The index of the token that closes the `{` at token index `open`,
+    /// or of the end of file if it isn't closed.
+    fn matching_brace(&self, open: usize) -> usize {
+        let mut depth = 0usize;
+        for (i, tok) in self.tokens.iter().enumerate().skip(open) {
+            match tok.kind {
+                TokenKind::LBrace => depth += 1,
+                TokenKind::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return i;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.tokens.len() - 1
+    }
+
+    /// After an error inside an `impl` body that ends at token index
+    /// `close`: skip to the next `fn` in the body, or to its closing `}`.
+    fn recover_in_impl(&mut self, close: usize) {
+        if self.pos < close {
+            self.bump();
+        }
+        while self.pos < close && !self.at(&TokenKind::Fn) {
+            self.bump();
+        }
+        if self.pos > close {
+            // The error was past the end of the body (it wasn't closed).
+            self.pos = close;
+        }
+    }
+
     /// Runs `f` with struct literals allowed or not, restoring the old
     /// setting afterwards.
     fn with_struct_lits<T>(&mut self, allowed: bool, f: impl FnOnce(&mut Self) -> T) -> T {
@@ -315,15 +349,20 @@ impl Parser<'_> {
             _ => self.expect_ident("a type name")?,
         };
         self.expect(TokenKind::LBrace)?;
+        let close = self.matching_brace(self.pos - 1);
         let mut fns = vec![];
         loop {
             while self.eat(&TokenKind::Newline) || self.eat(&TokenKind::Semi) {}
             match self.peek() {
                 TokenKind::RBrace => break,
-                TokenKind::Fn => fns.push(self.parse_fn()?),
+                TokenKind::Eof => break,
+                TokenKind::Fn => match self.parse_fn() {
+                    Some(f) => fns.push(f),
+                    None => self.recover_in_impl(close),
+                },
                 _ => {
                     self.error_expected("`fn` or `}` in the `impl` block");
-                    return None;
+                    self.recover_in_impl(close);
                 }
             }
         }
@@ -742,11 +781,25 @@ impl Parser<'_> {
                 if p.at(&TokenKind::RBrace) {
                     break;
                 }
+                let arm_start = p.peek_span();
                 let Some(arm) = p.parse_arm() else {
-                    // Skip the rest of the `match` so the error doesn't
-                    // cascade into the enclosing block.
-                    p.skip_to_close_brace();
-                    break;
+                    if p.at(&TokenKind::Eof) {
+                        break;
+                    }
+                    // Skip to the next arm and keep a placeholder for this
+                    // one: its `Error` body tells the type checker the
+                    // arms are incomplete, so it doesn't report missing
+                    // cases.
+                    p.recover_arm();
+                    let span = arm_start.to(p.prev_span());
+                    let pat = p.module.alloc_pat(PatKind::Wild, span);
+                    let body = p.alloc(ExprKind::Error, span);
+                    arms.push(Arm {
+                        pat,
+                        guard: None,
+                        body,
+                    });
+                    continue;
                 };
                 arms.push(arm);
                 if !matches!(
@@ -777,16 +830,20 @@ impl Parser<'_> {
         Some(Arm { pat, guard, body })
     }
 
-    /// Skips tokens up to (not including) the `}` that closes the current
-    /// brace level.
-    fn skip_to_close_brace(&mut self) {
-        let mut depth = 0;
+    /// Skips the rest of a match arm: up to a newline or `,` at nesting
+    /// depth 0, or the `}` that closes the `match` (none consumed).
+    fn recover_arm(&mut self) {
+        let mut depth = 0usize;
         loop {
             match self.peek() {
-                TokenKind::LBrace => depth += 1,
-                TokenKind::RBrace if depth == 0 => return,
-                TokenKind::RBrace => depth -= 1,
                 TokenKind::Eof => return,
+                TokenKind::Newline | TokenKind::Comma | TokenKind::RBrace if depth == 0 => {
+                    return;
+                }
+                TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => depth += 1,
+                TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => {
+                    depth = depth.saturating_sub(1)
+                }
                 _ => {}
             }
             self.bump();
