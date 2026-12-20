@@ -1,0 +1,44 @@
+// Edge cases of the runtime: float to integer saturation, shifts and
+// shortest round-trip printing of f32 values.
+fn main() {
+    let z = 0.0
+    let nan = 0.0 / z
+    let inf = 1.0 / z
+    println("{} {} {}", inf, -inf, nan)
+    println("{} {} {}", nan.as_int(), inf.as_i32(), (-inf).as_i8())
+    println("{} {} {}", (-1.5).as_u8(), 300.7.as_u8(), 1e300.as_u64())
+    let big: f32 = 3.0e38
+    println("{} {}", big.as_u64(), big.as_i64())
+    let m: i8 = -128
+    println("{} {}", m.as_f32().as_i8(), m.as_u64())
+
+    let x: u8 = 3
+    println("{} {} {}", !x, x << 7, x >> 1)
+    let y: i16 = -32768
+    println("{} {}", y >> 15, y >> 3)
+    let s: i64 = -9223372036854775808
+    println("{} {}", s >> 63, s.as_u64() >> 63)
+
+    let a: f32 = 0.1
+    let b: f32 = 3.4028235e38
+    let c: f32 = 1e-7
+    let d: f32 = 1.17549435e-38
+    let e: f32 = 7.0e-45
+    let g: f32 = 16777217.0
+    println("{:?} {:?} {:?} {:?} {:?} {:?}", a, b, c, d, e, g)
+    println("{} {} {} {}", a, c, g, a.as_f64())
+    println("{:?} {:?} {:?}", 1e16, 0.30000000000000004, 5e-324)
+}
+
+// expect:
+// inf -inf NaN
+// 0 2147483647 -128
+// 0 255 18446744073709551615
+// 18446744073709551615 9223372036854775807
+// -128 18446744073709551488
+// 252 128 1
+// -1 -4096
+// -1 1
+// 0.1 3.4028235e38 1e-7 1.1754944e-38 7e-45 16777216.0
+// 0.1 0.0000001 16777216 0.10000000149011612
+// 1e16 0.30000000000000004 5e-324

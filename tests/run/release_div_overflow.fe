@@ -1,0 +1,13 @@
+// mode: release
+// In a release build, `minimum / -1` wraps to the minimum and
+// `minimum % -1` is 0 (see chapter 5).
+fn div16(a: i16, b: i16) -> i16 { a / b }
+fn rem32(a: i32, b: i32) -> i32 { a % b }
+fn div64(a: i64, b: i64) -> i64 { a / b }
+
+fn main() {
+    println("{} {} {}", div16(-32768, -1), rem32(-2147483648, -1), div64(-9223372036854775808, -1))
+}
+
+// expect:
+// -32768 0 -9223372036854775808
