@@ -35,8 +35,9 @@ static int shortest_digits(double v, bool is_f32, char *digits) {
     int max = is_f32 ? 9 : 17;
     for (int p = 1; p <= max; p++) {
         snprintf(buf, sizeof buf, "%.*e", p - 1, v);
-        double back = strtod(buf, NULL);
-        if (is_f32 ? (float)back == (float)v : back == v) break;
+        /* For f32, read back as float directly: strtod then a cast would
+         * round twice. */
+        if (is_f32 ? strtof(buf, NULL) == (float)v : strtod(buf, NULL) == v) break;
     }
     /* buf is "d.ddde[+-]xx" or "de[+-]xx" (v is positive and finite). */
     int n = 0;
@@ -132,7 +133,8 @@ void ferro_write_char(FILE *f, uint32_t c, bool debug) {
     case '\'': fputs("\\'", f); break;
     case '\\': fputs("\\\\", f); break;
     default:
-        if (c < 0x20 || c == 0x7F) {
+        /* C0 controls, DEL and C1 controls, as Rust's escape_debug. */
+        if (c < 0x20 || (c >= 0x7F && c <= 0x9F)) {
             fprintf(f, "\\u{%" PRIx32 "}", c);
         } else {
             write_utf8(f, c);

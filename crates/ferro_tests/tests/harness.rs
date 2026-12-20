@@ -219,6 +219,54 @@ fn run_tests_tcc() {
     run_all(false, Some("tcc".into()));
 }
 
+/// The generated C for every `tests/run` program, and the runtime, must be
+/// ISO C11: checked with `-pedantic-errors` (gcc and clang only).
+#[test]
+fn generated_c_is_iso_c11() {
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+    if cc.contains("tcc") {
+        eprintln!("skipping generated_c_is_iso_c11: `{cc}` has no -pedantic-errors");
+        return;
+    }
+    let dir = ferro_driver::temp_dir("ferro-iso").unwrap();
+    std::fs::write(dir.join(ferro_runtime::HEADER_NAME), ferro_runtime::HEADER).unwrap();
+    std::fs::write(dir.join(ferro_runtime::SOURCE_NAME), ferro_runtime::SOURCE).unwrap();
+    let mut failures = vec![];
+    let mut sources = vec![dir.join(ferro_runtime::SOURCE_NAME)];
+    for path in fe_files("tests/run") {
+        let file = load(&path);
+        let c = match ferro_driver::compile_to_c(&file, false, &mut Timings::default()) {
+            Ok(compiled) => compiled.c,
+            Err(_) => continue, // reported by run_tests
+        };
+        let c_path = dir.join(format!("{}.c", path.file_stem().unwrap().to_string_lossy()));
+        std::fs::write(&c_path, c).unwrap();
+        sources.push(c_path);
+    }
+    for c_path in &sources {
+        let output = Command::new(&cc)
+            .args(["-std=c11", "-pedantic-errors", "-fsyntax-only", "-I"])
+            .arg(&dir)
+            .arg(c_path)
+            .output()
+            .unwrap();
+        if !output.status.success() {
+            failures.push(format!(
+                "{}:\n{}",
+                c_path.display(),
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        failures.is_empty(),
+        "{} file(s) are not ISO C11:\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+}
+
 #[test]
 fn fail_tests() {
     let mut failures = vec![];
@@ -230,9 +278,17 @@ fn fail_tests() {
             "{}: no `// error:` or `// warning:` annotations",
             file.name
         );
-        let diags = match ferro_driver::check(&file, &mut Timings::default()) {
-            Ok(fe) => fe.warnings,
-            Err(d) => d,
+        // An internal compiler error panics; report it as this file's
+        // failure instead of hiding the results for the other files.
+        let checked = std::panic::catch_unwind(|| {
+            match ferro_driver::check(&file, &mut Timings::default()) {
+                Ok(fe) => fe.warnings,
+                Err(d) => d,
+            }
+        });
+        let Ok(diags) = checked else {
+            failures.push(format!("{}: the compiler panicked", file.name));
+            continue;
         };
         let mut got: Vec<(String, usize)> = diags
             .iter()

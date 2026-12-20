@@ -191,7 +191,14 @@ impl FnGen<'_> {
                 // A compound literal evaluates every operand before the
                 // assignment, so `t = (t.1, t.0)` works.
                 let ops: Vec<String> = ops.iter().map(|o| self.operand(o)).collect();
-                format!("(({}){{ {} }})", c_type(self.m, *ty), ops.join(", "))
+                // A struct with no fields has one unused member, and C11
+                // doesn't allow empty braces.
+                let init = if ops.is_empty() {
+                    "0".to_string()
+                } else {
+                    ops.join(", ")
+                };
+                format!("(({}){{ {init} }})", c_type(self.m, *ty))
             }
             Rvalue::Discriminant(place) => format!("{}.tag", self.place(place)),
             Rvalue::Variant(ty, v, ops) => {

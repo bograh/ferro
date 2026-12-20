@@ -27,7 +27,7 @@ The number of placeholders must match the number of arguments (E0217). `{}` acce
 |---|---|---|
 | integers | `42`, `-7` | same |
 | `bool` | `true` | same |
-| `char` | `a` | `'a'`, with escapes: `'\n'`, `'\''` |
+| `char` | `a` | `'a'`, with escapes: `'\n'`, `'\''`; other control characters (U+0000–U+001F and U+007F–U+009F) as `'\u{7f}'` |
 | floats | shortest form that reads back exactly, never in scientific notation: `2`, `0.1`, `100000000000000000000`, `0.0000001` | always has a fractional part: `2.0`; scientific notation below `1e-4` or from `1e16` up: `1e20`, `1e-7` |
 | special floats | `inf`, `-inf`, `NaN`, `-0` | `inf`, `-inf`, `NaN`, `-0.0` |
 | `()` | (not allowed) | `()` |
