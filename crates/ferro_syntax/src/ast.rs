@@ -51,6 +51,15 @@ pub struct Ident {
 pub enum Item {
     Fn(FnDecl),
     Struct(StructDecl),
+    Impl(ImplDecl),
+}
+
+/// `impl Name { fn ... }`
+#[derive(Debug)]
+pub struct ImplDecl {
+    pub ty: Ident,
+    pub fns: Vec<FnDecl>,
+    pub span: Span,
 }
 
 /// `type Name struct { field: Type ... }`
@@ -70,9 +79,27 @@ pub struct FieldDecl {
 #[derive(Debug)]
 pub struct FnDecl {
     pub name: Ident,
+    /// `self`, `&self` or `&mut self` as the first parameter.
+    pub receiver: Option<Receiver>,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
     pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReceiverKind {
+    /// `self`: the method takes the value.
+    Value,
+    /// `&self`
+    Ref,
+    /// `&mut self`
+    RefMut,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Receiver {
+    pub kind: ReceiverKind,
     pub span: Span,
 }
 

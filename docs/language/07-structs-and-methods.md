@@ -81,4 +81,63 @@ println("{:?}", Empty {})               // Empty
 
 ## Methods
 
-*Planned* (next): `impl` blocks with methods and associated functions.
+An `impl` block attaches functions to a type:
+
+```ferro
+type Counter struct {
+    n: int
+    step: int
+}
+
+impl Counter {
+    fn new(step: int) -> Self {        // associated function: no `self`
+        Self { n: 0, step }
+    }
+
+    fn get(&self) -> int {             // reads the counter
+        self.n
+    }
+
+    fn bump(&mut self) {               // modifies the counter
+        self.n += self.step
+    }
+
+    fn into_parts(self) -> (int, int) { // takes the whole value
+        (self.n, self.step)
+    }
+}
+```
+
+Inside an `impl` block, `Self` is another name for the type, both as a type (`-> Self`) and in struct literals (`Self { ... }`).
+
+### Calling methods
+
+A function whose first parameter is `self`, `&self` or `&mut self` is a **method**, called on a value with `.`. A function without one is an **associated function**, called on the type:
+
+```ferro
+var c = Counter.new(5)     // associated function
+c.bump()                   // method
+println("{}", c.get())     // 5
+```
+
+The first parameter decides what the method receives:
+
+| Receiver | The method gets | Can modify the value? |
+|---|---|---|
+| `&self` | a reference to the value | no |
+| `&mut self` | a mutable reference to the value | yes, and the caller sees the change |
+| `self` | its own copy of the value | only its copy |
+
+You never write `&` at the call site: `c.bump()` borrows `c` automatically. Calling a `&mut self` method needs a value you're allowed to modify, so `c` must be a `var` (E0302 otherwise). Inside a method, `self.field` reads and writes go through the reference; assigning a field through `&self` is E0208, and calling a `&mut self` method from a `&self` method is E0302.
+
+A method can be called on any expression of the right type, including a temporary: `Counter.new(2).get()`, or `Rect { w: 2.0, h: 0.25 }.area()`.
+
+Calling a method on the type (`Counter.get()`) or an associated function on a value (`c.new(1)`) is E0232. Unknown methods are E0225.
+
+### Rules
+
+- `impl` works for structs declared in the same file. A type may have several `impl` blocks; all names across them must be different (E0212). Two different types may each have a method with the same name.
+- Methods can't be defined for built-in types such as `int` (E0230).
+- A `self` parameter outside an `impl` block is E0231.
+- Methods and associated functions aren't free functions: inside `impl Counter`, call `Counter.new(...)` or `Self.new(...)`, not `new(...)`.
+- `{:?}` and field access work through `self` the same as on a value: `println("{:?}", self)` prints the struct.

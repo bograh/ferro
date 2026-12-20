@@ -159,7 +159,14 @@ fn run_all(sanitize: bool, cc: Option<String>) {
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(path) = files.get(i) else { break };
-                    if let Err(e) = run_one(path, &out_dir, sanitize, &cc) {
+                    // An internal compiler error panics; report it as this
+                    // file's failure instead of stopping every worker.
+                    let result =
+                        std::panic::catch_unwind(|| run_one(path, &out_dir, sanitize, &cc))
+                            .unwrap_or_else(|_| {
+                                Err(format!("{}: the compiler panicked", path.display()))
+                            });
+                    if let Err(e) = result {
                         failures.lock().unwrap().push(e);
                     }
                 }

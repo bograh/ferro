@@ -17,6 +17,7 @@ pub(crate) fn c_type(m: &FirModule, ty: Ty) -> String {
         TyKind::Unit | TyKind::Never | TyKind::Error => "ferro_unit".to_string(),
         TyKind::Tuple(_) => format!("ferro_tup{}", ty.0),
         TyKind::Adt(id) => format!("ferro_adt{}_{}", id.0, m.tcx.adt(*id).name),
+        TyKind::Ref(_, inner) => format!("{} *", c_type(m, *inner)),
     }
 }
 
@@ -173,5 +174,7 @@ pub(crate) fn write_value(m: &FirModule, stream: &str, v: &str, ty: Ty, debug: b
         TyKind::Bool => format!("ferro_write_bool({stream}, {v});"),
         TyKind::Unit | TyKind::Never | TyKind::Error => write_lit(stream, "()"),
         TyKind::Tuple(_) | TyKind::Adt(_) => format!("{}({stream}, {v});", debug_fn(m, ty)),
+        // References print what they point to, as in Rust.
+        TyKind::Ref(_, inner) => write_value(m, stream, &format!("(*{v})"), *inner, debug),
     }
 }

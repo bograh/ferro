@@ -35,8 +35,8 @@ pub fn generate(m: &FirModule, file: &SourceFile, opts: &CodegenOptions) -> Stri
     }
     let _ = writeln!(
         out,
-        "int main(void) {{\n    f_{}();\n    return 0;\n}}",
-        m.fns[m.main].name
+        "int main(void) {{\n    {}();\n    return 0;\n}}",
+        m.fns[m.main].symbol
     );
     out
 }
@@ -79,7 +79,7 @@ fn signature(m: &FirModule, f: &FirFn) -> String {
     } else {
         params.join(", ")
     };
-    format!("static {} f_{}({})", c_type(m, f.ret_ty), f.name, params)
+    format!("static {} {}({})", c_type(m, f.ret_ty), f.symbol, params)
 }
 
 /// A C string literal for arbitrary bytes. Non-printable bytes, quotes,
@@ -137,6 +137,7 @@ impl FnGen<'_> {
                 Proj::Field(i) => {
                     let _ = write!(out, ".{}", field_name(self.m, ty, *i));
                 }
+                Proj::Deref => out = format!("(*{out})"),
             }
             ty = project_ty(&self.m.tcx, ty, *proj).expect("projection checked by validate");
         }
@@ -182,6 +183,7 @@ impl FnGen<'_> {
         match rv {
             Rvalue::Use(op) => self.operand(op),
             Rvalue::Cast(op, ty) => self.cast(op, *ty),
+            Rvalue::Ref(_, place) => format!("(&{})", self.place(place)),
             Rvalue::Aggregate(ty, ops) => {
                 // A compound literal evaluates every operand before the
                 // assignment, so `t = (t.1, t.0)` works.
@@ -282,9 +284,9 @@ impl FnGen<'_> {
                         let args: Vec<String> = args.iter().map(|a| self.operand(a)).collect();
                         let _ = writeln!(
                             self.out,
-                            "    {} = f_{}({});",
+                            "    {} = {}({});",
                             self.place(dest),
-                            self.m.fns[*i].name,
+                            self.m.fns[*i].symbol,
                             args.join(", ")
                         );
                     }

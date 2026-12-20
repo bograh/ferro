@@ -29,7 +29,7 @@ The compiler reports as many independent errors as it can in one run.
 |---|---|
 | E0101 | Expected one thing and found another. Common cases: two expressions on one line (`a b`), or a `let` without a name |
 | E0102 | Expected an expression, e.g. after a trailing `+` |
-| E0199 | A declaration that isn't supported yet (`enum`, `impl`) |
+| E0199 | A declaration that isn't supported yet (`enum`) |
 
 ## Names and types (E02xx)
 
@@ -57,10 +57,19 @@ The compiler reports as many independent errors as it can in one run.
 | E0221 | A struct literal that leaves out some fields |
 | E0223 | A struct literal that gives the same field twice |
 | E0224 | A field that doesn't exist, in a field access or a struct literal |
-| E0225 | Calling a method that doesn't exist |
+| E0225 | Calling a method or associated function that doesn't exist |
 | E0226 | An `as_` conversion that isn't allowed, e.g. `true.as_f64()` |
 | E0228 | A struct that declares the same field twice |
 | E0229 | A struct that contains itself, so its size would be infinite |
+| E0230 | An `impl` block for a built-in type such as `int` |
+| E0231 | A `self` parameter in a function outside an `impl` block |
+| E0232 | A method called on the type (`Counter.get()`), or an associated function called on a value (`c.new()`) |
 | E0299 | A feature that isn't supported yet (e.g. string values) |
 
-Ownership errors (E03xx) and pattern errors (E04xx) arrive with Plans 3 and 2.
+## Ownership (E03xx)
+
+| Code | Meaning |
+|---|---|
+| E0302 | Calling a `&mut self` method on something you may not modify: a `let` variable, or `self` inside a `&self` method |
+
+The other ownership errors arrive with Plan 3. Pattern errors (E04xx) arrive with `match`.

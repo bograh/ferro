@@ -6,9 +6,19 @@ use ferro_diag::{Diagnostic, Span};
 use ferro_syntax::Symbol;
 use ferro_syntax::ast::*;
 
+use crate::LocalId;
 use crate::check::{Checker, LoopCx, LoopKind};
 use crate::format::parse_format;
 use crate::{Builtin, FmtPiece, MethodRes, Res, Ty, TyKind};
+
+/// See `Checker::place_mutability`.
+pub(crate) enum PlaceMut {
+    NotPlace,
+    /// The place is (part of) this local.
+    Local(LocalId),
+    /// The place is reached through a reference of this mutability.
+    BehindRef(bool),
+}
 
 impl Checker<'_> {
     /// Checks `e` with no expected type.
@@ -74,6 +84,7 @@ impl Checker<'_> {
             }
             ExprKind::TupleField(base, index, index_span) => {
                 let base_ty = self.expr(*base);
+                let base_ty = self.t.tcx.auto_deref(base_ty);
                 if base_ty == Ty::ERROR {
                     return Ty::ERROR;
                 }
@@ -91,6 +102,7 @@ impl Checker<'_> {
             }
             ExprKind::Field(base, name) => {
                 let base_ty = self.expr(*base);
+                let base_ty = self.t.tcx.auto_deref(base_ty);
                 if base_ty == Ty::ERROR {
                     return Ty::ERROR;
                 }
@@ -354,31 +366,59 @@ impl Checker<'_> {
         }
     }
 
-    /// The variable at the root of a place expression (`x`, `x.0.1`), or
-    /// `None` if `e` is not a place.
-    fn place_root(&self, e: ExprId) -> Option<(ExprId, Symbol)> {
+    /// Whether the place expression `e` may be assigned or mutably
+    /// borrowed. Fields reached through a reference take the reference's
+    /// mutability; otherwise the root variable decides.
+    pub(crate) fn place_mutability(&self, e: ExprId) -> PlaceMut {
         match &self.m.expr(e).kind {
-            ExprKind::Name(sym) => Some((e, *sym)),
-            ExprKind::TupleField(base, _, _) | ExprKind::Field(base, _) => self.place_root(*base),
-            _ => None,
+            ExprKind::Name(_) => match self.t.res.get(&e) {
+                Some(Res::Local(l)) => PlaceMut::Local(*l),
+                _ => PlaceMut::NotPlace,
+            },
+            ExprKind::TupleField(base, _, _) | ExprKind::Field(base, _) => {
+                match self.t.tcx.pointee(self.t.ty(*base)) {
+                    Some((_, mutable)) => PlaceMut::BehindRef(mutable),
+                    None => self.place_mutability(*base),
+                }
+            }
+            _ => PlaceMut::NotPlace,
+        }
+    }
+
+    /// A short description of a place for messages: `p`, `self.x`, `t.0`.
+    fn place_text(&self, e: ExprId) -> String {
+        match &self.m.expr(e).kind {
+            ExprKind::Name(sym) => self.name(*sym).to_string(),
+            ExprKind::Field(base, name) => {
+                format!("{}.{}", self.place_text(*base), self.name(name.sym))
+            }
+            ExprKind::TupleField(base, i, _) => format!("{}.{i}", self.place_text(*base)),
+            _ => "this value".to_string(),
         }
     }
 
     fn assign(&mut self, op: Option<BinOp>, lhs: ExprId, rhs: ExprId) -> Ty {
         let lhs_span = self.span(lhs);
-        let Some((root, sym)) = self.place_root(lhs) else {
-            self.expr(rhs);
-            self.err(
-                Diagnostic::error("E0213", "invalid left-hand side of assignment")
-                    .primary(lhs_span, "cannot assign to this expression"),
-            );
-            return Ty::UNIT;
-        };
-        let lhs_ty = self.expr(lhs);
-        if let Some(Res::Local(l)) = self.t.res.get(&root).copied() {
-            let info = self.t.local(l).clone();
-            if !info.mutable {
-                let msg = format!("cannot assign to immutable variable `{}`", self.name(sym));
+        let is_place = matches!(
+            self.m.expr(lhs).kind,
+            ExprKind::Name(_) | ExprKind::Field(..) | ExprKind::TupleField(..)
+        );
+        let lhs_ty = if is_place { self.expr(lhs) } else { Ty::ERROR };
+        match self.place_mutability(lhs) {
+            PlaceMut::NotPlace if !is_place || lhs_ty != Ty::ERROR => {
+                self.expr(rhs);
+                self.err(
+                    Diagnostic::error("E0213", "invalid left-hand side of assignment")
+                        .primary(lhs_span, "cannot assign to this expression"),
+                );
+                return Ty::UNIT;
+            }
+            PlaceMut::Local(l) if !self.t.local(l).mutable => {
+                let info = self.t.local(l).clone();
+                let msg = format!(
+                    "cannot assign to immutable variable `{}`",
+                    self.name(info.name)
+                );
                 self.err(
                     Diagnostic::error("E0208", msg)
                         .primary(lhs_span, "cannot assign")
@@ -386,6 +426,18 @@ impl Checker<'_> {
                         .hint("declare it with `var` to make it mutable"),
                 );
             }
+            PlaceMut::BehindRef(false) => {
+                let msg = format!(
+                    "cannot assign to `{}`, which is behind a `&` reference",
+                    self.place_text(lhs)
+                );
+                self.err(
+                    Diagnostic::error("E0208", msg)
+                        .primary(lhs_span, "cannot assign")
+                        .hint("take `&mut self` to modify fields in a method"),
+                );
+            }
+            _ => {}
         }
         // Compound assignment exists only for `+ - * / %` (see the lexer).
         match op {
@@ -401,7 +453,12 @@ impl Checker<'_> {
     }
 
     fn struct_lit(&mut self, e: ExprId, name: Ident, fields: &[FieldInit]) -> Ty {
-        let Some(ty) = self.type_by_name.get(&name.sym).copied() else {
+        let ty = if self.name(name.sym) == "Self" {
+            self.self_ty.filter(|t| *t != Ty::ERROR)
+        } else {
+            self.type_by_name.get(&name.sym).copied()
+        };
+        let Some(ty) = ty else {
             for f in fields {
                 self.expr(f.value);
             }
@@ -597,13 +654,53 @@ impl Checker<'_> {
         }
     }
 
+    /// If `e` is a bare name that refers to a type (`Point`, `Self`) rather
+    /// than a variable, that type.
+    fn type_name_expr(&self, e: ExprId) -> Option<Ty> {
+        let ExprKind::Name(sym) = self.m.expr(e).kind else {
+            return None;
+        };
+        if self.scopes.iter().any(|s| s.contains_key(&sym)) {
+            return None;
+        }
+        if self.name(sym) == "Self" {
+            return self.self_ty;
+        }
+        self.type_by_name.get(&sym).copied()
+    }
+
     fn method_call(&mut self, e: ExprId, recv: ExprId, name: Ident, args: &[ExprId]) -> Ty {
+        if let Some(owner) = self.type_name_expr(recv) {
+            return self.assoc_call(e, recv, owner, name, args);
+        }
         let recv_ty = self.expr(recv);
         if recv_ty == Ty::ERROR {
             self.check_args_only(args);
             return Ty::ERROR;
         }
         let method = self.name(name.sym).to_string();
+        let self_ty = self.t.tcx.auto_deref(recv_ty);
+        if let Some(&id) = self.methods.get(&(self_ty, name.sym)) {
+            let info = self.t.fn_info(id).clone();
+            let Some(receiver) = info.receiver else {
+                self.check_args_only(args);
+                let msg = format!("`{method}` is an associated function, not a method");
+                let hint = format!("call it as `{}.{method}(...)`", self.ty_name(self_ty));
+                self.err(
+                    Diagnostic::error("E0232", msg)
+                        .primary(name.span, "")
+                        .hint(hint),
+                );
+                return Ty::ERROR;
+            };
+            if receiver == ReceiverKind::RefMut {
+                self.check_mut_receiver(recv);
+            }
+            let what = format!("method `{method}`");
+            self.check_call_args(e, &what, &info.sig.params[1..], args);
+            self.t.method.insert(e, MethodRes::Method(id));
+            return info.sig.ret;
+        }
         if let Some(target) = method
             .strip_prefix("as_")
             .and_then(crate::check::primitive_type)
@@ -628,6 +725,87 @@ impl Checker<'_> {
         );
         self.err(Diagnostic::error("E0225", msg).primary(name.span, "method not found"));
         Ty::ERROR
+    }
+
+    /// `Type.f(args)`: an associated function call.
+    fn assoc_call(
+        &mut self,
+        e: ExprId,
+        recv: ExprId,
+        owner: Ty,
+        name: Ident,
+        args: &[ExprId],
+    ) -> Ty {
+        self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
+        let method = self.name(name.sym).to_string();
+        let Some(&id) = self.methods.get(&(owner, name.sym)) else {
+            self.check_args_only(args);
+            let msg = format!(
+                "no associated function named `{method}` found for type `{}`",
+                self.ty_name(owner)
+            );
+            self.err(Diagnostic::error("E0225", msg).primary(name.span, "not found"));
+            return Ty::ERROR;
+        };
+        let info = self.t.fn_info(id).clone();
+        if info.receiver.is_some() {
+            self.check_args_only(args);
+            let msg = format!("`{method}` is a method, not an associated function");
+            self.err(
+                Diagnostic::error("E0232", msg)
+                    .primary(name.span, "")
+                    .hint(format!("call it on a value: `x.{method}(...)`")),
+            );
+            return Ty::ERROR;
+        }
+        let what = format!("function `{}.{method}`", self.ty_name(owner));
+        self.check_call_args(e, &what, &info.sig.params, args);
+        self.t.method.insert(e, MethodRes::Assoc(id));
+        info.sig.ret
+    }
+
+    /// A `&mut self` method needs a receiver that may be mutated (E0302).
+    fn check_mut_receiver(&mut self, recv: ExprId) {
+        let span = self.span(recv);
+        let recv_ty = self.t.ty(recv);
+        if let Some((_, mutable)) = self.t.tcx.pointee(recv_ty) {
+            if !mutable {
+                let msg = format!(
+                    "cannot borrow `*{}` as mutable, as it is behind a `&` reference",
+                    self.place_text(recv)
+                );
+                self.err(
+                    Diagnostic::error("E0302", msg)
+                        .primary(span, "")
+                        .hint("take `&mut self` instead"),
+                );
+            }
+            return;
+        }
+        match self.place_mutability(recv) {
+            PlaceMut::Local(l) if !self.t.local(l).mutable => {
+                let info = self.t.local(l).clone();
+                let msg = format!(
+                    "cannot borrow `{}` as mutable, as it is not declared as mutable",
+                    self.place_text(recv)
+                );
+                self.err(
+                    Diagnostic::error("E0302", msg)
+                        .primary(span, "")
+                        .secondary(info.span, "declared here")
+                        .hint("declare it with `var` to make it mutable"),
+                );
+            }
+            PlaceMut::BehindRef(false) => {
+                let msg = format!(
+                    "cannot borrow `{}` as mutable, as it is behind a `&` reference",
+                    self.place_text(recv)
+                );
+                self.err(Diagnostic::error("E0302", msg).primary(span, ""));
+            }
+            // Temporaries, `var`s and places behind `&mut` are fine.
+            _ => {}
+        }
     }
 
     /// The conversions `x.as_T()` allows (the same set as Rust's `as`

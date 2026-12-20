@@ -35,7 +35,7 @@ $ ferro run fib.fe
 4. [Functions and control flow](04-functions-and-control-flow.md): `fn`, `if`, `while`, `loop`, `break`, `continue`, `return`
 5. [Printing, panics and overflow](05-printing-panics-and-overflow.md): `print`, `println`, format strings, `panic`, runtime checks
 6. [Tuples](06-tuples.md): tuple values and types, `.0` access, destructuring with `let`
-7. [Structs and methods](07-structs-and-methods.md): declaring structs, literals, fields
+7. [Structs and methods](07-structs-and-methods.md): declaring structs, literals, fields, `impl`, methods, `Self`
 10. [The `ferro` tool](10-the-ferro-tool.md): `run`, `build`, `check`, and their flags
 11. [Error reference](11-errors.md): every compiler error code and what it means
 

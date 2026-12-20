@@ -12,6 +12,7 @@ pub fn place(p: &Place) -> String {
             Proj::Field(i) => {
                 let _ = write!(out, ".{i}");
             }
+            Proj::Deref => out = format!("(*{out})"),
         }
     }
     out
@@ -33,6 +34,8 @@ fn operand(op: &Operand) -> String {
 fn rvalue(m: &FirModule, rv: &Rvalue) -> String {
     match rv {
         Rvalue::Cast(op, ty) => format!("{} as {}", operand(op), m.tcx.display(*ty)),
+        Rvalue::Ref(false, p) => format!("&{}", place(p)),
+        Rvalue::Ref(true, p) => format!("&mut {}", place(p)),
         Rvalue::Aggregate(ty, ops) => {
             let ops: Vec<String> = ops.iter().map(operand).collect();
             format!("{} {{ {} }}", m.tcx.display(*ty), ops.join(", "))
@@ -262,6 +265,48 @@ fn main() -> () {
 }
 ";
         assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn methods_take_references_automatically() {
+        let src = "type C struct { n: int }
+impl C {
+    fn bump(&mut self) { self.n += 1 }
+    fn get(&self) -> int { self.n }
+}
+fn main() { var c = C { n: 0 }\n c.bump()\n let _ = c.get() }";
+        let m = lower(src);
+        assert_eq!(m.fns[0].name, "C.bump");
+        assert_eq!(m.fns[0].symbol, "m0_bump");
+        let expected = "\
+fn C.bump(_1: &mut C) -> () {
+  bb0:
+    (*_1).0 = (*_1).0 + 1
+    _0 = ()
+    return
+}
+";
+        assert_eq!(pretty_fn(&m, &m.fns[0]), expected);
+        let expected = "\
+fn main() -> () {
+    let _1: C // c
+    let _2: ()
+    let _3: &mut C
+    let _4: i64
+    let _5: &C
+  bb0:
+    _1 = C { 0 }
+    _3 = &mut _1
+    _2 = C.bump(_3) -> bb1
+  bb1:
+    _5 = &_1
+    _4 = C.get(_5) -> bb2
+  bb2:
+    _0 = ()
+    return
+}
+";
+        assert_eq!(pretty_fn(&m, &m.fns[2]), expected);
     }
 
     #[test]

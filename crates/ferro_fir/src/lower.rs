@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use ferro_diag::Span;
 use ferro_sema::{Builtin, FnId, LocalId, MethodRes, Res, Tables};
-use ferro_syntax::ast::{self, ExprId, ExprKind, Module, PatId, PatKind};
+use ferro_syntax::ast::{self, ExprId, ExprKind, Module, PatId, PatKind, ReceiverKind};
 use ferro_syntax::{Interner, Symbol};
 
 use crate::fir::*;
@@ -83,8 +83,14 @@ impl<'a> FnLowerer<'a> {
         self.cur = self.new_block();
         self.lower_block_into(&return_place(), &decl.body);
         self.terminate(Terminator::Return);
+        let base = self.interner.get(info.name).to_string();
+        let (name, symbol) = match info.owner.and_then(|t| self.t.tcx.adt_of(t)) {
+            Some((adt, def)) => (format!("{}.{base}", def.name), format!("m{}_{base}", adt.0)),
+            None => (base.clone(), format!("f_{base}")),
+        };
         FirFn {
-            name: self.interner.get(info.name).to_string(),
+            name,
+            symbol,
             param_count: info.params.len(),
             ret_ty: info.sig.ret,
             locals: self.locals,
@@ -233,13 +239,25 @@ impl<'a> FnLowerer<'a> {
                 other => panic!("name expression {e:?} does not resolve to a local: {other:?}"),
             },
             ExprKind::TupleField(base, index, _) => {
-                self.place_of(*base).project(Proj::Field(*index))
+                self.deref_place_of(*base).project(Proj::Field(*index))
             }
             ExprKind::Field(base, name) => {
-                let index = self.field_index(self.t.ty(*base), name.sym);
-                self.place_of(*base).project(Proj::Field(index))
+                let base_ty = self.t.ty(*base);
+                let index = self.field_index(self.t.tcx.auto_deref(base_ty), name.sym);
+                self.deref_place_of(*base).project(Proj::Field(index))
             }
             _ => self.temp_of(e),
+        }
+    }
+
+    /// The place of `e`, dereferenced if `e` is a reference: fields are
+    /// accessed through references automatically.
+    fn deref_place_of(&mut self, e: ExprId) -> Place {
+        let place = self.place_of(e);
+        if self.t.tcx.pointee(self.t.ty(e)).is_some() {
+            place.project(Proj::Deref)
+        } else {
+            place
         }
     }
 
@@ -346,10 +364,19 @@ impl<'a> FnLowerer<'a> {
                 let ops = ordered.into_iter().map(|(_, op)| op).collect();
                 self.assign(dest, Rvalue::Aggregate(ty, ops), span);
             }
-            ExprKind::MethodCall(recv, _, _) => match self.t.method[&e] {
+            ExprKind::MethodCall(recv, _, args) => match self.t.method[&e] {
                 MethodRes::Cast(ty) => {
                     let op = self.operand(*recv);
                     self.assign(dest, Rvalue::Cast(op, ty), span);
+                }
+                MethodRes::Method(id) => {
+                    let mut ops = vec![self.receiver(id, *recv)];
+                    ops.extend(self.operands(args));
+                    self.call_fn(dest, id, ops, span);
+                }
+                MethodRes::Assoc(id) => {
+                    let ops = self.operands(args);
+                    self.call_fn(dest, id, ops, span);
                 }
             },
             ExprKind::Binary(ast::BinOp::And, a, b) => self.short_circuit(dest, *a, *b, true),
@@ -497,6 +524,57 @@ impl<'a> FnLowerer<'a> {
         self.assign(dest, Rvalue::Use(Operand::bool(!is_and)), span);
         self.goto(join);
         self.switch_to(join);
+    }
+
+    /// The receiver argument for method `id`: the value for `self`, or a
+    /// reference to the receiver for `&self` / `&mut self` (taken
+    /// automatically, as in Rust).
+    fn receiver(&mut self, id: FnId, recv: ExprId) -> Operand {
+        let info = self.t.fn_info(id);
+        let param_ty = info.sig.params[0];
+        let recv_ty = self.t.ty(recv);
+        let span = self.m.expr(recv).span;
+        let kind = info.receiver.expect("method has a receiver");
+        let wanted_mut = kind == ReceiverKind::RefMut;
+        match (kind, self.t.tcx.pointee(recv_ty)) {
+            // Already a reference of the right kind (`self` inside another
+            // method): pass it on.
+            (ReceiverKind::Ref | ReceiverKind::RefMut, Some((_, is_mut)))
+                if is_mut == wanted_mut =>
+            {
+                self.operand(recv)
+            }
+            // `&mut T` where `&T` is wanted: reborrow `&*self`.
+            (ReceiverKind::Ref | ReceiverKind::RefMut, Some(_)) => {
+                let place = self.place_of(recv).project(Proj::Deref);
+                let tmp = self.temp(param_ty);
+                self.assign(&tmp, Rvalue::Ref(wanted_mut, place), span);
+                Operand::Copy(tmp)
+            }
+            (ReceiverKind::Ref | ReceiverKind::RefMut, None) => {
+                let place = self.place_of(recv);
+                let tmp = self.temp(param_ty);
+                self.assign(&tmp, Rvalue::Ref(wanted_mut, place), span);
+                Operand::Copy(tmp)
+            }
+            (ReceiverKind::Value, Some(_)) => {
+                Operand::Copy(self.place_of(recv).project(Proj::Deref))
+            }
+            (ReceiverKind::Value, None) => self.operand(recv),
+        }
+    }
+
+    /// A call to a user function whose arguments are already lowered.
+    fn call_fn(&mut self, dest: &Place, id: FnId, args: Vec<Operand>, span: Span) {
+        let next = self.new_block();
+        self.terminate(Terminator::Call {
+            callee: Callee::Fn(id.0 as usize),
+            args,
+            dest: dest.clone(),
+            target: Some(next),
+            span,
+        });
+        self.switch_to(next);
     }
 
     fn call(&mut self, dest: &Place, call: ExprId, callee: ExprId, args: &[ExprId]) {

@@ -25,6 +25,11 @@ impl Interner {
         sym
     }
 
+    /// The symbol for `s` if it has been interned.
+    pub fn find(&self, s: &str) -> Option<Symbol> {
+        self.map.get(s).copied()
+    }
+
     pub fn get(&self, sym: Symbol) -> &str {
         &self.strings[sym.0 as usize]
     }
@@ -42,5 +47,7 @@ mod tests {
         assert_eq!(i.intern("foo"), a);
         assert_ne!(a, b);
         assert_eq!(i.get(b), "bar");
+        assert_eq!(i.find("foo"), Some(a));
+        assert_eq!(i.find("baz"), None);
     }
 }

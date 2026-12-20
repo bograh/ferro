@@ -15,6 +15,8 @@ pub struct BlockId(pub u32);
 pub enum Proj {
     /// The n-th field of a tuple or struct (in declaration order).
     Field(u32),
+    /// The value a reference points to.
+    Deref,
 }
 
 /// A memory location: a local, followed by projections into it
@@ -83,6 +85,8 @@ pub enum Rvalue {
     /// Builds a value of type `ty` (a tuple or struct) from its fields, in
     /// declaration order.
     Aggregate(Ty, Vec<Operand>),
+    /// `&place` (`false`) or `&mut place` (`true`).
+    Ref(bool, Place),
 }
 
 #[derive(Clone, Debug)]
@@ -146,7 +150,12 @@ pub struct LocalDecl {
 
 #[derive(Clone, Debug)]
 pub struct FirFn {
+    /// The name for humans: `area`, or `Rect.area` for a method.
     pub name: String,
+    /// A name for the function that is unique in the program and a valid C
+    /// identifier: `f_area` for a free function, `m0_area` for a method of
+    /// the first user-defined type.
+    pub symbol: String,
     pub param_count: usize,
     pub ret_ty: Ty,
     pub locals: Vec<LocalDecl>,
@@ -179,6 +188,7 @@ pub fn project_ty(tcx: &TyCtx, ty: Ty, p: Proj) -> Option<Ty> {
     match (tcx.kind(ty), p) {
         (TyKind::Tuple(elems), Proj::Field(i)) => elems.get(i as usize).copied(),
         (TyKind::Adt(id), Proj::Field(i)) => tcx.adt(*id).fields.get(i as usize).map(|f| f.ty),
+        (TyKind::Ref(_, inner), Proj::Deref) => Some(*inner),
         _ => None,
     }
 }

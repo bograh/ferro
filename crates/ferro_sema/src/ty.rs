@@ -109,6 +109,9 @@ pub enum TyKind {
     Tuple(Vec<Ty>),
     /// A user-defined struct.
     Adt(AdtId),
+    /// `&T` (`false`) or `&mut T` (`true`). In this version only method
+    /// receivers have reference types.
+    Ref(bool, Ty),
     Never,
     Error,
 }
@@ -231,6 +234,24 @@ impl TyCtx {
         (0..self.kinds.len() as u32).map(Ty)
     }
 
+    /// The type with structure `kind`, if it has been interned.
+    pub fn lookup(&self, kind: &TyKind) -> Option<Ty> {
+        self.map.get(kind).copied()
+    }
+
+    /// For `&T` / `&mut T`, the pointee and the mutability; otherwise `None`.
+    pub fn pointee(&self, ty: Ty) -> Option<(Ty, bool)> {
+        match self.kind(ty) {
+            TyKind::Ref(mutable, inner) => Some((*inner, *mutable)),
+            _ => None,
+        }
+    }
+
+    /// `ty` with one level of reference removed, if it is a reference.
+    pub fn auto_deref(&self, ty: Ty) -> Ty {
+        self.pointee(ty).map_or(ty, |(inner, _)| inner)
+    }
+
     pub fn kind(&self, ty: Ty) -> &TyKind {
         &self.kinds[ty.0 as usize]
     }
@@ -275,6 +296,8 @@ impl TyCtx {
                 }
             }
             TyKind::Adt(id) => self.adt(*id).name.clone(),
+            TyKind::Ref(false, inner) => format!("&{}", self.display(*inner)),
+            TyKind::Ref(true, inner) => format!("&mut {}", self.display(*inner)),
             TyKind::Never => "!".into(),
             TyKind::Error => "{error}".into(),
         }

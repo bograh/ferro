@@ -37,26 +37,42 @@ impl Dumper<'_> {
                 );
                 format!("({})", parts.join(" "))
             }
-            Item::Fn(f) => {
-                let params: Vec<String> = f
-                    .params
-                    .iter()
-                    .map(|p| format!("{}: {}", self.name(p.name.sym), self.ty(&p.ty)))
-                    .collect();
-                let ret = f
-                    .ret
-                    .as_ref()
-                    .map(|t| format!(" -> {}", self.ty(t)))
-                    .unwrap_or_default();
-                format!(
-                    "(fn {} ({}){} {})",
-                    self.name(f.name.sym),
-                    params.join(" "),
-                    ret,
-                    self.block(&f.body)
-                )
+            Item::Impl(imp) => {
+                let mut parts = vec![format!("impl {}", self.name(imp.ty.sym))];
+                parts.extend(imp.fns.iter().map(|f| self.func(f)));
+                format!("({})", parts.join(" "))
             }
+            Item::Fn(f) => self.func(f),
         }
+    }
+
+    fn func(&self, f: &FnDecl) -> String {
+        let mut params: Vec<String> = f
+            .receiver
+            .iter()
+            .map(|r| match r.kind {
+                ReceiverKind::Value => "self".to_string(),
+                ReceiverKind::Ref => "&self".to_string(),
+                ReceiverKind::RefMut => "&mut self".to_string(),
+            })
+            .collect();
+        params.extend(
+            f.params
+                .iter()
+                .map(|p| format!("{}: {}", self.name(p.name.sym), self.ty(&p.ty))),
+        );
+        let ret = f
+            .ret
+            .as_ref()
+            .map(|t| format!(" -> {}", self.ty(t)))
+            .unwrap_or_default();
+        format!(
+            "(fn {} ({}){} {})",
+            self.name(f.name.sym),
+            params.join(" "),
+            ret,
+            self.block(&f.body)
+        )
     }
 
     fn ty(&self, t: &TypeExpr) -> String {

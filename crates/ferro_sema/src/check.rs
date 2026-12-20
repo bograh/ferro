@@ -34,6 +34,8 @@ pub fn check_with(
         },
         fn_by_name: HashMap::new(),
         type_by_name: HashMap::new(),
+        methods: HashMap::new(),
+        self_ty: None,
         scopes: vec![],
         ret_ty: Ty::UNIT,
         loops: vec![],
@@ -71,6 +73,10 @@ pub(crate) struct Checker<'a> {
     pub(crate) fn_by_name: HashMap<Symbol, FnId>,
     /// User-defined types by name.
     pub(crate) type_by_name: HashMap<Symbol, Ty>,
+    /// Methods and associated functions by (`impl` type, name).
+    pub(crate) methods: HashMap<(Ty, Symbol), FnId>,
+    /// The type `Self` refers to: the `impl` type, while checking one.
+    pub(crate) self_ty: Option<Ty>,
     pub(crate) scopes: Vec<HashMap<Symbol, LocalId>>,
     pub(crate) ret_ty: Ty,
     pub(crate) loops: Vec<LoopCx>,
@@ -103,6 +109,16 @@ impl Checker<'_> {
                 let elems = elems.iter().map(|e| self.resolve_type(e)).collect();
                 self.t.tcx.intern(TyKind::Tuple(elems))
             }
+            &TypeExprKind::Named(sym) if self.name(sym) == "Self" => match self.self_ty {
+                Some(ty) => ty,
+                None => {
+                    self.err(
+                        Diagnostic::error("E0204", "`Self` is only available inside `impl` blocks")
+                            .primary(t.span, "not inside an `impl`"),
+                    );
+                    Ty::ERROR
+                }
+            },
             &TypeExprKind::Named(sym) => match self
                 .type_by_name
                 .get(&sym)
@@ -225,39 +241,69 @@ impl Checker<'_> {
 
     fn collect_fns(&mut self) {
         for (i, item) in self.m.items.iter().enumerate() {
-            if let Item::Fn(f) = item {
-                self.collect_fn(f, FnSource::Item(i));
+            match item {
+                Item::Fn(f) => {
+                    if let Some(r) = f.receiver {
+                        self.err(
+                            Diagnostic::error(
+                                "E0231",
+                                "a `self` parameter is only allowed in an `impl` block",
+                            )
+                            .primary(r.span, "not a method"),
+                        );
+                    }
+                    let id = self.collect_fn(f, FnSource::Item(i), None);
+                    self.register_free_fn(f, id);
+                }
+                Item::Impl(imp) => self.collect_impl(i, imp),
+                Item::Struct(_) => {}
             }
         }
     }
 
-    fn collect_fn(&mut self, f: &FnDecl, source: FnSource) {
-        let params: Vec<Ty> = f.params.iter().map(|p| self.resolve_type(&p.ty)).collect();
-        let ret = f
-            .ret
-            .as_ref()
-            .map(|t| self.resolve_type(t))
-            .unwrap_or(Ty::UNIT);
-        let param_locals = f
-            .params
-            .iter()
-            .zip(&params)
-            .map(|(p, &ty)| self.new_local(p.name, ty, false))
-            .collect();
-        for (j, p) in f.params.iter().enumerate() {
-            if let Some(first) = f.params[..j].iter().find(|q| q.name.sym == p.name.sym) {
+    fn collect_impl(&mut self, item: usize, imp: &ImplDecl) {
+        let owner = match self.type_by_name.get(&imp.ty.sym) {
+            Some(&ty) => ty,
+            None => {
+                let name = self.name(imp.ty.sym).to_string();
+                let (code, msg) = if primitive_type(&name).is_some() {
+                    (
+                        "E0230",
+                        format!("cannot define methods for the built-in type `{name}`"),
+                    )
+                } else {
+                    ("E0204", format!("cannot find type `{name}` in this scope"))
+                };
+                self.err(Diagnostic::error(code, msg).primary(imp.ty.span, ""));
+                Ty::ERROR
+            }
+        };
+        self.self_ty = Some(owner);
+        for (index, f) in imp.fns.iter().enumerate() {
+            let id = self.collect_fn(f, FnSource::Method { item, index }, Some(owner));
+            if owner == Ty::ERROR {
+                continue;
+            }
+            if let Some(&prev) = self.methods.get(&(owner, f.name.sym)) {
+                let prev_span = self.t.fns[prev.0 as usize].span;
                 let msg = format!(
-                    "identifier `{}` is bound more than once in this parameter list",
-                    self.name(p.name.sym)
+                    "`{}` is defined multiple times for `{}`",
+                    self.name(f.name.sym),
+                    self.ty_name(owner)
                 );
                 self.err(
-                    Diagnostic::error("E0206", msg)
-                        .primary(p.name.span, "bound again here")
-                        .secondary(first.name.span, "first bound here"),
+                    Diagnostic::error("E0212", msg)
+                        .primary(f.name.span, "redefined here")
+                        .secondary(prev_span, "first defined here"),
                 );
+            } else {
+                self.methods.insert((owner, f.name.sym), id);
             }
         }
-        let id = FnId(self.t.fns.len() as u32);
+        self.self_ty = None;
+    }
+
+    fn register_free_fn(&mut self, f: &FnDecl, id: FnId) {
         if let Some(&prev) = self.fn_by_name.get(&f.name.sym) {
             let prev_span = self.t.fns[prev.0 as usize].span;
             let msg = format!(
@@ -272,13 +318,61 @@ impl Checker<'_> {
         } else {
             self.fn_by_name.insert(f.name.sym, id);
         }
+    }
+
+    /// Resolves a function's signature and creates its parameter locals.
+    /// `owner` is the `impl` type for methods and associated functions.
+    fn collect_fn(&mut self, f: &FnDecl, source: FnSource, owner: Option<Ty>) -> FnId {
+        let mut params = vec![];
+        let mut param_locals = vec![];
+        let receiver = f.receiver.filter(|_| owner.is_some());
+        if let (Some(r), Some(owner)) = (receiver, owner) {
+            let ty = match r.kind {
+                ReceiverKind::Value => owner,
+                ReceiverKind::Ref => self.t.tcx.intern(TyKind::Ref(false, owner)),
+                ReceiverKind::RefMut => self.t.tcx.intern(TyKind::Ref(true, owner)),
+            };
+            let sym = self
+                .interner
+                .find("self")
+                .expect("`self` is interned by the parser");
+            params.push(ty);
+            param_locals.push(self.new_local(Ident { sym, span: r.span }, ty, false));
+        }
+        for p in &f.params {
+            let ty = self.resolve_type(&p.ty);
+            params.push(ty);
+            param_locals.push(self.new_local(p.name, ty, false));
+        }
+        let ret = f
+            .ret
+            .as_ref()
+            .map(|t| self.resolve_type(t))
+            .unwrap_or(Ty::UNIT);
+        for (j, p) in f.params.iter().enumerate() {
+            if let Some(first) = f.params[..j].iter().find(|q| q.name.sym == p.name.sym) {
+                let msg = format!(
+                    "identifier `{}` is bound more than once in this parameter list",
+                    self.name(p.name.sym)
+                );
+                self.err(
+                    Diagnostic::error("E0206", msg)
+                        .primary(p.name.span, "bound again here")
+                        .secondary(first.name.span, "first bound here"),
+                );
+            }
+        }
+        let id = FnId(self.t.fns.len() as u32);
         self.t.fns.push(FnInfo {
             name: f.name.sym,
             sig: FnSig { params, ret },
             params: param_locals,
+            owner,
+            receiver: receiver.map(|r| r.kind),
             source,
             span: f.name.span,
         });
+        id
     }
 
     fn check_main(&mut self) {
@@ -308,6 +402,7 @@ impl Checker<'_> {
     fn check_fn(&mut self, id: FnId) {
         let info = self.t.fns[id.0 as usize].clone();
         let f = info.source.decl(self.m);
+        self.self_ty = info.owner;
         self.ret_ty = info.sig.ret;
         let mut scope = HashMap::new();
         for local in &info.params {
@@ -728,6 +823,97 @@ mod tests {
         assert_eq!(
             codes("type A struct { b: (int, B) }\ntype B struct { a: A }\nfn main() {}"),
             ["E0229", "E0229"]
+        );
+    }
+
+    const COUNTER: &str = "type Counter struct { n: int }
+impl Counter {
+    fn new() -> Self { Self { n: 0 } }
+    fn get(&self) -> int { self.n }
+    fn bump(&mut self) { self.n += 1 }
+    fn add(&mut self, k: int) -> int { self.bump()
+ self.n += k
+ self.get() }
+    fn into_n(self) -> int { self.n }
+}
+";
+
+    fn with_counter(body: &str) -> Vec<&'static str> {
+        codes(&format!("{COUNTER}fn main() {{\n{body}\n}}"))
+    }
+
+    #[test]
+    fn methods() {
+        assert_eq!(
+            with_counter(
+                "var c = Counter.new()\n c.bump()\n let _: int = c.add(2) + c.get()\n let _ = c.into_n()"
+            ),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            with_counter("let _ = Counter.new().get()"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(with_counter("let c = Counter.new()\n c.bump()"), ["E0302"]);
+        assert_eq!(
+            with_counter("let c = Counter.new()\n let _ = c.get()"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(with_counter("var c = Counter.new()\n c.nope()"), ["E0225"]);
+        assert_eq!(
+            with_counter("var c = Counter.new()\n let _ = c.new()"),
+            ["E0232"]
+        );
+        assert_eq!(with_counter("let _ = Counter.get()"), ["E0232"]);
+        assert_eq!(with_counter("let _ = Counter.missing()"), ["E0225"]);
+        assert_eq!(
+            with_counter("var c = Counter.new()\n let _ = c.add()"),
+            ["E0203"]
+        );
+        assert_eq!(
+            with_counter("var c = Counter.new()\n let _ = c.add(true)"),
+            ["E0202"]
+        );
+        // Through `&self`, fields are read-only and `&mut self` methods can't be called.
+        assert_eq!(
+            codes(
+                "type P struct { x: int }\nimpl P {\n fn f(&self) { self.x = 1 }\n}\nfn main() {}"
+            ),
+            ["E0208"]
+        );
+        assert_eq!(
+            codes(
+                "type P struct { x: int }\nimpl P {\n fn g(&mut self) {}\n fn f(&self) { self.g() }\n}\nfn main() {}"
+            ),
+            ["E0302"]
+        );
+        // `self` can be printed and passed on.
+        ok(
+            "type P struct { x: int }\nimpl P {\n fn show(&self) { println(\"{:?} {}\", self, self.x) }\n fn twice(&mut self) { self.show()\n self.show() }\n}\nfn main() { var p = P { x: 1 }\n p.twice() }",
+        );
+    }
+
+    #[test]
+    fn impl_errors() {
+        assert_eq!(codes("impl Nope {}\nfn main() {}"), ["E0204"]);
+        assert_eq!(codes("impl int {}\nfn main() {}"), ["E0230"]);
+        assert_eq!(
+            codes("type P struct {}\nimpl P {\n fn a(&self) {}\n fn a(&self) {}\n}\nfn main() {}"),
+            ["E0212"]
+        );
+        assert_eq!(codes("fn f(&self) {}\nfn main() {}"), ["E0231"]);
+        assert_eq!(codes("fn f() -> Self { 1 }\nfn main() {}"), ["E0204"]);
+        assert_eq!(codes("fn main() { let _ = self }"), ["E0201"]);
+        // Methods are not free functions, and free functions are not methods.
+        assert_eq!(
+            codes(
+                "type P struct {}\nimpl P {\n fn new() -> P { P {} }\n}\nfn main() { let _ = new() }"
+            ),
+            ["E0201"]
+        );
+        // Different types may have methods with the same name.
+        ok(
+            "type A struct {}\ntype B struct {}\nimpl A { fn f(&self) {} }\nimpl B { fn f(&self) {} }\nfn main() { A {}.f()\n B {}.f() }",
         );
     }
 }

@@ -15,12 +15,18 @@ use crate::{Interner, Symbol};
 pub fn parse(file: &SourceFile, interner: &mut Interner, diags: &mut Diagnostics) -> Module {
     let tokens = lex(&file.text, interner, diags);
     let underscore = interner.intern("_");
+    let self_value = interner.intern("self");
+    let self_type = interner.intern("Self");
+    let mut_sym = interner.intern("mut");
     Parser {
         tokens,
         pos: 0,
         module: Module::default(),
         diags,
         underscore,
+        self_value,
+        self_type,
+        mut_sym,
         no_struct_lit: false,
     }
     .parse_module()
@@ -33,6 +39,11 @@ struct Parser<'a> {
     diags: &'a mut Diagnostics,
     /// The symbol for `_`, which is a wildcard pattern rather than a name.
     underscore: Symbol,
+    /// The symbols for `self` and `Self`, which are keywords in the lexer but
+    /// names in the AST.
+    self_value: Symbol,
+    self_type: Symbol,
+    mut_sym: Symbol,
     /// Set while parsing the condition of `if`/`while`, where `x {` starts
     /// the body rather than a struct literal (as in Rust).
     no_struct_lit: bool,
@@ -177,20 +188,12 @@ impl Parser<'_> {
                     Some(item) => self.module.items.push(item),
                     None => self.recover_item(),
                 },
-                TokenKind::Impl => {
-                    let what = self.peek().describe();
-                    let span = self.peek_span();
-                    self.diags.push(
-                        Diagnostic::error(
-                            "E0199",
-                            format!("{what} declarations are not supported yet"),
-                        )
-                        .primary(span, "not supported in this version of ferro"),
-                    );
-                    self.recover_item();
-                }
+                TokenKind::Impl => match self.parse_impl() {
+                    Some(item) => self.module.items.push(item),
+                    None => self.recover_item(),
+                },
                 _ => {
-                    self.error_expected("an item (`fn` or `type`)");
+                    self.error_expected("an item (`fn`, `type` or `impl`)");
                     self.recover_item();
                 }
             }
@@ -253,11 +256,80 @@ impl Parser<'_> {
         Some((fields, end))
     }
 
+    /// `impl Name { fn ... }`
+    fn parse_impl(&mut self) -> Option<Item> {
+        let start = self.expect(TokenKind::Impl)?;
+        let ty = match *self.peek() {
+            TokenKind::SelfType => {
+                self.error_expected("a type name");
+                return None;
+            }
+            _ => self.expect_ident("a type name")?,
+        };
+        self.expect(TokenKind::LBrace)?;
+        let mut fns = vec![];
+        loop {
+            while self.eat(&TokenKind::Newline) || self.eat(&TokenKind::Semi) {}
+            match self.peek() {
+                TokenKind::RBrace => break,
+                TokenKind::Fn => fns.push(self.parse_fn()?),
+                _ => {
+                    self.error_expected("`fn` or `}` in the `impl` block");
+                    return None;
+                }
+            }
+        }
+        let end = self.expect(TokenKind::RBrace)?;
+        Some(Item::Impl(ImplDecl {
+            ty,
+            fns,
+            span: start.to(end),
+        }))
+    }
+
+    /// `self`, `&self` or `&mut self` at the start of a parameter list.
+    fn parse_receiver(&mut self) -> Option<Receiver> {
+        let start = self.peek_span();
+        let kind = match (self.peek_at(0), self.peek_at(1), self.peek_at(2)) {
+            (TokenKind::SelfValue, _, _) => ReceiverKind::Value,
+            (TokenKind::Amp, TokenKind::SelfValue, _) => ReceiverKind::Ref,
+            (TokenKind::Amp, TokenKind::Ident(_), TokenKind::SelfValue)
+                if self.is_mut(self.peek_at(1)) =>
+            {
+                ReceiverKind::RefMut
+            }
+            _ => return None,
+        };
+        while !self.at(&TokenKind::SelfValue) {
+            self.bump();
+        }
+        let end = self.bump().span;
+        Some(Receiver {
+            kind,
+            span: start.to(end),
+        })
+    }
+
+    /// `mut` is not a keyword (it only appears in `&mut`), so it lexes as
+    /// an identifier.
+    fn is_mut(&self, tok: &TokenKind) -> bool {
+        matches!(tok, TokenKind::Ident(sym) if *sym == self.mut_sym)
+    }
+
     fn parse_fn(&mut self) -> Option<FnDecl> {
         let start = self.expect(TokenKind::Fn)?;
         let name = self.expect_ident("a function name")?;
         self.expect(TokenKind::LParen)?;
+        self.skip_newlines();
+        let receiver = self.parse_receiver();
         let mut params = vec![];
+        if receiver.is_some() {
+            self.skip_newlines();
+            if !self.eat(&TokenKind::Comma) && !self.at(&TokenKind::RParen) {
+                self.error_expected("`,` or `)` after the receiver");
+                return None;
+            }
+        }
         loop {
             self.skip_newlines();
             if self.at(&TokenKind::RParen) {
@@ -283,6 +355,7 @@ impl Parser<'_> {
         let span = start.to(body.span);
         Some(FnDecl {
             name,
+            receiver,
             params,
             ret,
             body,
@@ -292,6 +365,13 @@ impl Parser<'_> {
 
     fn parse_type(&mut self) -> Option<TypeExpr> {
         match *self.peek() {
+            TokenKind::SelfType => {
+                let span = self.bump().span;
+                Some(TypeExpr {
+                    kind: TypeExprKind::Named(self.self_type),
+                    span,
+                })
+            }
             TokenKind::Ident(sym) => {
                 let span = self.bump().span;
                 Some(TypeExpr {
@@ -593,6 +673,11 @@ impl Parser<'_> {
                 return self.parse_struct_lit();
             }
             TokenKind::Ident(sym) => ExprKind::Name(sym),
+            TokenKind::SelfValue => ExprKind::Name(self.self_value),
+            TokenKind::SelfType if !self.no_struct_lit && self.peek_at(1) == &TokenKind::LBrace => {
+                return self.parse_struct_lit();
+            }
+            TokenKind::SelfType => ExprKind::Name(self.self_type),
             TokenKind::LParen => return self.parse_paren(),
             TokenKind::LBrace => {
                 let block = self.parse_block()?;
@@ -678,7 +763,15 @@ impl Parser<'_> {
 
     /// `Name { field: value, shorthand, ... }`
     fn parse_struct_lit(&mut self) -> Option<ExprId> {
-        let name = self.expect_ident("a struct name")?;
+        let name = if self.at(&TokenKind::SelfType) {
+            let span = self.bump().span;
+            Ident {
+                sym: self.self_type,
+                span,
+            }
+        } else {
+            self.expect_ident("a struct name")?
+        };
         self.expect(TokenKind::LBrace)?;
         let mut fields = vec![];
         let end = self.with_struct_lits(true, |p| {
@@ -893,13 +986,29 @@ mod tests {
     }
 
     #[test]
+    fn impls_and_methods() {
+        assert_eq!(
+            ok(
+                "impl P {\n  fn new(x: int) -> Self { Self { x } }\n  fn get(&self) -> int { self.x }\n  fn set(&mut self, x: int) { self.x = x }\n  fn take(self) {}\n}"
+            ),
+            "(impl P \
+(fn new (x: int) -> Self (block => (struct-lit Self (x x)))) \
+(fn get (&self) -> int (block => (. self x))) \
+(fn set (&mut self x: int) (block => (= (. self x) x))) \
+(fn take (self) (block)))"
+        );
+        assert_eq!(body("Self.new(1)"), "(block => (method Self new 1))");
+        assert_eq!(parse_str("impl P { 1 }").1, vec!["E0101"]);
+    }
+
+    #[test]
     fn errors_recover() {
         // A bad statement is reported and parsing continues with the next one.
         let (dump, codes) = parse_str("fn f() {\n  let = 1\n  1 +\n}\nfn g() { 2 }");
         assert_eq!(codes, vec!["E0101", "E0102"]);
         assert!(dump.ends_with("(fn g () (block => 2))"), "{dump}");
         // Unsupported items are skipped.
-        let (dump, codes) = parse_str("impl P {}\nfn main() {}");
+        let (dump, codes) = parse_str("type E enum {}\nfn main() {}");
         assert_eq!(codes, vec!["E0199"]);
         assert_eq!(dump, "(fn main () (block))");
         // A bad item doesn't swallow the next `type` or `fn`.

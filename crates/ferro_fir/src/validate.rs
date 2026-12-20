@@ -102,6 +102,18 @@ impl Validator<'_> {
                 self.operand_ty(a)?;
                 Ok(*ty)
             }
+            Rvalue::Ref(mutable, place) => {
+                let pointee = self.place_ty(place)?;
+                self.m
+                    .tcx
+                    .lookup(&TyKind::Ref(*mutable, pointee))
+                    .ok_or_else(|| {
+                        format!(
+                            "reference type to `{}` was never interned",
+                            self.ty_name(pointee)
+                        )
+                    })
+            }
             Rvalue::Aggregate(ty, ops) => {
                 let Some(fields) = field_tys(&self.m.tcx, *ty) else {
                     return Err(format!(
@@ -250,6 +262,7 @@ mod tests {
     fn unit_fn(stmts: Vec<Statement>, term: Terminator) -> FirFn {
         FirFn {
             name: "main".into(),
+            symbol: "f_main".into(),
             param_count: 0,
             ret_ty: Ty::UNIT,
             locals: vec![

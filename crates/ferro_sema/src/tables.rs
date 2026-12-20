@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use ferro_diag::Span;
 use ferro_syntax::Symbol;
-use ferro_syntax::ast::{ExprId, FnDecl, Item, Module, PatId};
+use ferro_syntax::ast::{ExprId, FnDecl, Item, Module, PatId, ReceiverKind};
 
 use crate::{FmtPiece, Ty, TyCtx};
 
@@ -20,6 +20,8 @@ pub struct FnId(pub u32);
 pub enum FnSource {
     /// A top-level `fn`; the index is into `Module::items`.
     Item(usize),
+    /// Function `index` of the `impl` block at `Module::items[item]`.
+    Method { item: usize, index: usize },
 }
 
 impl FnSource {
@@ -28,6 +30,10 @@ impl FnSource {
             FnSource::Item(i) => match &m.items[i] {
                 Item::Fn(f) => f,
                 _ => panic!("item {i} is not a function"),
+            },
+            FnSource::Method { item, index } => match &m.items[item] {
+                Item::Impl(imp) => &imp.fns[index],
+                _ => panic!("item {item} is not an impl block"),
             },
         }
     }
@@ -54,6 +60,10 @@ pub enum Res {
 pub enum MethodRes {
     /// `x.as_T()`: a primitive conversion to the given type.
     Cast(Ty),
+    /// `x.m(args)`: a method with a receiver. The receiver is passed first.
+    Method(FnId),
+    /// `Type.f(args)`: an associated function (no receiver).
+    Assoc(FnId),
 }
 
 #[derive(Clone, Debug)]
@@ -73,9 +83,13 @@ pub struct FnSig {
 #[derive(Clone, Debug)]
 pub struct FnInfo {
     pub name: Symbol,
+    /// Parameter types include the receiver, first.
     pub sig: FnSig,
-    /// One local per parameter, in order.
+    /// One local per parameter, in order (the receiver, `self`, first).
     pub params: Vec<LocalId>,
+    /// The type of the `impl` block for methods and associated functions.
+    pub owner: Option<Ty>,
+    pub receiver: Option<ReceiverKind>,
     pub source: FnSource,
     pub span: Span,
 }
