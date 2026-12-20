@@ -1,0 +1,16 @@
+// A parse error in one arm doesn't hide the other arms, and doesn't make
+// the match look non-exhaustive.
+fn main() {
+    let f = 1.5
+    match f {
+        1.5 => println("f") // error: E0101 @ 6
+        _ => println("g")
+    }
+    let x = 5
+    let _ = match x { 1.5 => 1, _ => 2 } // error: E0101 @ 10
+    let _ = match x {
+        0 => ) // error: E0102 @ 12
+        1 => true + 1 // error: E0219 @ 13
+        _ => 3
+    }
+}

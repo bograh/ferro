@@ -1,0 +1,8 @@
+fn main() {
+    let t = (1, true)
+    let _ = t.2 // error: E0224 @ 3
+    t.0 = 5 // error: E0208 @ 4
+    let (a, b, c) = t // error: E0202 @ 5
+    println("{}", t) // error: E0218 @ 6
+    let _: (int, int) = t // error: E0202 @ 7
+}

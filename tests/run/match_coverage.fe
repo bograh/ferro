@@ -1,0 +1,132 @@
+// Pattern forms and match uses not covered elsewhere.
+type Inner enum { A(x: int), B(x: int), C }
+type Opt enum { Some(v: Inner), None }
+
+type Point struct { x: int, y: int }
+type Ev enum { Click(at: Point, n: u8), Key(c: char), Pair(a: (Point, int)) }
+
+type S enum { Circ(r: f64), E }
+
+impl Point {
+    fn bump(&mut self) { self.x += 100 }
+    fn get(&self) -> int { self.x }
+}
+
+impl Ev {
+    // Bindings under `&mut self` borrow the fields, so changes through
+    // them are seen by the caller.
+    fn touch(&mut self) -> int {
+        match self {
+            Click(at, n) => {
+                at.bump()
+                at.y = 7
+                n.as_int() + at.get()
+            }
+            Pair(p) => {
+                p.0.bump()
+                p.1
+            }
+            Key(_) => 0
+        }
+    }
+}
+
+impl S {
+    fn unit() -> Self { Self.Circ(1.0) }
+    fn none() -> S { Self.E }
+    fn r(&self) -> f64 {
+        match self {
+            Self.Circ(r) => r
+            Self.E => 0.0
+        }
+    }
+}
+
+// Or-patterns sharing a binding, without a guard.
+fn value(o: Opt) -> int {
+    match o {
+        Some(A(x) | B(x)) => x
+        Some(C) | None => -1
+    }
+}
+
+fn byte(b: u8) -> int {
+    match b {
+        0 => 0
+        255 => 3
+        1..=127 => 1
+        _ => 2
+    }
+}
+
+fn short(s: i16) -> int {
+    match s {
+        -32768 => -2
+        -1 | 0 | 1 => 0
+        32767 => 2
+        _ => 1
+    }
+}
+
+fn both(p: (bool, bool)) -> int {
+    match p {
+        (true, true) => 3
+        (true, false) => 2
+        (false, true) => 1
+        (false, false) => 0
+    }
+}
+
+fn main() {
+    println("{} {} {}", value(Opt.Some(Inner.B(7))), value(Opt.Some(Inner.C)), value(Opt.None))
+    println("{} {} {} {}", byte(0), byte(9), byte(200), byte(255))
+    println("{} {} {} {}", short(-32768), short(1), short(32767), short(5))
+    println("{} {}", both((true, false)), both((false, false)))
+
+    // `while let` with `break` and `continue`.
+    var k = 0
+    var skipped = 0
+    var o = Opt.Some(Inner.A(0))
+    while let Some(A(n)) = o {
+        k += 1
+        if n == 5 { break }
+        o = Opt.Some(Inner.A(n + 1))
+        if n % 2 == 0 {
+            skipped += 1
+            continue
+        }
+    }
+    println("{} {}", k, skipped)
+
+    var e = Ev.Click(Point { x: 1, y: 2 }, 3)
+    println("{}", e.touch())
+    println("{:?}", e)
+    var p = Ev.Pair((Point { x: 0, y: 0 }, 9))
+    println("{} {:?}", p.touch(), p)
+
+    println("{} {} {:?}", S.unit().r(), S.none().r(), S.none())
+
+    // Bindings are copied when the arm is chosen, so reassigning the
+    // scrutinee in the arm doesn't change them.
+    var cur = S.Circ(2.5)
+    let seen = match cur {
+        Circ(r) => {
+            cur = S.E
+            r
+        }
+        E => 0.0
+    }
+    println("{} {:?}", seen, cur)
+}
+
+// expect:
+// 7 -1 -1
+// 0 1 2 3
+// -2 0 2 1
+// 2 0
+// 6 3
+// 104
+// Click(Point { x: 101, y: 7 }, 3)
+// 9 Pair((Point { x: 100, y: 0 }, 9))
+// 1 0 E
+// 2.5 E

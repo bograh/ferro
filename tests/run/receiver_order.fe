@@ -1,0 +1,27 @@
+// A by-value receiver is evaluated before the arguments, as in Rust.
+type P struct { n: int }
+
+impl P {
+    fn sum(self, k: int) -> int { self.n * 100 + k }
+    fn bump(&mut self) -> int {
+        self.n += 1
+        self.n
+    }
+    fn go(&mut self) -> int { self.sum(self.bump()) }
+}
+
+fn main() {
+    var a = P { n: 10 }
+    println("{}", a.go())
+    var b = P { n: 10 }
+    println("{}", b.sum(b.bump()))
+    var t = (P { n: 1 }, 0)
+    println("{}", t.0.sum(t.0.bump()))
+    println("{} {} {}", a.n, b.n, t.0.n)
+}
+
+// expect:
+// 1011
+// 1011
+// 102
+// 11 11 2

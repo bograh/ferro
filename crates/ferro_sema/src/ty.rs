@@ -1,23 +1,414 @@
-/// Semantic types. `Never` is the type of `return`, `break`, `continue` and
-/// `panic(...)`; it coerces to every type. `Error` marks an expression whose
-/// type could not be determined (an error was already reported).
+//! Interned semantic types. A `Ty` is a small copyable id into a `TyCtx`;
+//! two types are equal exactly when their ids are equal.
+
+use std::collections::HashMap;
+
+use ferro_diag::Span;
+use ferro_syntax::Symbol;
+
+/// An interned type. Compare with `==`; look up its structure with
+/// `TyCtx::kind`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Ty(pub u32);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Ty {
-    Int,
+pub enum IntTy {
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+}
+
+impl IntTy {
+    pub const ALL: [IntTy; 8] = [
+        IntTy::I8,
+        IntTy::I16,
+        IntTy::I32,
+        IntTy::I64,
+        IntTy::U8,
+        IntTy::U16,
+        IntTy::U32,
+        IntTy::U64,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            IntTy::I8 => "i8",
+            IntTy::I16 => "i16",
+            IntTy::I32 => "i32",
+            IntTy::I64 => "i64",
+            IntTy::U8 => "u8",
+            IntTy::U16 => "u16",
+            IntTy::U32 => "u32",
+            IntTy::U64 => "u64",
+        }
+    }
+
+    pub fn bits(self) -> u32 {
+        match self {
+            IntTy::I8 | IntTy::U8 => 8,
+            IntTy::I16 | IntTy::U16 => 16,
+            IntTy::I32 | IntTy::U32 => 32,
+            IntTy::I64 | IntTy::U64 => 64,
+        }
+    }
+
+    pub fn signed(self) -> bool {
+        matches!(self, IntTy::I8 | IntTy::I16 | IntTy::I32 | IntTy::I64)
+    }
+
+    pub fn min(self) -> i128 {
+        if self.signed() {
+            -(1i128 << (self.bits() - 1))
+        } else {
+            0
+        }
+    }
+
+    pub fn max(self) -> i128 {
+        if self.signed() {
+            (1i128 << (self.bits() - 1)) - 1
+        } else {
+            (1i128 << self.bits()) - 1
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FloatTy {
+    F32,
+    F64,
+}
+
+impl FloatTy {
+    pub fn name(self) -> &'static str {
+        match self {
+            FloatTy::F32 => "f32",
+            FloatTy::F64 => "f64",
+        }
+    }
+}
+
+/// The structure of a type. `Never` is the type of `return`, `break`,
+/// `continue` and `panic(...)`; it coerces to every type. `Error` marks an
+/// expression whose type could not be determined (an error was already
+/// reported).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TyKind {
+    Int(IntTy),
+    Float(FloatTy),
     Bool,
+    /// A Unicode scalar value.
+    Char,
     Unit,
+    /// `(A, B)`; never empty (the empty tuple is `Unit`).
+    Tuple(Vec<Ty>),
+    /// A user-defined struct.
+    Adt(AdtId),
+    /// `&T` (`false`) or `&mut T` (`true`). In this version only method
+    /// receivers have reference types.
+    Ref(bool, Ty),
     Never,
     Error,
 }
 
 impl Ty {
-    pub fn name(self) -> &'static str {
-        match self {
-            Ty::Int => "i64",
-            Ty::Bool => "bool",
-            Ty::Unit => "()",
-            Ty::Never => "!",
-            Ty::Error => "{error}",
+    pub const I8: Ty = Ty(0);
+    pub const I16: Ty = Ty(1);
+    pub const I32: Ty = Ty(2);
+    pub const I64: Ty = Ty(3);
+    pub const U8: Ty = Ty(4);
+    pub const U16: Ty = Ty(5);
+    pub const U32: Ty = Ty(6);
+    pub const U64: Ty = Ty(7);
+    pub const F32: Ty = Ty(8);
+    pub const F64: Ty = Ty(9);
+    pub const BOOL: Ty = Ty(10);
+    pub const CHAR: Ty = Ty(11);
+    pub const UNIT: Ty = Ty(12);
+    pub const NEVER: Ty = Ty(13);
+    pub const ERROR: Ty = Ty(14);
+}
+
+/// Index into `TyCtx::adts`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AdtId(pub u32);
+
+/// A user-defined type.
+#[derive(Clone, Debug)]
+pub struct AdtDef {
+    pub name: String,
+    /// The span of the name in the declaration.
+    pub span: Span,
+    pub kind: AdtKind,
+}
+
+#[derive(Clone, Debug)]
+pub enum AdtKind {
+    Struct(Vec<FieldDef>),
+    Enum(Vec<VariantDef>),
+}
+
+#[derive(Clone, Debug)]
+pub struct FieldDef {
+    pub name: String,
+    pub sym: Symbol,
+    pub ty: Ty,
+}
+
+/// One variant of an enum. A unit variant has no fields.
+#[derive(Clone, Debug)]
+pub struct VariantDef {
+    pub name: String,
+    pub sym: Symbol,
+    pub span: Span,
+    pub fields: Vec<FieldDef>,
+}
+
+impl AdtDef {
+    pub fn is_enum(&self) -> bool {
+        matches!(self.kind, AdtKind::Enum(_))
+    }
+
+    /// A struct's fields; empty for an enum.
+    pub fn fields(&self) -> &[FieldDef] {
+        match &self.kind {
+            AdtKind::Struct(fields) => fields,
+            AdtKind::Enum(_) => &[],
         }
+    }
+
+    /// An enum's variants; empty for a struct.
+    pub fn variants(&self) -> &[VariantDef] {
+        match &self.kind {
+            AdtKind::Struct(_) => &[],
+            AdtKind::Enum(variants) => variants,
+        }
+    }
+
+    /// The index of the struct field called `sym`.
+    pub fn field_index(&self, sym: Symbol) -> Option<usize> {
+        self.fields().iter().position(|f| f.sym == sym)
+    }
+
+    /// The index of the enum variant called `sym`.
+    pub fn variant_index(&self, sym: Symbol) -> Option<usize> {
+        self.variants().iter().position(|v| v.sym == sym)
+    }
+
+    /// The type of every value directly inside this type, over all variants.
+    pub fn all_field_tys(&self) -> Vec<Ty> {
+        match &self.kind {
+            AdtKind::Struct(fields) => fields.iter().map(|f| f.ty).collect(),
+            AdtKind::Enum(variants) => variants
+                .iter()
+                .flat_map(|v| v.fields.iter().map(|f| f.ty))
+                .collect(),
+        }
+    }
+}
+
+/// Owns every type in a program. `TyCtx::new` pre-interns the primitive
+/// types at the fixed ids of the `Ty::*` constants.
+#[derive(Clone, Debug)]
+pub struct TyCtx {
+    kinds: Vec<TyKind>,
+    map: HashMap<TyKind, Ty>,
+    pub adts: Vec<AdtDef>,
+}
+
+impl Default for TyCtx {
+    fn default() -> Self {
+        TyCtx::new()
+    }
+}
+
+impl TyCtx {
+    pub fn new() -> TyCtx {
+        let mut tcx = TyCtx {
+            kinds: vec![],
+            map: HashMap::new(),
+            adts: vec![],
+        };
+        for it in IntTy::ALL {
+            tcx.intern(TyKind::Int(it));
+        }
+        for kind in [
+            TyKind::Float(FloatTy::F32),
+            TyKind::Float(FloatTy::F64),
+            TyKind::Bool,
+            TyKind::Char,
+            TyKind::Unit,
+            TyKind::Never,
+            TyKind::Error,
+        ] {
+            tcx.intern(kind);
+        }
+        tcx
+    }
+
+    pub fn intern(&mut self, kind: TyKind) -> Ty {
+        if let Some(&ty) = self.map.get(&kind) {
+            return ty;
+        }
+        let ty = Ty(self.kinds.len() as u32);
+        self.kinds.push(kind.clone());
+        self.map.insert(kind, ty);
+        ty
+    }
+
+    /// Registers a user-defined type and returns its type.
+    pub fn add_adt(&mut self, def: AdtDef) -> Ty {
+        let id = AdtId(self.adts.len() as u32);
+        self.adts.push(def);
+        self.intern(TyKind::Adt(id))
+    }
+
+    pub fn adt(&self, id: AdtId) -> &AdtDef {
+        &self.adts[id.0 as usize]
+    }
+
+    /// The definition if `ty` is a user-defined type.
+    pub fn adt_of(&self, ty: Ty) -> Option<(AdtId, &AdtDef)> {
+        match self.kind(ty) {
+            TyKind::Adt(id) => Some((*id, self.adt(*id))),
+            _ => None,
+        }
+    }
+
+    /// Every interned type, in id order.
+    pub fn all(&self) -> impl Iterator<Item = Ty> + use<> {
+        (0..self.kinds.len() as u32).map(Ty)
+    }
+
+    /// The type with structure `kind`, if it has been interned.
+    pub fn lookup(&self, kind: &TyKind) -> Option<Ty> {
+        self.map.get(kind).copied()
+    }
+
+    /// For `&T` / `&mut T`, the pointee and the mutability; otherwise `None`.
+    pub fn pointee(&self, ty: Ty) -> Option<(Ty, bool)> {
+        match self.kind(ty) {
+            TyKind::Ref(mutable, inner) => Some((*inner, *mutable)),
+            _ => None,
+        }
+    }
+
+    /// `ty` with one level of reference removed, if it is a reference.
+    pub fn auto_deref(&self, ty: Ty) -> Ty {
+        self.pointee(ty).map_or(ty, |(inner, _)| inner)
+    }
+
+    pub fn kind(&self, ty: Ty) -> &TyKind {
+        &self.kinds[ty.0 as usize]
+    }
+
+    pub fn int_ty(&self, ty: Ty) -> Option<IntTy> {
+        match self.kind(ty) {
+            TyKind::Int(it) => Some(*it),
+            _ => None,
+        }
+    }
+
+    /// True for types whose values are copied rather than moved: scalars,
+    /// `()`, and tuples made only of such types.
+    pub fn is_copy(&self, ty: Ty) -> bool {
+        match self.kind(ty) {
+            TyKind::Int(_)
+            | TyKind::Float(_)
+            | TyKind::Bool
+            | TyKind::Char
+            | TyKind::Unit
+            | TyKind::Never
+            | TyKind::Error => true,
+            TyKind::Tuple(elems) => elems.iter().all(|t| self.is_copy(*t)),
+            TyKind::Adt(_) | TyKind::Ref(..) => false,
+        }
+    }
+
+    pub fn is_int(&self, ty: Ty) -> bool {
+        self.int_ty(ty).is_some()
+    }
+
+    /// The element types if `ty` is a tuple.
+    pub fn tuple_elems(&self, ty: Ty) -> Option<&[Ty]> {
+        match self.kind(ty) {
+            TyKind::Tuple(elems) => Some(elems),
+            _ => None,
+        }
+    }
+
+    pub fn is_float(&self, ty: Ty) -> bool {
+        matches!(self.kind(ty), TyKind::Float(_))
+    }
+
+    /// The type as written in error messages, e.g. `i64` or `f32`.
+    pub fn display(&self, ty: Ty) -> String {
+        match self.kind(ty) {
+            TyKind::Int(it) => it.name().into(),
+            TyKind::Float(ft) => ft.name().into(),
+            TyKind::Bool => "bool".into(),
+            TyKind::Char => "char".into(),
+            TyKind::Unit => "()".into(),
+            TyKind::Tuple(elems) => {
+                let elems: Vec<String> = elems.iter().map(|t| self.display(*t)).collect();
+                if elems.len() == 1 {
+                    format!("({},)", elems[0])
+                } else {
+                    format!("({})", elems.join(", "))
+                }
+            }
+            TyKind::Adt(id) => self.adt(*id).name.clone(),
+            TyKind::Ref(false, inner) => format!("&{}", self.display(*inner)),
+            TyKind::Ref(true, inner) => format!("&mut {}", self.display(*inner)),
+            TyKind::Never => "!".into(),
+            TyKind::Error => "{error}".into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn primitives_have_fixed_ids() {
+        let mut tcx = TyCtx::new();
+        assert_eq!(tcx.intern(TyKind::Int(IntTy::I64)), Ty::I64);
+        assert_eq!(tcx.intern(TyKind::Int(IntTy::U8)), Ty::U8);
+        assert_eq!(tcx.intern(TyKind::Float(FloatTy::F64)), Ty::F64);
+        assert_eq!(tcx.intern(TyKind::Bool), Ty::BOOL);
+        assert_eq!(tcx.intern(TyKind::Char), Ty::CHAR);
+        assert_eq!(tcx.intern(TyKind::Unit), Ty::UNIT);
+        assert_eq!(tcx.intern(TyKind::Never), Ty::NEVER);
+        assert_eq!(tcx.intern(TyKind::Error), Ty::ERROR);
+        assert_eq!(tcx.display(Ty::I64), "i64");
+        assert_eq!(tcx.display(Ty::F32), "f32");
+        assert_eq!(tcx.display(Ty::UNIT), "()");
+    }
+
+    #[test]
+    fn tuples_are_interned_structurally() {
+        let mut tcx = TyCtx::new();
+        let a = tcx.intern(TyKind::Tuple(vec![Ty::I64, Ty::BOOL]));
+        let b = tcx.intern(TyKind::Tuple(vec![Ty::I64, Ty::BOOL]));
+        let one = tcx.intern(TyKind::Tuple(vec![Ty::CHAR]));
+        let nested = tcx.intern(TyKind::Tuple(vec![a, one]));
+        assert_eq!(a, b);
+        assert_eq!(tcx.display(nested), "((i64, bool), (char,))");
+        assert_eq!(tcx.tuple_elems(a), Some(&[Ty::I64, Ty::BOOL][..]));
+    }
+
+    #[test]
+    fn integer_ranges() {
+        assert_eq!(IntTy::I8.min(), -128);
+        assert_eq!(IntTy::I8.max(), 127);
+        assert_eq!(IntTy::U8.max(), 255);
+        assert_eq!(IntTy::I64.min(), i64::MIN as i128);
+        assert_eq!(IntTy::U64.max(), u64::MAX as i128);
     }
 }

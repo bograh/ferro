@@ -2,18 +2,42 @@ use std::collections::HashMap;
 
 use ferro_diag::Span;
 use ferro_syntax::Symbol;
-use ferro_syntax::ast::ExprId;
+use ferro_syntax::ast::{ExprId, FnDecl, Item, Module, PatId, ReceiverKind};
 
-use crate::{FmtPiece, Ty};
+use crate::{FmtPiece, Ty, TyCtx};
 
 /// Index into `Tables::locals`. Unique across the whole module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LocalId(pub u32);
 
-/// Index into `Tables::fns`; equal to the function's position among the
-/// module's `fn` items.
+/// Index into `Tables::fns`. Independent of item order: later stages must
+/// go through `FnInfo::source` to find a function's declaration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FnId(pub u32);
+
+/// Where a function is declared in the AST.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FnSource {
+    /// A top-level `fn`; the index is into `Module::items`.
+    Item(usize),
+    /// Function `index` of the `impl` block at `Module::items[item]`.
+    Method { item: usize, index: usize },
+}
+
+impl FnSource {
+    pub fn decl(self, m: &Module) -> &FnDecl {
+        match self {
+            FnSource::Item(i) => match &m.items[i] {
+                Item::Fn(f) => f,
+                _ => panic!("item {i} is not a function"),
+            },
+            FnSource::Method { item, index } => match &m.items[item] {
+                Item::Impl(imp) => &imp.fns[index],
+                _ => panic!("item {item} is not an impl block"),
+            },
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Builtin {
@@ -29,6 +53,17 @@ pub enum Res {
     Local(LocalId),
     Fn(FnId),
     Builtin(Builtin),
+}
+
+/// What a `receiver.name(args)` expression does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MethodRes {
+    /// `x.as_T()`: a primitive conversion to the given type.
+    Cast(Ty),
+    /// `x.m(args)`: a method with a receiver. The receiver is passed first.
+    Method(FnId),
+    /// `Type.f(args)`: an associated function (no receiver).
+    Assoc(FnId),
 }
 
 #[derive(Clone, Debug)]
@@ -48,24 +83,39 @@ pub struct FnSig {
 #[derive(Clone, Debug)]
 pub struct FnInfo {
     pub name: Symbol,
+    /// Parameter types include the receiver, first.
     pub sig: FnSig,
-    /// One local per parameter, in order.
+    /// One local per parameter, in order (the receiver, `self`, first).
     pub params: Vec<LocalId>,
-    /// Index into `Module::items`.
-    pub item: usize,
+    /// The type of the `impl` block for methods and associated functions.
+    pub owner: Option<Ty>,
+    pub receiver: Option<ReceiverKind>,
+    pub source: FnSource,
     pub span: Span,
 }
 
 #[derive(Debug, Default)]
 pub struct Tables {
+    pub tcx: TyCtx,
     pub fns: Vec<FnInfo>,
     pub locals: Vec<LocalInfo>,
     /// Type of every expression, indexed by `ExprId`.
     pub expr_ty: Vec<Ty>,
     /// Resolution of every `Name` expression.
     pub res: HashMap<ExprId, Res>,
-    /// The local introduced by each `let`/`var`, keyed by its initializer.
-    pub let_local: HashMap<ExprId, LocalId>,
+    /// Resolution of every `MethodCall` expression.
+    pub method: HashMap<ExprId, MethodRes>,
+    /// Enum values built by an expression: `E.V(args)` (a `MethodCall`),
+    /// `E.V` (a `Field`), or the unqualified `V(args)` (a `Call`) and `V` (a
+    /// `Name`). Maps the expression to the enum type and variant index.
+    pub variant: HashMap<ExprId, (Ty, u32)>,
+    /// Type of every pattern, indexed by `PatId`.
+    pub pat_ty: Vec<Ty>,
+    /// The variant matched by each variant pattern (including a bare name
+    /// that resolved to a unit variant).
+    pub pat_variant: HashMap<PatId, u32>,
+    /// The local introduced by each binding pattern.
+    pub pat_local: HashMap<PatId, LocalId>,
     /// Parsed format string of each `print`/`println`/`eprintln` call, keyed by the call.
     pub fmt: HashMap<ExprId, Vec<FmtPiece>>,
     pub main_fn: Option<FnId>,
@@ -76,7 +126,15 @@ impl Tables {
         self.expr_ty[e.0 as usize]
     }
 
+    pub fn pat_ty(&self, p: PatId) -> Ty {
+        self.pat_ty[p.0 as usize]
+    }
+
     pub fn local(&self, id: LocalId) -> &LocalInfo {
         &self.locals[id.0 as usize]
+    }
+
+    pub fn fn_info(&self, id: FnId) -> &FnInfo {
+        &self.fns[id.0 as usize]
     }
 }

@@ -1,0 +1,92 @@
+type Shape enum {
+    Circle(r: f64)
+    Rect(w: f64, h: f64)
+    Empty
+}
+
+type Point struct { x: int, y: int }
+
+type Event enum {
+    Click(at: Point, button: u8)
+    Key(code: char)
+    Quit
+}
+
+impl Shape {
+    fn area(&self) -> f64 {
+        match self {
+            Circle(r) => 3.0 * r * r
+            Rect(w, h) => w * h
+            Empty => 0.0
+        }
+    }
+}
+
+fn classify(n: int) -> int {
+    match n {
+        0 => 0
+        1 | 2 | 3 => 1
+        -10..=-1 => 2
+        x if x > 100 => 3
+        _ => 4
+    }
+}
+
+fn letter(c: char) -> bool {
+    match c { 'a'..='z' | 'A'..='Z' => true, _ => false }
+}
+
+impl Event {
+  fn describe(&self) -> int {
+    match self {
+        Click(Point { x, y: 0 }, _) => x
+        Event.Click(at, b) => at.x + at.y + b.as_int()
+        Key(c) if c == 'q' => -1
+        Key(_) => -2
+        Quit => -3
+    }
+  }
+}
+
+fn main() {
+    let shapes = (Shape.Circle(1.0), Shape.Rect(2.0, 3.0), Shape.Empty)
+    println("{} {} {}", shapes.0.area(), shapes.1.area(), shapes.2.area())
+    println("{} {} {} {} {} {}", classify(0), classify(2), classify(-5), classify(500), classify(50), classify(-11))
+    println("{} {} {}", letter('q'), letter('Q'), letter('1'))
+    let e1 = Event.Click(Point { x: 5, y: 0 }, 1)
+    let e2 = Event.Click(Point { x: 5, y: 2 }, 1)
+    println("{} {} {} {} {}", e1.describe(), e2.describe(), Event.Key('q').describe(), Event.Key('w').describe(), Event.Quit.describe())
+    let p = Point { x: 3, y: 4 }
+    let Point { x, .. } = p
+    let (a, (b, _)) = (1, (2, 3))
+    println("{} {} {}", x, a, b)
+    if let Shape.Rect(w, _) = shapes.1 {
+        println("rect {}", w)
+    }
+    let s = Shape.Empty
+    let v = if let Circle(r) = s { r } else { -1.0 }
+    println("{}", v)
+    var n = 0
+    var cur = Shape.Rect(1.0, 1.0)
+    while let Rect(w, h) = cur {
+        n += 1
+        cur = if n < 3 { Rect(w + h, 1.0) } else { Circle(w) }
+    }
+    println("{} {:?}", n, cur)
+    let label = match (n, true) {
+        (3, true) => 'y'
+        _ => 'n'
+    }
+    println("{}", label)
+}
+
+// expect:
+// 3 6 0
+// 0 1 2 3 4 4
+// true true false
+// 5 8 -1 -2 -3
+// 3 1 2
+// rect 2
+// -1
+// 3 Circle(3.0)
+// y

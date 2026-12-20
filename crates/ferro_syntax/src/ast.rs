@@ -1,6 +1,6 @@
-//! The abstract syntax tree. Expressions live in an arena inside `Module`
-//! and are referred to by `ExprId`, so later stages can attach information
-//! (types, resolutions) in side tables indexed by `ExprId`.
+//! The abstract syntax tree. Expressions and patterns live in arenas inside
+//! `Module` and are referred to by `ExprId` / `PatId`, so later stages can
+//! attach information (types, resolutions) in side tables indexed by id.
 
 use ferro_diag::Span;
 
@@ -9,10 +9,14 @@ use crate::Symbol;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ExprId(pub u32);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PatId(pub u32);
+
 #[derive(Debug, Default)]
 pub struct Module {
     pub items: Vec<Item>,
     pub exprs: Vec<Expr>,
+    pub pats: Vec<Pat>,
 }
 
 impl Module {
@@ -23,6 +27,16 @@ impl Module {
     pub fn alloc(&mut self, kind: ExprKind, span: Span) -> ExprId {
         let id = ExprId(self.exprs.len() as u32);
         self.exprs.push(Expr { kind, span });
+        id
+    }
+
+    pub fn pat(&self, id: PatId) -> &Pat {
+        &self.pats[id.0 as usize]
+    }
+
+    pub fn alloc_pat(&mut self, kind: PatKind, span: Span) -> PatId {
+        let id = PatId(self.pats.len() as u32);
+        self.pats.push(Pat { kind, span });
         id
     }
 }
@@ -36,14 +50,72 @@ pub struct Ident {
 #[derive(Debug)]
 pub enum Item {
     Fn(FnDecl),
+    Struct(StructDecl),
+    Enum(EnumDecl),
+    Impl(ImplDecl),
+}
+
+/// `type Name enum { A, B(x: T, ...) ... }`
+#[derive(Debug)]
+pub struct EnumDecl {
+    pub name: Ident,
+    pub variants: Vec<VariantDecl>,
+    pub span: Span,
+}
+
+/// `Name` (a unit variant) or `Name(field: Type, ...)`.
+#[derive(Debug)]
+pub struct VariantDecl {
+    pub name: Ident,
+    pub fields: Vec<FieldDecl>,
+}
+
+/// `impl Name { fn ... }`
+#[derive(Debug)]
+pub struct ImplDecl {
+    pub ty: Ident,
+    pub fns: Vec<FnDecl>,
+    pub span: Span,
+}
+
+/// `type Name struct { field: Type ... }`
+#[derive(Debug)]
+pub struct StructDecl {
+    pub name: Ident,
+    pub fields: Vec<FieldDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub struct FieldDecl {
+    pub name: Ident,
+    pub ty: TypeExpr,
 }
 
 #[derive(Debug)]
 pub struct FnDecl {
     pub name: Ident,
+    /// `self`, `&self` or `&mut self` as the first parameter.
+    pub receiver: Option<Receiver>,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
     pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReceiverKind {
+    /// `self`: the method takes the value.
+    Value,
+    /// `&self`
+    Ref,
+    /// `&mut self`
+    RefMut,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Receiver {
+    pub kind: ReceiverKind,
     pub span: Span,
 }
 
@@ -63,6 +135,8 @@ pub struct TypeExpr {
 pub enum TypeExprKind {
     Named(Symbol),
     Unit,
+    /// `(A, B)`; `(A,)` is a one-element tuple.
+    Tuple(Vec<TypeExpr>),
 }
 
 #[derive(Debug)]
@@ -75,14 +149,81 @@ pub struct Block {
 
 #[derive(Debug)]
 pub enum Stmt {
+    /// `let pat = init` or `var pat = init` (`mutable`: every binding in
+    /// `pat` is mutable).
     Let {
-        name: Ident,
+        pat: PatId,
         mutable: bool,
         ty: Option<TypeExpr>,
         init: ExprId,
         span: Span,
     },
     Expr(ExprId),
+}
+
+#[derive(Debug)]
+pub struct FieldInit {
+    pub name: Ident,
+    pub value: ExprId,
+}
+
+#[derive(Debug)]
+pub struct Pat {
+    pub kind: PatKind,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub enum PatKind {
+    /// `_`
+    Wild,
+    /// A name that binds the matched value.
+    Binding(Ident),
+    /// `(p, q)`; `(p,)` is a one-element tuple pattern.
+    Tuple(Vec<PatId>),
+    /// `1`, `-1`, `'a'`, `true`
+    Lit(PatLit),
+    /// `lo..=hi`, inclusive at both ends.
+    Range(PatLit, PatLit),
+    /// `V(p, ...)`, `E.V(p, ...)` or `E.V` (`args` is `None` without
+    /// parentheses). A bare `V` parses as a `Binding`; the type checker
+    /// decides whether it names a unit variant.
+    Variant {
+        enum_name: Option<Ident>,
+        name: Ident,
+        args: Option<Vec<PatId>>,
+    },
+    /// `Name { f: p, g, .. }`; the shorthand `g` is stored as `g: g`.
+    /// `rest` is true when `..` ends the field list.
+    Struct {
+        name: Ident,
+        fields: Vec<FieldPat>,
+        rest: bool,
+    },
+    /// `p | q | ...`
+    Or(Vec<PatId>),
+}
+
+/// A literal in a pattern. Integer literals carry their sign.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PatLit {
+    Int(i128),
+    Char(char),
+    Bool(bool),
+}
+
+#[derive(Debug)]
+pub struct FieldPat {
+    pub name: Ident,
+    pub pat: PatId,
+}
+
+/// `pat if guard => body` in a `match`.
+#[derive(Debug)]
+pub struct Arm {
+    pub pat: PatId,
+    pub guard: Option<ExprId>,
+    pub body: ExprId,
 }
 
 #[derive(Debug)]
@@ -105,9 +246,26 @@ pub enum ExprKind {
     /// `lhs = rhs` (op is `None`) or `lhs op= rhs`.
     Assign(Option<BinOp>, ExprId, ExprId),
     Call(ExprId, Vec<ExprId>),
+    /// `receiver.name(args)`
+    MethodCall(ExprId, Ident, Vec<ExprId>),
+    /// `base.name`
+    Field(ExprId, Ident),
+    /// `(a, b)`; `(a,)` is a one-element tuple.
+    Tuple(Vec<ExprId>),
+    /// `Name { field: value, other }`; the shorthand `other` is stored as
+    /// `other: other` (a `Name` expression).
+    StructLit(Ident, Vec<FieldInit>),
+    /// `base.0`; the span is that of the index.
+    TupleField(ExprId, u32, Span),
     /// `if cond { then } else <else>` where `else` is a `Block` or `If` expr.
     If(ExprId, Block, Option<ExprId>),
+    /// `if let pat = scrutinee { then } else <else>`
+    IfLet(PatId, ExprId, Block, Option<ExprId>),
     While(ExprId, Block),
+    /// `while let pat = scrutinee { body }`
+    WhileLet(PatId, ExprId, Block),
+    /// `match scrutinee { arms }`
+    Match(ExprId, Vec<Arm>),
     Loop(Block),
     Block(Block),
     Break(Option<ExprId>),

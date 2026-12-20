@@ -61,4 +61,5 @@ version = "0.1.0"
 dependencies = [
  "ferro_diag",
  "ferro_driver",
+ "ferro_runtime",
 ]

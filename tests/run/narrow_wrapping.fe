@@ -1,0 +1,13 @@
+// mode: release
+fn main() {
+    var x: u8 = 250
+    x += 10
+    var y: i8 = 127
+    y += 1
+    var z: u32 = 0
+    z -= 1
+    println("{} {} {}", x, y, z)
+}
+
+// expect:
+// 4 -128 4294967295

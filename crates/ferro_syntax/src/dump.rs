@@ -28,32 +28,81 @@ impl Dumper<'_> {
 
     fn item(&self, item: &Item) -> String {
         match item {
-            Item::Fn(f) => {
-                let params: Vec<String> = f
-                    .params
-                    .iter()
-                    .map(|p| format!("{}: {}", self.name(p.name.sym), self.ty(&p.ty)))
-                    .collect();
-                let ret = f
-                    .ret
-                    .as_ref()
-                    .map(|t| format!(" -> {}", self.ty(t)))
-                    .unwrap_or_default();
-                format!(
-                    "(fn {} ({}){} {})",
-                    self.name(f.name.sym),
-                    params.join(" "),
-                    ret,
-                    self.block(&f.body)
-                )
+            Item::Struct(st) => {
+                let mut parts = vec![format!("struct {}", self.name(st.name.sym))];
+                parts.extend(
+                    st.fields
+                        .iter()
+                        .map(|f| format!("({}: {})", self.name(f.name.sym), self.ty(&f.ty))),
+                );
+                format!("({})", parts.join(" "))
             }
+            Item::Enum(en) => {
+                let mut parts = vec![format!("enum {}", self.name(en.name.sym))];
+                parts.extend(en.variants.iter().map(|v| {
+                    if v.fields.is_empty() {
+                        return self.name(v.name.sym).to_string();
+                    }
+                    let mut vp = vec![self.name(v.name.sym).to_string()];
+                    vp.extend(
+                        v.fields
+                            .iter()
+                            .map(|f| format!("({}: {})", self.name(f.name.sym), self.ty(&f.ty))),
+                    );
+                    format!("({})", vp.join(" "))
+                }));
+                format!("({})", parts.join(" "))
+            }
+            Item::Impl(imp) => {
+                let mut parts = vec![format!("impl {}", self.name(imp.ty.sym))];
+                parts.extend(imp.fns.iter().map(|f| self.func(f)));
+                format!("({})", parts.join(" "))
+            }
+            Item::Fn(f) => self.func(f),
         }
+    }
+
+    fn func(&self, f: &FnDecl) -> String {
+        let mut params: Vec<String> = f
+            .receiver
+            .iter()
+            .map(|r| match r.kind {
+                ReceiverKind::Value => "self".to_string(),
+                ReceiverKind::Ref => "&self".to_string(),
+                ReceiverKind::RefMut => "&mut self".to_string(),
+            })
+            .collect();
+        params.extend(
+            f.params
+                .iter()
+                .map(|p| format!("{}: {}", self.name(p.name.sym), self.ty(&p.ty))),
+        );
+        let ret = f
+            .ret
+            .as_ref()
+            .map(|t| format!(" -> {}", self.ty(t)))
+            .unwrap_or_default();
+        format!(
+            "(fn {} ({}){} {})",
+            self.name(f.name.sym),
+            params.join(" "),
+            ret,
+            self.block(&f.body)
+        )
     }
 
     fn ty(&self, t: &TypeExpr) -> String {
         match &t.kind {
             TypeExprKind::Named(s) => self.name(*s).to_string(),
             TypeExprKind::Unit => "()".to_string(),
+            TypeExprKind::Tuple(elems) => {
+                let elems: Vec<String> = elems.iter().map(|t| self.ty(t)).collect();
+                if elems.len() == 1 {
+                    format!("({},)", elems[0])
+                } else {
+                    format!("({})", elems.join(", "))
+                }
+            }
         }
     }
 
@@ -72,7 +121,7 @@ impl Dumper<'_> {
     fn stmt(&self, s: &Stmt) -> String {
         match s {
             Stmt::Let {
-                name,
+                pat,
                 mutable,
                 ty,
                 init,
@@ -83,9 +132,59 @@ impl Dumper<'_> {
                     .as_ref()
                     .map(|t| format!(": {}", self.ty(t)))
                     .unwrap_or_default();
-                format!("({kw} {}{ty} {})", self.name(name.sym), self.expr(*init))
+                format!("({kw} {}{ty} {})", self.pat(*pat), self.expr(*init))
             }
             Stmt::Expr(e) => format!("{};", self.expr(*e)),
+        }
+    }
+
+    fn pat(&self, id: PatId) -> String {
+        match &self.m.pat(id).kind {
+            PatKind::Wild => "_".to_string(),
+            PatKind::Binding(name) => self.name(name.sym).to_string(),
+            PatKind::Tuple(elems) => {
+                let mut parts = vec!["tuple".to_string()];
+                parts.extend(elems.iter().map(|p| self.pat(*p)));
+                format!("({})", parts.join(" "))
+            }
+            PatKind::Lit(l) => lit(*l),
+            PatKind::Range(lo, hi) => format!("{}..={}", lit(*lo), lit(*hi)),
+            PatKind::Variant {
+                enum_name,
+                name,
+                args,
+            } => {
+                let mut head = String::new();
+                if let Some(e) = enum_name {
+                    head = format!("{}.", self.name(e.sym));
+                }
+                head.push_str(self.name(name.sym));
+                match args {
+                    None => head,
+                    Some(args) => {
+                        let mut parts = vec![head];
+                        parts.extend(args.iter().map(|p| self.pat(*p)));
+                        format!("({})", parts.join(" "))
+                    }
+                }
+            }
+            PatKind::Struct { name, fields, rest } => {
+                let mut parts = vec![format!("struct {}", self.name(name.sym))];
+                parts.extend(
+                    fields
+                        .iter()
+                        .map(|f| format!("({} {})", self.name(f.name.sym), self.pat(f.pat))),
+                );
+                if *rest {
+                    parts.push("..".to_string());
+                }
+                format!("({})", parts.join(" "))
+            }
+            PatKind::Or(alts) => {
+                let mut parts = vec!["|".to_string()];
+                parts.extend(alts.iter().map(|p| self.pat(*p)));
+                format!("({})", parts.join(" "))
+            }
         }
     }
 
@@ -111,6 +210,33 @@ impl Dumper<'_> {
                 parts.extend(args.iter().map(|a| self.expr(*a)));
                 format!("({})", parts.join(" "))
             }
+            ExprKind::MethodCall(recv, name, args) => {
+                let mut parts = vec![
+                    "method".to_string(),
+                    self.expr(*recv),
+                    self.name(name.sym).to_string(),
+                ];
+                parts.extend(args.iter().map(|a| self.expr(*a)));
+                format!("({})", parts.join(" "))
+            }
+            ExprKind::Field(base, name) => {
+                format!("(. {} {})", self.expr(*base), self.name(name.sym))
+            }
+            ExprKind::Tuple(elems) => {
+                let mut parts = vec!["tuple".to_string()];
+                parts.extend(elems.iter().map(|e| self.expr(*e)));
+                format!("({})", parts.join(" "))
+            }
+            ExprKind::StructLit(name, fields) => {
+                let mut parts = vec![format!("struct-lit {}", self.name(name.sym))];
+                parts.extend(
+                    fields
+                        .iter()
+                        .map(|f| format!("({} {})", self.name(f.name.sym), self.expr(f.value))),
+                );
+                format!("({})", parts.join(" "))
+            }
+            ExprKind::TupleField(base, index, _) => format!("(.{index} {})", self.expr(*base)),
             ExprKind::If(c, then, els) => match els {
                 Some(e) => format!(
                     "(if {} {} {})",
@@ -120,6 +246,39 @@ impl Dumper<'_> {
                 ),
                 None => format!("(if {} {})", self.expr(*c), self.block(then)),
             },
+            ExprKind::IfLet(p, scrut, then, els) => {
+                let head = format!(
+                    "if-let {} {} {}",
+                    self.pat(*p),
+                    self.expr(*scrut),
+                    self.block(then)
+                );
+                match els {
+                    Some(e) => format!("({head} {})", self.expr(*e)),
+                    None => format!("({head})"),
+                }
+            }
+            ExprKind::WhileLet(p, scrut, body) => format!(
+                "(while-let {} {} {})",
+                self.pat(*p),
+                self.expr(*scrut),
+                self.block(body)
+            ),
+            ExprKind::Match(scrut, arms) => {
+                let mut parts = vec![format!("match {}", self.expr(*scrut))];
+                for arm in arms {
+                    let guard = arm
+                        .guard
+                        .map(|g| format!(" if {}", self.expr(g)))
+                        .unwrap_or_default();
+                    parts.push(format!(
+                        "({}{guard} => {})",
+                        self.pat(arm.pat),
+                        self.expr(arm.body)
+                    ));
+                }
+                format!("({})", parts.join(" "))
+            }
             ExprKind::While(c, body) => format!("(while {} {})", self.expr(*c), self.block(body)),
             ExprKind::Loop(body) => format!("(loop {})", self.block(body)),
             ExprKind::Block(b) => self.block(b),
@@ -134,5 +293,13 @@ impl Dumper<'_> {
             },
             ExprKind::Error => "<error>".to_string(),
         }
+    }
+}
+
+fn lit(l: PatLit) -> String {
+    match l {
+        PatLit::Int(v) => v.to_string(),
+        PatLit::Char(c) => format!("{c:?}"),
+        PatLit::Bool(b) => b.to_string(),
     }
 }

@@ -4,17 +4,58 @@ use std::fmt::Write;
 
 use crate::fir::*;
 
+/// `_3`, `_3.1.0`.
+pub fn place(p: &Place) -> String {
+    let mut out = format!("_{}", p.local.0);
+    for proj in &p.proj {
+        match proj {
+            Proj::Field(i) => {
+                let _ = write!(out, ".{i}");
+            }
+            Proj::Deref => out = format!("(*{out})"),
+            Proj::VariantField { variant, field } => {
+                let _ = write!(out, ".v{variant}.{field}");
+            }
+        }
+    }
+    out
+}
+
 fn operand(op: &Operand) -> String {
     match op {
-        Operand::Copy(p) => format!("_{}", p.local.0),
-        Operand::Const(Const::Int(v)) => v.to_string(),
-        Operand::Const(Const::Bool(b)) => b.to_string(),
-        Operand::Const(Const::Unit) => "()".to_string(),
+        Operand::Copy(p) => place(p),
+        Operand::Const(c, _) => match c {
+            Const::Int(v) => v.to_string(),
+            Const::Float(v) => format!("{v:?}"),
+            Const::Bool(b) => b.to_string(),
+            Const::Char(c) => format!("{c:?}"),
+            Const::Unit => "()".to_string(),
+        },
     }
 }
 
-fn rvalue(rv: &Rvalue) -> String {
+fn rvalue(m: &FirModule, rv: &Rvalue) -> String {
     match rv {
+        Rvalue::Cast(op, ty) => format!("{} as {}", operand(op), m.tcx.display(*ty)),
+        Rvalue::Ref(false, p) => format!("&{}", place(p)),
+        Rvalue::Ref(true, p) => format!("&mut {}", place(p)),
+        Rvalue::Aggregate(ty, ops) => {
+            let ops: Vec<String> = ops.iter().map(operand).collect();
+            format!("{} {{ {} }}", m.tcx.display(*ty), ops.join(", "))
+        }
+        Rvalue::Variant(ty, v, ops) => {
+            let TyKind::Adt(id) = m.tcx.kind(*ty) else {
+                return format!("<variant {v} of non-enum>");
+            };
+            let def = m.tcx.adt(*id);
+            let name = format!("{}.{}", def.name, def.variants()[*v as usize].name);
+            if ops.is_empty() {
+                return name;
+            }
+            let ops: Vec<String> = ops.iter().map(operand).collect();
+            format!("{name}({})", ops.join(", "))
+        }
+        Rvalue::Discriminant(p) => format!("discriminant({})", place(p)),
         Rvalue::Use(op) => operand(op),
         Rvalue::Binary(op, a, b) => format!("{} {} {}", operand(a), op.as_str(), operand(b)),
         Rvalue::Unary(op, a) => format!("{}{}", op.as_str(), operand(a)),
@@ -24,14 +65,14 @@ fn rvalue(rv: &Rvalue) -> String {
 pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
     let mut out = String::new();
     let params: Vec<String> = (1..=f.param_count)
-        .map(|i| format!("_{i}: {}", f.locals[i].ty.name()))
+        .map(|i| format!("_{i}: {}", m.tcx.display(f.locals[i].ty)))
         .collect();
     let _ = writeln!(
         out,
         "fn {}({}) -> {} {{",
         f.name,
         params.join(", "),
-        f.ret_ty.name()
+        m.tcx.display(f.ret_ty)
     );
     for (i, l) in f.locals.iter().enumerate().skip(f.param_count + 1) {
         let name = l
@@ -39,13 +80,13 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
             .as_ref()
             .map(|n| format!(" // {n}"))
             .unwrap_or_default();
-        let _ = writeln!(out, "    let _{i}: {}{name}", l.ty.name());
+        let _ = writeln!(out, "    let _{i}: {}{name}", m.tcx.display(l.ty));
     }
     for (i, bb) in f.blocks.iter().enumerate() {
         let _ = writeln!(out, "  bb{i}:");
         for s in &bb.stmts {
             let StatementKind::Assign(p, rv) = &s.kind;
-            let _ = writeln!(out, "    _{} = {}", p.local.0, rvalue(rv));
+            let _ = writeln!(out, "    {} = {}", place(p), rvalue(m, rv));
         }
         let term = match &bb.term {
             Terminator::Goto(t) => format!("goto bb{}", t.0),
@@ -86,13 +127,7 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
                     Callee::Panic { message } => format!("panic[{message:?}]"),
                 };
                 let target = target.map(|t| format!(" -> bb{}", t.0)).unwrap_or_default();
-                format!(
-                    "_{} = {}({}){}",
-                    dest.local.0,
-                    name,
-                    args.join(", "),
-                    target
-                )
+                format!("{} = {}({}){}", place(dest), name, args.join(", "), target)
             }
             Terminator::Return => "return".to_string(),
             Terminator::Unreachable => "unreachable".to_string(),
@@ -118,7 +153,9 @@ mod tests {
         let m = parse(&file, &mut interner, &mut diags);
         let t = ferro_sema::check(&m, &interner, &mut diags);
         assert!(!diags.has_errors(), "{:?}", diags.into_vec());
-        lower_module(&m, &t, &interner)
+        let fir = lower_module(&m, &t, &interner);
+        crate::validate(&fir).unwrap();
+        fir
     }
 
     fn pretty(src: &str, fn_index: usize) -> String {
@@ -217,6 +254,141 @@ fn main() -> () {
 }
 ";
         assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn match_tests_arms_in_order() {
+        let src = "type E enum { A(x: int), B }
+fn f(e: E) -> int {
+    match e {
+        A(1) | B => 0
+        A(n) if n > 5 => n
+        _ => 2
+    }
+}
+fn main() {}";
+        let got = pretty(src, 0);
+        let expected = "\
+fn f(_1: E) -> i64 {
+    let _2: u32
+    let _3: bool
+    let _4: bool
+    let _5: u32
+    let _6: bool
+    let _7: u32
+    let _8: bool
+    let _9: i64 // n
+    let _10: bool
+    let _11: i64
+  bb0:
+    _2 = discriminant(_1)
+    _3 = _2 == 0
+    branch _3 -> bb5, bb4
+  bb1:
+    return
+  bb2:
+    _7 = discriminant(_1)
+    _8 = _7 == 0
+    branch _8 -> bb10, bb8
+  bb3:
+    _0 = 0
+    goto bb1
+  bb4:
+    _5 = discriminant(_1)
+    _6 = _5 == 1
+    branch _6 -> bb7, bb2
+  bb5:
+    _4 = _1.v0.0 == 1
+    branch _4 -> bb6, bb4
+  bb6:
+    goto bb3
+  bb7:
+    goto bb3
+  bb8:
+    _0 = 2
+    goto bb1
+  bb9:
+    _0 = _9
+    goto bb1
+  bb10:
+    _9 = _1.v0.0
+    _11 = _9
+    _10 = _11 > 5
+    branch _10 -> bb9, bb8
+  bb11:
+    unreachable
+}
+";
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn tuples_and_projections() {
+        let got = pretty(
+            "fn main() {\n  var t = (1, (true, 2.5))\n  t.1.1 = 0.5\n  let (a, _) = t\n}",
+            0,
+        );
+        let expected = "\
+fn main() -> () {
+    let _1: (i64, (bool, f64)) // t
+    let _2: (bool, f64)
+    let _3: ()
+    let _4: (i64, (bool, f64))
+    let _5: i64 // a
+  bb0:
+    _2 = (bool, f64) { true, 2.5 }
+    _1 = (i64, (bool, f64)) { 1, _2 }
+    _1.1.1 = 0.5
+    _3 = ()
+    _4 = _1
+    _5 = _4.0
+    _0 = ()
+    return
+}
+";
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn methods_take_references_automatically() {
+        let src = "type C struct { n: int }
+impl C {
+    fn bump(&mut self) { self.n += 1 }
+    fn get(&self) -> int { self.n }
+}
+fn main() { var c = C { n: 0 }\n c.bump()\n let _ = c.get() }";
+        let m = lower(src);
+        assert_eq!(m.fns[0].name, "C.bump");
+        assert_eq!(m.fns[0].symbol, "m0_bump");
+        let expected = "\
+fn C.bump(_1: &mut C) -> () {
+  bb0:
+    (*_1).0 = (*_1).0 + 1
+    _0 = ()
+    return
+}
+";
+        assert_eq!(pretty_fn(&m, &m.fns[0]), expected);
+        let expected = "\
+fn main() -> () {
+    let _1: C // c
+    let _2: ()
+    let _3: &mut C
+    let _4: i64
+    let _5: &C
+  bb0:
+    _1 = C { 0 }
+    _3 = &mut _1
+    _2 = C.bump(_3) -> bb1
+  bb1:
+    _5 = &_1
+    _4 = C.get(_5) -> bb2
+  bb2:
+    _0 = ()
+    return
+}
+";
+        assert_eq!(pretty_fn(&m, &m.fns[2]), expected);
     }
 
     #[test]

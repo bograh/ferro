@@ -1,0 +1,14 @@
+fn f(a: i16, b: i16) -> i16 {
+    a / b
+}
+
+fn main() {
+    println("{}", f(7, -2))
+    let m: i16 = -32768
+    println("{}", f(m, -1))
+}
+
+// expect:
+// -3
+// expect-exit: 101
+// expect-stderr: panic at div_overflow_i16.fe:2:5: attempt to divide with overflow

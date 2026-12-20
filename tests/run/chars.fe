@@ -1,0 +1,23 @@
+fn main() {
+    let c = 'A'
+    let e = 'é'
+    println("{} {} {:?}", c, e, c)
+    println("{:?} {:?} {:?}", '\n', '\'', '\\')
+    println("{}", c < 'a')
+    println("{}", c.as_u32() + 1)
+    println("{}", 98.as_u8().as_char())
+    println("{}", '\u{1F600}'.as_u32())
+    // Control characters, including C1 controls, are escaped like Rust.
+    println("{:?} {:?} {:?} {:?}", '\u{7f}', '\u{80}', '\u{9f}', '\u{1}')
+    println("{:?} {:?}", '\u{a1}', 200.as_u8().as_char())
+}
+
+// expect:
+// A é 'A'
+// '\n' '\'' '\\'
+// true
+// 66
+// b
+// 128512
+// '\u{7f}' '\u{80}' '\u{9f}' '\u{1}'
+// '¡' 'È'

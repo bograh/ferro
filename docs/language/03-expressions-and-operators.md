@@ -6,17 +6,19 @@
 |---|---|---|---|
 | 1 | `\|\|` | `bool` | `bool` (short-circuit) |
 | 2 | `&&` | `bool` | `bool` (short-circuit) |
-| 3 | `==` `!=` | two values of the same type | `bool` |
-| 3 | `<` `<=` `>` `>=` | `int` | `bool` |
-| 4 | `\|` | `int` | `int` (bitwise or) |
-| 5 | `^` | `int` | `int` (bitwise xor) |
-| 6 | `&` | `int` | `int` (bitwise and) |
-| 7 | `<<` `>>` | `int` | `int` (shifts; `>>` is arithmetic) |
-| 8 | `+` `-` | `int` | `int` |
-| 9 | `*` `/` `%` | `int` | `int` |
-| prefix | `-` | `int` | `int` |
-| prefix | `!` | `bool` or `int` | logical not for `bool`, bitwise not for `int` |
-| postfix | `f(args)` | | a function call |
+| 3 | `==` `!=` | two values of the same number type, `bool`, `char` or `()` | `bool` |
+| 3 | `<` `<=` `>` `>=` | two values of the same number type, `bool` or `char` | `bool` |
+| 4 | `\|` | integers or `bool` | same type (bitwise or) |
+| 5 | `^` | integers or `bool` | same type (bitwise xor) |
+| 6 | `&` | integers or `bool` | same type (bitwise and) |
+| 7 | `<<` `>>` | an integer, shifted by any integer type | the left type (`>>` is arithmetic for signed types) |
+| 8 | `+` `-` | numbers of the same type | same type |
+| 9 | `*` `/` `%` | numbers of the same type | same type |
+| prefix | `-` | a signed integer or a float | same type |
+| prefix | `!` | `bool` or an integer | logical not for `bool`, bitwise not for integers |
+| postfix | `f(args)`, `x.method(args)` | | a call; see [conversions](02-values-and-variables.md#no-implicit-conversions) for the `as_` methods |
+
+Using an operator on a type it doesn't support, such as `true + true` or `-x` with `x: u8`, is error E0219. Both sides of a binary operator must have the same type, except for the shift amount.
 
 Binary operators group left to right: `10 - 4 - 3` is `(10 - 4) - 3`. Use parentheses to override precedence.
 
@@ -28,7 +30,7 @@ Assignment is an expression of type `()`, so assignments don't chain: `a = b = 1
 if n != 0 && total / n > 10 { ... }   // no division when n is 0
 ```
 
-Integer `/` truncates toward zero and `%` takes the sign of the left operand: `-7 / 2` is `-3` and `-7 % 2` is `-1`. For what happens on overflow or division by zero, see [chapter 5](05-printing-panics-and-overflow.md#runtime-checks).
+Integer `/` truncates toward zero and `%` takes the sign of the left operand: `-7 / 2` is `-3` and `-7 % 2` is `-1`. Float `%` is the remainder of truncated division too: `7.5 % 2.0` is `1.5`. Float division by zero doesn't panic; it produces `inf`, `-inf` or `NaN` as IEEE 754 specifies. For what happens on overflow or division by zero, see [chapter 5](05-printing-panics-and-overflow.md#runtime-checks).
 
 ## Evaluation order
 

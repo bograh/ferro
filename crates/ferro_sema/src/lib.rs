@@ -2,11 +2,16 @@
 //! by `ExprId` that later stages read alongside the AST.
 
 mod check;
+mod exhaust;
+mod expr;
 pub mod format;
+mod pat;
 mod tables;
 mod ty;
 
 pub use check::{check, check_with};
 pub use format::FmtPiece;
-pub use tables::{Builtin, FnId, FnInfo, FnSig, LocalId, LocalInfo, Res, Tables};
-pub use ty::Ty;
+pub use tables::{
+    Builtin, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, MethodRes, Res, Tables,
+};
+pub use ty::{AdtDef, AdtId, AdtKind, FieldDef, FloatTy, IntTy, Ty, TyCtx, TyKind, VariantDef};

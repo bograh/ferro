@@ -1,11 +1,16 @@
+//! The type checker: items, function bodies, blocks and shared helpers.
+//! Expression checking lives in `expr.rs`.
+
 use std::collections::HashMap;
 
 use ferro_diag::{Diagnostic, Diagnostics, Span};
 use ferro_syntax::ast::*;
 use ferro_syntax::{Interner, Symbol};
 
-use crate::format::parse_format;
-use crate::{Builtin, FmtPiece, FnId, FnInfo, FnSig, LocalId, LocalInfo, Res, Tables, Ty};
+use crate::{
+    AdtDef, AdtId, AdtKind, FieldDef, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, Tables,
+    Ty, TyKind, VariantDef,
+};
 
 pub fn check(module: &Module, interner: &Interner, diags: &mut Diagnostics) -> Tables {
     check_with(module, interner, diags, true)
@@ -24,78 +29,114 @@ pub fn check_with(
         interner,
         diags,
         t: Tables {
-            expr_ty: vec![Ty::Error; module.exprs.len()],
+            expr_ty: vec![Ty::ERROR; module.exprs.len()],
+            pat_ty: vec![Ty::ERROR; module.pats.len()],
             ..Tables::default()
         },
         fn_by_name: HashMap::new(),
+        type_by_name: HashMap::new(),
+        methods: HashMap::new(),
+        self_ty: None,
         scopes: vec![],
-        ret_ty: Ty::Unit,
+        ret_ty: Ty::UNIT,
         loops: vec![],
     };
+    cx.collect_types();
     cx.collect_fns();
     if require_main {
         cx.check_main();
     }
-    for (i, item) in module.items.iter().enumerate() {
-        let Item::Fn(f) = item;
-        cx.check_fn(FnId(i as u32), f);
+    for i in 0..cx.t.fns.len() {
+        cx.check_fn(FnId(i as u32));
     }
     cx.t
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum LoopKind {
+pub(crate) enum LoopKind {
     While,
     Loop,
 }
 
-struct LoopCx {
-    kind: LoopKind,
-    break_ty: Option<Ty>,
+pub(crate) struct LoopCx {
+    pub(crate) kind: LoopKind,
+    /// The type of the `break` values seen so far (`None`: none yet).
+    pub(crate) break_ty: Option<Ty>,
+    /// The type the context expects the loop to produce, if known.
+    pub(crate) expected: Option<Ty>,
 }
 
-struct Checker<'a> {
-    m: &'a Module,
-    interner: &'a Interner,
-    diags: &'a mut Diagnostics,
-    t: Tables,
-    fn_by_name: HashMap<Symbol, FnId>,
-    scopes: Vec<HashMap<Symbol, LocalId>>,
-    ret_ty: Ty,
-    loops: Vec<LoopCx>,
+pub(crate) struct Checker<'a> {
+    pub(crate) m: &'a Module,
+    pub(crate) interner: &'a Interner,
+    pub(crate) diags: &'a mut Diagnostics,
+    pub(crate) t: Tables,
+    pub(crate) fn_by_name: HashMap<Symbol, FnId>,
+    /// User-defined types by name.
+    pub(crate) type_by_name: HashMap<Symbol, Ty>,
+    /// Methods and associated functions by (`impl` type, name).
+    pub(crate) methods: HashMap<(Ty, Symbol), FnId>,
+    /// The type `Self` refers to: the `impl` type, while checking one.
+    pub(crate) self_ty: Option<Ty>,
+    pub(crate) scopes: Vec<HashMap<Symbol, LocalId>>,
+    pub(crate) ret_ty: Ty,
+    pub(crate) loops: Vec<LoopCx>,
 }
 
 impl Checker<'_> {
-    fn name(&self, sym: Symbol) -> &str {
+    pub(crate) fn name(&self, sym: Symbol) -> &str {
         self.interner.get(sym)
     }
 
-    fn err(&mut self, d: Diagnostic) {
+    pub(crate) fn err(&mut self, d: Diagnostic) {
         self.diags.push(d);
     }
 
-    fn span(&self, e: ExprId) -> Span {
+    pub(crate) fn span(&self, e: ExprId) -> Span {
         self.m.expr(e).span
+    }
+
+    pub(crate) fn ty_name(&self, ty: Ty) -> String {
+        self.t.tcx.display(ty)
     }
 
     // ----- items ---------------------------------------------------------
 
-    fn resolve_type(&mut self, t: &TypeExpr) -> Ty {
-        match t.kind {
-            TypeExprKind::Unit => Ty::Unit,
-            TypeExprKind::Named(sym) => match self.name(sym) {
-                "int" | "i64" => Ty::Int,
-                "bool" => Ty::Bool,
-                other => {
-                    let msg = format!("cannot find type `{other}` in this scope");
+    /// Resolves a type written in the source. Unknown names report E0204.
+    pub(crate) fn resolve_type(&mut self, t: &TypeExpr) -> Ty {
+        match &t.kind {
+            TypeExprKind::Unit => Ty::UNIT,
+            TypeExprKind::Tuple(elems) => {
+                let elems = elems.iter().map(|e| self.resolve_type(e)).collect();
+                self.t.tcx.intern(TyKind::Tuple(elems))
+            }
+            &TypeExprKind::Named(sym) if self.name(sym) == "Self" => match self.self_ty {
+                Some(ty) => ty,
+                None => {
+                    self.err(
+                        Diagnostic::error("E0204", "`Self` is only available inside `impl` blocks")
+                            .primary(t.span, "not inside an `impl`"),
+                    );
+                    Ty::ERROR
+                }
+            },
+            &TypeExprKind::Named(sym) => match self
+                .type_by_name
+                .get(&sym)
+                .copied()
+                .or_else(|| primitive_type(self.name(sym)))
+            {
+                Some(ty) => ty,
+                None => {
+                    let msg = format!("cannot find type `{}` in this scope", self.name(sym));
                     self.err(Diagnostic::error("E0204", msg).primary(t.span, "not found"));
-                    Ty::Error
+                    Ty::ERROR
                 }
             },
         }
     }
 
-    fn new_local(&mut self, name: Ident, ty: Ty, mutable: bool) -> LocalId {
+    pub(crate) fn new_local(&mut self, name: Ident, ty: Ty, mutable: bool) -> LocalId {
         let id = LocalId(self.t.locals.len() as u32);
         self.t.locals.push(LocalInfo {
             name: name.sym,
@@ -106,40 +147,209 @@ impl Checker<'_> {
         id
     }
 
+    /// Registers every struct and enum, then resolves field types (so
+    /// fields can refer to types declared later), then rejects infinitely
+    /// sized types.
+    fn collect_types(&mut self) {
+        let mut decls = vec![];
+        for item in &self.m.items {
+            let (name, kind) = match item {
+                Item::Struct(st) => (st.name, AdtKind::Struct(vec![])),
+                Item::Enum(en) => (en.name, AdtKind::Enum(vec![])),
+                Item::Fn(_) | Item::Impl(_) => continue,
+            };
+            if primitive_type(self.name(name.sym)).is_some() {
+                let msg = format!("the name `{}` is a built-in type", self.name(name.sym));
+                self.err(
+                    Diagnostic::error("E0212", msg)
+                        .primary(name.span, "can't be used as a type name")
+                        .hint("choose another name for this type"),
+                );
+                continue;
+            }
+            if let Some(&prev) = self.type_by_name.get(&name.sym) {
+                let prev_span = self.t.tcx.adt_of(prev).unwrap().1.span;
+                let msg = format!(
+                    "the type `{}` is defined multiple times",
+                    self.name(name.sym)
+                );
+                self.err(
+                    Diagnostic::error("E0212", msg)
+                        .primary(name.span, "redefined here")
+                        .secondary(prev_span, "first defined here"),
+                );
+                continue;
+            }
+            let ty = self.t.tcx.add_adt(AdtDef {
+                name: self.name(name.sym).to_string(),
+                span: name.span,
+                kind,
+            });
+            self.type_by_name.insert(name.sym, ty);
+            decls.push((ty, item));
+        }
+        for (ty, item) in &decls {
+            let kind = match item {
+                Item::Struct(st) => AdtKind::Struct(self.resolve_fields(&st.fields)),
+                Item::Enum(en) => AdtKind::Enum(self.resolve_variants(&en.variants)),
+                Item::Fn(_) | Item::Impl(_) => unreachable!(),
+            };
+            let (id, _) = self.t.tcx.adt_of(*ty).unwrap();
+            self.t.tcx.adts[id.0 as usize].kind = kind;
+        }
+        for (ty, _) in &decls {
+            let (id, def) = self.t.tcx.adt_of(*ty).unwrap();
+            if self.contains_adt(*ty, id, &mut vec![]) {
+                let msg = format!("recursive type `{}` has infinite size", def.name);
+                let span = def.span;
+                self.err(
+                    Diagnostic::error("E0229", msg)
+                        .primary(span, "recursive without indirection")
+                        .hint("a type can't contain itself directly; `Box[T]` (coming with ownership) will allow this"),
+                );
+            }
+        }
+    }
+
+    /// Resolves variant declarations, reporting duplicate variant names
+    /// (E0233) and duplicate fields within a variant (E0228).
+    fn resolve_variants(&mut self, decls: &[VariantDecl]) -> Vec<VariantDef> {
+        let mut variants: Vec<VariantDef> = vec![];
+        for (j, v) in decls.iter().enumerate() {
+            if let Some(first) = decls[..j].iter().find(|w| w.name.sym == v.name.sym) {
+                let msg = format!(
+                    "variant `{}` is declared more than once",
+                    self.name(v.name.sym)
+                );
+                self.err(
+                    Diagnostic::error("E0233", msg)
+                        .primary(v.name.span, "declared again here")
+                        .secondary(first.name.span, "first declared here"),
+                );
+                continue;
+            }
+            let fields = self.resolve_fields(&v.fields);
+            variants.push(VariantDef {
+                name: self.name(v.name.sym).to_string(),
+                sym: v.name.sym,
+                span: v.name.span,
+                fields,
+            });
+        }
+        variants
+    }
+
+    /// Resolves field declarations, reporting duplicate names (E0228).
+    fn resolve_fields(&mut self, decls: &[FieldDecl]) -> Vec<FieldDef> {
+        let mut fields: Vec<FieldDef> = vec![];
+        for (j, f) in decls.iter().enumerate() {
+            if let Some(first) = decls[..j].iter().find(|g| g.name.sym == f.name.sym) {
+                let msg = format!(
+                    "field `{}` is declared more than once",
+                    self.name(f.name.sym)
+                );
+                self.err(
+                    Diagnostic::error("E0228", msg)
+                        .primary(f.name.span, "declared again here")
+                        .secondary(first.name.span, "first declared here"),
+                );
+                continue;
+            }
+            let ty = self.resolve_type(&f.ty);
+            fields.push(FieldDef {
+                name: self.name(f.name.sym).to_string(),
+                sym: f.name.sym,
+                ty,
+            });
+        }
+        fields
+    }
+
+    /// True if a value of type `ty` contains a value of ADT `target` by
+    /// value. `visiting` guards against cycles that don't involve `target`.
+    fn contains_adt(&self, ty: Ty, target: AdtId, visiting: &mut Vec<AdtId>) -> bool {
+        let field_tys: Vec<Ty> = match self.t.tcx.kind(ty) {
+            TyKind::Tuple(elems) => elems.clone(),
+            TyKind::Adt(id) => {
+                if visiting.contains(id) {
+                    return false;
+                }
+                visiting.push(*id);
+                self.t.tcx.adt(*id).all_field_tys()
+            }
+            _ => return false,
+        };
+        field_tys.into_iter().any(|t| {
+            matches!(self.t.tcx.kind(t), TyKind::Adt(id) if *id == target)
+                || self.contains_adt(t, target, visiting)
+        })
+    }
+
     fn collect_fns(&mut self) {
         for (i, item) in self.m.items.iter().enumerate() {
-            let Item::Fn(f) = item;
-            let params: Vec<Ty> = f.params.iter().map(|p| self.resolve_type(&p.ty)).collect();
-            let ret = f
-                .ret
-                .as_ref()
-                .map(|t| self.resolve_type(t))
-                .unwrap_or(Ty::Unit);
-            let param_locals = f
-                .params
-                .iter()
-                .zip(&params)
-                .map(|(p, &ty)| self.new_local(p.name, ty, false))
-                .collect();
-            for (j, p) in f.params.iter().enumerate() {
-                if let Some(first) = f.params[..j].iter().find(|q| q.name.sym == p.name.sym) {
-                    let msg = format!(
-                        "identifier `{}` is bound more than once in this parameter list",
-                        self.name(p.name.sym)
-                    );
-                    self.err(
-                        Diagnostic::error("E0206", msg)
-                            .primary(p.name.span, "bound again here")
-                            .secondary(first.name.span, "first bound here"),
-                    );
+            match item {
+                Item::Fn(f) => {
+                    if let Some(r) = f.receiver {
+                        self.err(
+                            Diagnostic::error(
+                                "E0231",
+                                "a `self` parameter is only allowed in an `impl` block",
+                            )
+                            .primary(r.span, "not a method"),
+                        );
+                    }
+                    let id = self.collect_fn(f, FnSource::Item(i), None);
+                    self.register_free_fn(f, id);
                 }
+                Item::Impl(imp) => self.collect_impl(i, imp),
+                Item::Struct(_) | Item::Enum(_) => {}
             }
-            let id = FnId(i as u32);
-            if let Some(&prev) = self.fn_by_name.get(&f.name.sym) {
+        }
+    }
+
+    fn collect_impl(&mut self, item: usize, imp: &ImplDecl) {
+        let owner = match self.type_by_name.get(&imp.ty.sym) {
+            Some(&ty) => ty,
+            None => {
+                let name = self.name(imp.ty.sym).to_string();
+                let (code, msg) = if primitive_type(&name).is_some() {
+                    (
+                        "E0230",
+                        format!("cannot define methods for the built-in type `{name}`"),
+                    )
+                } else {
+                    ("E0204", format!("cannot find type `{name}` in this scope"))
+                };
+                self.err(Diagnostic::error(code, msg).primary(imp.ty.span, ""));
+                Ty::ERROR
+            }
+        };
+        self.self_ty = Some(owner);
+        for (index, f) in imp.fns.iter().enumerate() {
+            let id = self.collect_fn(f, FnSource::Method { item, index }, Some(owner));
+            if owner == Ty::ERROR {
+                continue;
+            }
+            if let Some((_, def)) = self.t.tcx.adt_of(owner)
+                && let Some(vi) = def.variant_index(f.name.sym)
+            {
+                let prev_span = def.variants()[vi].span;
+                let msg = format!(
+                    "`{}` is defined multiple times for `{}`",
+                    self.name(f.name.sym),
+                    self.ty_name(owner)
+                );
+                self.err(
+                    Diagnostic::error("E0212", msg)
+                        .primary(f.name.span, "redefined here")
+                        .secondary(prev_span, "the variant is defined here"),
+                );
+            } else if let Some(&prev) = self.methods.get(&(owner, f.name.sym)) {
                 let prev_span = self.t.fns[prev.0 as usize].span;
                 let msg = format!(
-                    "the function `{}` is defined multiple times",
-                    self.name(f.name.sym)
+                    "`{}` is defined multiple times for `{}`",
+                    self.name(f.name.sym),
+                    self.ty_name(owner)
                 );
                 self.err(
                     Diagnostic::error("E0212", msg)
@@ -147,16 +357,82 @@ impl Checker<'_> {
                         .secondary(prev_span, "first defined here"),
                 );
             } else {
-                self.fn_by_name.insert(f.name.sym, id);
+                self.methods.insert((owner, f.name.sym), id);
             }
-            self.t.fns.push(FnInfo {
-                name: f.name.sym,
-                sig: FnSig { params, ret },
-                params: param_locals,
-                item: i,
-                span: f.name.span,
-            });
         }
+        self.self_ty = None;
+    }
+
+    fn register_free_fn(&mut self, f: &FnDecl, id: FnId) {
+        if let Some(&prev) = self.fn_by_name.get(&f.name.sym) {
+            let prev_span = self.t.fns[prev.0 as usize].span;
+            let msg = format!(
+                "the function `{}` is defined multiple times",
+                self.name(f.name.sym)
+            );
+            self.err(
+                Diagnostic::error("E0212", msg)
+                    .primary(f.name.span, "redefined here")
+                    .secondary(prev_span, "first defined here"),
+            );
+        } else {
+            self.fn_by_name.insert(f.name.sym, id);
+        }
+    }
+
+    /// Resolves a function's signature and creates its parameter locals.
+    /// `owner` is the `impl` type for methods and associated functions.
+    fn collect_fn(&mut self, f: &FnDecl, source: FnSource, owner: Option<Ty>) -> FnId {
+        let mut params = vec![];
+        let mut param_locals = vec![];
+        let receiver = f.receiver.filter(|_| owner.is_some());
+        if let (Some(r), Some(owner)) = (receiver, owner) {
+            let ty = match r.kind {
+                ReceiverKind::Value => owner,
+                ReceiverKind::Ref => self.t.tcx.intern(TyKind::Ref(false, owner)),
+                ReceiverKind::RefMut => self.t.tcx.intern(TyKind::Ref(true, owner)),
+            };
+            let sym = self
+                .interner
+                .find("self")
+                .expect("`self` is interned by the parser");
+            params.push(ty);
+            param_locals.push(self.new_local(Ident { sym, span: r.span }, ty, false));
+        }
+        for p in &f.params {
+            let ty = self.resolve_type(&p.ty);
+            params.push(ty);
+            param_locals.push(self.new_local(p.name, ty, false));
+        }
+        let ret = f
+            .ret
+            .as_ref()
+            .map(|t| self.resolve_type(t))
+            .unwrap_or(Ty::UNIT);
+        for (j, p) in f.params.iter().enumerate() {
+            if let Some(first) = f.params[..j].iter().find(|q| q.name.sym == p.name.sym) {
+                let msg = format!(
+                    "identifier `{}` is bound more than once in this parameter list",
+                    self.name(p.name.sym)
+                );
+                self.err(
+                    Diagnostic::error("E0206", msg)
+                        .primary(p.name.span, "bound again here")
+                        .secondary(first.name.span, "first bound here"),
+                );
+            }
+        }
+        let id = FnId(self.t.fns.len() as u32);
+        self.t.fns.push(FnInfo {
+            name: f.name.sym,
+            sig: FnSig { params, ret },
+            params: param_locals,
+            owner,
+            receiver: receiver.map(|r| r.kind),
+            source,
+            span: f.name.span,
+        });
+        id
     }
 
     fn check_main(&mut self) {
@@ -173,7 +449,7 @@ impl Checker<'_> {
             return;
         };
         let info = &self.t.fns[id.0 as usize];
-        if !info.sig.params.is_empty() || !matches!(info.sig.ret, Ty::Unit | Ty::Error) {
+        if !info.sig.params.is_empty() || !matches!(info.sig.ret, Ty::UNIT | Ty::ERROR) {
             let span = info.span;
             self.err(
                 Diagnostic::error("E0211", "`main` must take no parameters and return `()`")
@@ -183,15 +459,17 @@ impl Checker<'_> {
         self.t.main_fn = Some(id);
     }
 
-    fn check_fn(&mut self, id: FnId, f: &FnDecl) {
+    fn check_fn(&mut self, id: FnId) {
         let info = self.t.fns[id.0 as usize].clone();
+        let f = info.source.decl(self.m);
+        self.self_ty = info.owner;
         self.ret_ty = info.sig.ret;
         let mut scope = HashMap::new();
         for local in &info.params {
             scope.insert(self.t.local(*local).name, *local);
         }
         self.scopes = vec![scope];
-        let body_ty = self.block(&f.body);
+        let body_ty = self.block(&f.body, Some(info.sig.ret));
         let span = f.body.tail.map(|t| self.span(t)).unwrap_or(f.body.span);
         self.coerce(body_ty, info.sig.ret, span);
     }
@@ -200,23 +478,25 @@ impl Checker<'_> {
 
     /// Checks that a value of type `found` can be used where `expected` is
     /// required, reporting E0202 if not. `Never` and `Error` fit anywhere.
-    fn coerce(&mut self, found: Ty, expected: Ty, span: Span) -> bool {
-        if found == expected || matches!(found, Ty::Never | Ty::Error) || expected == Ty::Error {
+    pub(crate) fn coerce(&mut self, found: Ty, expected: Ty, span: Span) -> bool {
+        if found == expected || matches!(found, Ty::NEVER | Ty::ERROR) || expected == Ty::ERROR {
             return true;
         }
-        self.err(Diagnostic::error("E0202", "mismatched types").primary(
-            span,
-            format!("expected `{}`, found `{}`", expected.name(), found.name()),
-        ));
+        let msg = format!(
+            "expected `{}`, found `{}`",
+            self.ty_name(expected),
+            self.ty_name(found)
+        );
+        self.err(Diagnostic::error("E0202", "mismatched types").primary(span, msg));
         false
     }
 
     /// Joins two branch/break types. `Never` and `Error` are absorbed by the
     /// other side; two concrete types must agree (E0202 at `span` otherwise).
-    fn join(&mut self, cur: Ty, new: Ty, span: Span) -> Ty {
-        if matches!(cur, Ty::Never | Ty::Error) {
+    pub(crate) fn join(&mut self, cur: Ty, new: Ty, span: Span) -> Ty {
+        if matches!(cur, Ty::NEVER | Ty::ERROR) {
             new
-        } else if matches!(new, Ty::Never | Ty::Error) {
+        } else if matches!(new, Ty::NEVER | Ty::ERROR) {
             cur
         } else {
             self.coerce(new, cur, span);
@@ -224,436 +504,83 @@ impl Checker<'_> {
         }
     }
 
-    fn expect(&mut self, e: ExprId, expected: Ty) -> Ty {
-        let ty = self.expr(e);
-        let span = self.span(e);
-        self.coerce(ty, expected, span);
-        ty
-    }
+    // ----- blocks and patterns -------------------------------------------
 
-    fn lookup(&self, sym: Symbol) -> Option<Res> {
-        for scope in self.scopes.iter().rev() {
-            if let Some(&l) = scope.get(&sym) {
-                return Some(Res::Local(l));
-            }
-        }
-        if let Some(&f) = self.fn_by_name.get(&sym) {
-            return Some(Res::Fn(f));
-        }
-        Some(Res::Builtin(match self.name(sym) {
-            "print" => Builtin::Print,
-            "println" => Builtin::Println,
-            "eprintln" => Builtin::Eprintln,
-            "panic" => Builtin::Panic,
-            _ => return None,
-        }))
-    }
-
-    // ----- blocks and expressions ----------------------------------------
-
-    fn block(&mut self, b: &Block) -> Ty {
+    /// Checks a block; `expected` is the type the context wants for its value.
+    pub(crate) fn block(&mut self, b: &Block, expected: Option<Ty>) -> Ty {
         self.scopes.push(HashMap::new());
         let mut diverges = false;
         for stmt in &b.stmts {
             match stmt {
                 Stmt::Let {
-                    name,
+                    pat,
                     mutable,
                     ty,
                     init,
                     ..
                 } => {
-                    let init_ty = self.expr(*init);
                     let local_ty = match ty {
                         Some(t) => {
                             let ann = self.resolve_type(t);
-                            let span = self.span(*init);
-                            self.coerce(init_ty, ann, span);
+                            let init_ty = self.expect(*init, ann);
+                            if init_ty == Ty::NEVER {
+                                diverges = true;
+                            }
                             ann
                         }
-                        None => init_ty,
+                        None => {
+                            let init_ty = self.expr(*init);
+                            if init_ty == Ty::NEVER {
+                                diverges = true;
+                            }
+                            init_ty
+                        }
                     };
-                    if init_ty == Ty::Never {
-                        diverges = true;
+                    self.bind_pat(*pat, local_ty, *mutable);
+                    if !self.irrefutable(*pat, local_ty) {
+                        let span = self.m.pat(*pat).span;
+                        self.err(
+                            Diagnostic::error("E0403", "refutable pattern in `let`")
+                                .primary(span, "this pattern doesn't match every value")
+                                .hint("use `if let` or `match` to handle the other cases"),
+                        );
                     }
-                    let local = self.new_local(*name, local_ty, *mutable);
-                    self.t.let_local.insert(*init, local);
-                    self.scopes.last_mut().unwrap().insert(name.sym, local);
                 }
                 Stmt::Expr(e) => {
-                    if self.expr(*e) == Ty::Never {
+                    if self.expr(*e) == Ty::NEVER {
                         diverges = true;
                     }
                 }
             }
         }
         let ty = match b.tail {
-            Some(t) => self.expr(t),
-            None if diverges => Ty::Never,
-            None => Ty::Unit,
+            Some(t) => self.expr_with(t, expected),
+            None if diverges => Ty::NEVER,
+            None => Ty::UNIT,
         };
         self.scopes.pop();
         ty
     }
+}
 
-    fn expr(&mut self, e: ExprId) -> Ty {
-        let ty = self.expr_inner(e);
-        self.t.expr_ty[e.0 as usize] = ty;
-        ty
-    }
-
-    fn unsupported(&mut self, e: ExprId, what: &str) -> Ty {
-        let span = self.span(e);
-        self.err(
-            Diagnostic::error("E0299", format!("{what} are not supported yet"))
-                .primary(span, "not supported in this version of ferro"),
-        );
-        Ty::Error
-    }
-
-    fn expr_inner(&mut self, e: ExprId) -> Ty {
-        let span = self.span(e);
-        match &self.m.expr(e).kind {
-            ExprKind::Int(v) => {
-                if *v > i64::MAX as u64 {
-                    self.err(
-                        Diagnostic::error("E0205", "integer literal is out of range for `i64`")
-                            .primary(span, format!("the maximum is {}", i64::MAX)),
-                    );
-                }
-                Ty::Int
-            }
-            ExprKind::Float(_) => self.unsupported(e, "float values"),
-            ExprKind::Char(_) => self.unsupported(e, "char values"),
-            ExprKind::Str(_) => self.unsupported(e, "string values outside of `println`"),
-            ExprKind::Bool(_) => Ty::Bool,
-            ExprKind::Unit => Ty::Unit,
-            ExprKind::Name(sym) => self.name_expr(e, *sym),
-            ExprKind::Unary(op, a) => match op {
-                UnOp::Neg => {
-                    self.expect(*a, Ty::Int);
-                    Ty::Int
-                }
-                UnOp::Not => {
-                    let ty = self.expr(*a);
-                    if !matches!(ty, Ty::Int | Ty::Bool | Ty::Error | Ty::Never) {
-                        self.err(Diagnostic::error("E0202", "mismatched types").primary(
-                            self.span(*a),
-                            format!("expected `i64` or `bool`, found `{}`", ty.name()),
-                        ));
-                        return Ty::Error;
-                    }
-                    if ty == Ty::Never { Ty::Bool } else { ty }
-                }
-            },
-            ExprKind::Binary(op, a, b) => self.binary(*op, *a, *b),
-            ExprKind::Assign(op, lhs, rhs) => self.assign(*op, *lhs, *rhs),
-            ExprKind::Call(callee, args) => self.call(e, *callee, args),
-            ExprKind::If(cond, then, els) => {
-                self.expect(*cond, Ty::Bool);
-                let then_ty = self.block(then);
-                match els {
-                    Some(els) => {
-                        let else_ty = self.expr(*els);
-                        let span = self.span(*els);
-                        self.join(then_ty, else_ty, span)
-                    }
-                    None => {
-                        let span = then.tail.map(|t| self.span(t)).unwrap_or(then.span);
-                        self.coerce(then_ty, Ty::Unit, span);
-                        Ty::Unit
-                    }
-                }
-            }
-            ExprKind::While(cond, body) => {
-                self.expect(*cond, Ty::Bool);
-                self.loops.push(LoopCx {
-                    kind: LoopKind::While,
-                    break_ty: None,
-                });
-                let ty = self.block(body);
-                self.loops.pop();
-                self.coerce(ty, Ty::Unit, body.span);
-                Ty::Unit
-            }
-            ExprKind::Loop(body) => {
-                self.loops.push(LoopCx {
-                    kind: LoopKind::Loop,
-                    break_ty: None,
-                });
-                let ty = self.block(body);
-                let cx = self.loops.pop().unwrap();
-                self.coerce(ty, Ty::Unit, body.span);
-                cx.break_ty.unwrap_or(Ty::Never)
-            }
-            ExprKind::Block(b) => self.block(b),
-            ExprKind::Break(value) => {
-                let value_ty = value.map(|v| self.expr(v)).unwrap_or(Ty::Unit);
-                let Some(cx) = self.loops.last() else {
-                    self.err(
-                        Diagnostic::error("E0209", "`break` outside of a loop").primary(span, ""),
-                    );
-                    return Ty::Never;
-                };
-                if value.is_some() && cx.kind == LoopKind::While {
-                    self.err(
-                        Diagnostic::error(
-                            "E0210",
-                            "`break` with a value is only allowed inside `loop`",
-                        )
-                        .primary(span, "cannot break with a value from `while`"),
-                    );
-                    return Ty::Never;
-                }
-                let cur = cx.break_ty.unwrap_or(Ty::Never);
-                let joined = self.join(cur, value_ty, span);
-                if !matches!(joined, Ty::Never | Ty::Error) {
-                    self.loops.last_mut().unwrap().break_ty = Some(joined);
-                }
-                Ty::Never
-            }
-            ExprKind::Continue => {
-                if self.loops.is_empty() {
-                    self.err(
-                        Diagnostic::error("E0209", "`continue` outside of a loop")
-                            .primary(span, ""),
-                    );
-                }
-                Ty::Never
-            }
-            ExprKind::Return(value) => {
-                let ty = value.map(|v| self.expr(v)).unwrap_or(Ty::Unit);
-                let span = value.map(|v| self.span(v)).unwrap_or(span);
-                self.coerce(ty, self.ret_ty, span);
-                Ty::Never
-            }
-            ExprKind::Error => Ty::Error,
-        }
-    }
-
-    fn name_expr(&mut self, e: ExprId, sym: Symbol) -> Ty {
-        let span = self.span(e);
-        match self.lookup(sym) {
-            Some(Res::Local(l)) => {
-                self.t.res.insert(e, Res::Local(l));
-                self.t.local(l).ty
-            }
-            Some(_) => {
-                let msg = format!(
-                    "`{}` is a function and cannot be used as a value yet",
-                    self.name(sym)
-                );
-                self.err(
-                    Diagnostic::error("E0207", msg)
-                        .primary(span, "")
-                        .hint("did you mean to call it?"),
-                );
-                Ty::Error
-            }
-            None => {
-                let msg = format!("cannot find value `{}` in this scope", self.name(sym));
-                self.err(Diagnostic::error("E0201", msg).primary(span, "not found in this scope"));
-                Ty::Error
-            }
-        }
-    }
-
-    fn binary(&mut self, op: BinOp, a: ExprId, b: ExprId) -> Ty {
-        use BinOp::*;
-        match op {
-            Add | Sub | Mul | Div | Rem | BitAnd | BitOr | BitXor | Shl | Shr => {
-                self.expect(a, Ty::Int);
-                self.expect(b, Ty::Int);
-                Ty::Int
-            }
-            And | Or => {
-                self.expect(a, Ty::Bool);
-                self.expect(b, Ty::Bool);
-                Ty::Bool
-            }
-            Eq | Ne => {
-                let lt = self.expr(a);
-                let lt = if lt == Ty::Never { Ty::Error } else { lt };
-                self.expect(b, lt);
-                Ty::Bool
-            }
-            Lt | Le | Gt | Ge => {
-                self.expect(a, Ty::Int);
-                self.expect(b, Ty::Int);
-                Ty::Bool
-            }
-        }
-    }
-
-    fn assign(&mut self, op: Option<BinOp>, lhs: ExprId, rhs: ExprId) -> Ty {
-        let lhs_span = self.span(lhs);
-        let ExprKind::Name(sym) = self.m.expr(lhs).kind else {
-            self.expr(rhs);
-            self.err(
-                Diagnostic::error("E0213", "invalid left-hand side of assignment")
-                    .primary(lhs_span, "cannot assign to this expression"),
-            );
-            return Ty::Unit;
-        };
-        let lhs_ty = self.name_expr(lhs, sym);
-        self.t.expr_ty[lhs.0 as usize] = lhs_ty;
-        if let Some(Res::Local(l)) = self.t.res.get(&lhs).copied() {
-            let info = self.t.local(l).clone();
-            if !info.mutable {
-                let msg = format!("cannot assign to immutable variable `{}`", self.name(sym));
-                self.err(
-                    Diagnostic::error("E0208", msg)
-                        .primary(lhs_span, "cannot assign")
-                        .secondary(info.span, "declared here")
-                        .hint("declare it with `var` to make it mutable"),
-                );
-            }
-        }
-        match op {
-            Some(_) => {
-                let span = lhs_span;
-                self.coerce(lhs_ty, Ty::Int, span);
-                self.expect(rhs, Ty::Int);
-            }
-            None => {
-                self.expect(rhs, lhs_ty);
-            }
-        }
-        Ty::Unit
-    }
-
-    fn call(&mut self, call: ExprId, callee: ExprId, args: &[ExprId]) -> Ty {
-        let span = self.span(callee);
-        let ExprKind::Name(sym) = self.m.expr(callee).kind else {
-            for a in args {
-                self.expr(*a);
-            }
-            self.err(
-                Diagnostic::error("E0214", "this expression cannot be called").primary(span, ""),
-            );
-            return Ty::Error;
-        };
-        self.t.expr_ty[callee.0 as usize] = Ty::Unit;
-        match self.lookup(sym) {
-            None => {
-                for a in args {
-                    self.expr(*a);
-                }
-                let msg = format!("cannot find function `{}` in this scope", self.name(sym));
-                self.err(Diagnostic::error("E0201", msg).primary(span, "not found in this scope"));
-                Ty::Error
-            }
-            Some(Res::Local(_)) => {
-                for a in args {
-                    self.expr(*a);
-                }
-                let msg = format!("`{}` is a variable, not a function", self.name(sym));
-                self.err(Diagnostic::error("E0214", msg).primary(span, "not a function"));
-                Ty::Error
-            }
-            Some(Res::Fn(id)) => {
-                self.t.res.insert(callee, Res::Fn(id));
-                let sig = self.t.fns[id.0 as usize].sig.clone();
-                if sig.params.len() != args.len() {
-                    let msg = format!(
-                        "function `{}` takes {} argument(s) but {} were supplied",
-                        self.name(sym),
-                        sig.params.len(),
-                        args.len()
-                    );
-                    let call_span = self.span(call);
-                    self.err(Diagnostic::error("E0203", msg).primary(call_span, ""));
-                }
-                for (i, a) in args.iter().enumerate() {
-                    match sig.params.get(i) {
-                        Some(&p) => {
-                            self.expect(*a, p);
-                        }
-                        None => {
-                            self.expr(*a);
-                        }
-                    }
-                }
-                sig.ret
-            }
-            Some(Res::Builtin(b)) => {
-                self.t.res.insert(callee, Res::Builtin(b));
-                self.builtin_call(call, b, sym, args)
-            }
-        }
-    }
-
-    fn builtin_call(&mut self, call: ExprId, b: Builtin, sym: Symbol, args: &[ExprId]) -> Ty {
-        let call_span = self.span(call);
-        let fname = self.name(sym).to_string();
-        let lit = args.first().and_then(|a| match &self.m.expr(*a).kind {
-            ExprKind::Str(s) => Some(s.clone()),
-            _ => None,
-        });
-        let Some(lit) = lit else {
-            for a in args {
-                self.expr(*a);
-            }
-            self.err(
-                Diagnostic::error(
-                    "E0215",
-                    format!("the first argument to `{fname}` must be a string literal"),
-                )
-                .primary(call_span, ""),
-            );
-            return if b == Builtin::Panic {
-                Ty::Never
-            } else {
-                Ty::Unit
-            };
-        };
-        self.t.expr_ty[args[0].0 as usize] = Ty::Unit;
-        let fmt_span = self.span(args[0]);
-        if b == Builtin::Panic {
-            for a in &args[1..] {
-                self.expr(*a);
-            }
-            if args.len() != 1 {
-                self.err(
-                    Diagnostic::error("E0217", "`panic` takes exactly one string literal")
-                        .primary(call_span, ""),
-                );
-            }
-            return Ty::Never;
-        }
-        let pieces = match parse_format(&lit) {
-            Ok(p) => p,
-            Err(msg) => {
-                for a in &args[1..] {
-                    self.expr(*a);
-                }
-                self.err(
-                    Diagnostic::error("E0216", format!("invalid format string: {msg}"))
-                        .primary(fmt_span, ""),
-                );
-                return Ty::Unit;
-            }
-        };
-        let placeholders = pieces.iter().filter(|p| **p == FmtPiece::Arg).count();
-        if placeholders != args.len() - 1 {
-            self.err(
-                Diagnostic::error(
-                    "E0217",
-                    format!("format string has {placeholders} placeholder(s) but {} argument(s) were supplied", args.len() - 1),
-                )
-                .primary(call_span, ""),
-            );
-        }
-        for a in &args[1..] {
-            let ty = self.expr(*a);
-            if ty == Ty::Unit {
-                let span = self.span(*a);
-                self.err(Diagnostic::error("E0218", "`()` cannot be formatted").primary(span, ""));
-            }
-        }
-        self.t.fmt.insert(call, pieces);
-        Ty::Unit
-    }
+/// The built-in scalar types by name. `int` and `uint` are other names for
+/// `i64` and `u64`.
+pub(crate) fn primitive_type(name: &str) -> Option<Ty> {
+    Some(match name {
+        "i8" => Ty::I8,
+        "i16" => Ty::I16,
+        "i32" => Ty::I32,
+        "i64" | "int" => Ty::I64,
+        "u8" => Ty::U8,
+        "u16" => Ty::U16,
+        "u32" => Ty::U32,
+        "u64" | "uint" => Ty::U64,
+        "f32" => Ty::F32,
+        "f64" => Ty::F64,
+        "bool" => Ty::BOOL,
+        "char" => Ty::CHAR,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -678,6 +605,11 @@ mod tests {
         assert_eq!(codes(src), Vec::<&str>::new(), "in:\n{src}");
     }
 
+    /// Checks `fn main() { <body> }` and returns the error codes.
+    fn body_codes(body: &str) -> Vec<&'static str> {
+        codes(&format!("fn main() {{\n{body}\n}}"))
+    }
+
     #[test]
     fn well_typed_programs() {
         ok("fn main() {}");
@@ -694,6 +626,20 @@ mod tests {
         );
         ok("fn main() { println(\"{{}} {} {:?}\", 1 == 2, !5) }");
         ok("fn f(x: int) -> int { if x < 0 { return 0 }\n x }\nfn main() {}");
+        ok("fn main() { let _ = 1\n let _ = 2 }");
+    }
+
+    #[test]
+    fn fn_ids_follow_declaration_order() {
+        let file = SourceFile::new("t.fe", "fn a() {}\nfn main() { a() }\nfn b() {}");
+        let mut interner = Interner::new();
+        let mut diags = Diagnostics::new();
+        let m = parse(&file, &mut interner, &mut diags);
+        let t = check(&m, &interner, &mut diags);
+        let names: Vec<&str> = t.fns.iter().map(|f| interner.get(f.name)).collect();
+        assert_eq!(names, ["a", "main", "b"]);
+        assert_eq!(t.main_fn, Some(FnId(1)));
+        assert_eq!(t.fns[2].source, FnSource::Item(2));
     }
 
     #[test]
@@ -770,6 +716,295 @@ mod tests {
         assert_eq!(codes("fn main() { println(\"{\") }"), ["E0216"]);
         assert_eq!(codes("fn main() { println(\"{}\", ()) }"), ["E0218"]);
         assert_eq!(codes("fn main() { let s = \"hi\" }"), ["E0299"]);
-        assert_eq!(codes("fn main() { let f = 1.5 }"), ["E0299"]);
+        ok("fn main() { println(\"{:?}\", ()) }");
+    }
+
+    #[test]
+    fn literals_take_their_type_from_context() {
+        ok("fn main() { let a: u8 = 255\n let b: i8 = -128\n let c: f32 = 1.5 }");
+        ok("fn f(x: u16) -> u16 { x }\nfn main() { let _ = f(7) }");
+        ok("fn main() { let a: u8 = 1\n let b = a + 2\n let c = 2 + a\n let _: u8 = b * c }");
+        ok("fn main() { let a: i32 = 5\n let _ = a < 7 }");
+        ok("fn main() { let x: f64 = 1.0 + 2.5 * 3.0\n let _ = x / 2.0 }");
+        ok("fn main() { let x = -9223372036854775808\n let _: i64 = x }");
+        ok("fn main() { let x: u64 = 18446744073709551615\n let _ = x }");
+        ok("fn main() { let c = 'x'\n let _ = c == 'y' }");
+        assert_eq!(body_codes("let _: u8 = 256"), ["E0205"]);
+        assert_eq!(body_codes("let _: i8 = -129"), ["E0205"]);
+        assert_eq!(body_codes("let _ = 9223372036854775808"), ["E0205"]);
+        assert_eq!(body_codes("let _: f64 = 1"), ["E0202"]);
+        assert_eq!(body_codes("let _: i32 = 1.5"), ["E0202"]);
+    }
+
+    #[test]
+    fn mixed_numeric_types_are_errors() {
+        assert_eq!(
+            body_codes("let a: u8 = 1\n let b: i32 = 2\n let _ = a + b"),
+            ["E0202"]
+        );
+        assert_eq!(
+            body_codes("let a: f32 = 1.0\n let b: f64 = 2.0\n let _ = a + b"),
+            ["E0202"]
+        );
+        assert_eq!(
+            body_codes("let a: i64 = 1\n let b: f64 = 2.0\n let _ = a < b"),
+            ["E0202"]
+        );
+    }
+
+    #[test]
+    fn operator_applicability() {
+        assert_eq!(body_codes("let _ = true + true"), ["E0219"]);
+        assert_eq!(body_codes("let a: u8 = 1\n let _ = -a"), ["E0219"]);
+        assert_eq!(body_codes("let _: u32 = -1"), ["E0219"]);
+        assert_eq!(body_codes("let _ = -true"), ["E0219"]);
+        assert_eq!(body_codes("let _ = !1.5"), ["E0219"]);
+        assert_eq!(body_codes("let _ = 1.5 << 2"), ["E0219"]);
+        assert_eq!(body_codes("let _ = 'a' + 'b'"), ["E0219"]);
+        assert_eq!(body_codes("let _ = () < ()"), ["E0219"]);
+        ok("fn main() { let _ = 1.5 % 2.0\n let _ = true & false\n let _ = 'a' < 'b' }");
+        ok("fn main() { let a: u8 = 1\n let _ = a << 3\n let _ = 1 << a }");
+        ok("fn main() { var f = 1.5\n f *= 2.0\n var b: u16 = 1\n b %= 2 }");
+        assert_eq!(body_codes("var b = true\n b += true"), ["E0219"]);
+    }
+
+    #[test]
+    fn conversions() {
+        ok("fn main() { let a: u8 = 200\n let _: i64 = a.as_i64()\n let _: f32 = a.as_f32() }");
+        ok(
+            "fn main() { let _: i32 = 2.7.as_i32()\n let _: u32 = 'a'.as_u32()\n let _: char = 65.as_u8().as_char() }",
+        );
+        ok("fn main() { let _: int = true.as_int()\n let _: uint = 1.as_uint() }");
+        assert_eq!(body_codes("let _ = 1.as_char()"), ["E0226"]);
+        assert_eq!(body_codes("let _ = true.as_f64()"), ["E0226"]);
+        assert_eq!(body_codes("let _ = 1.5.as_char()"), ["E0226"]);
+        assert_eq!(body_codes("let _ = 'a'.as_f64()"), ["E0226"]);
+        assert_eq!(body_codes("let _ = 1.as_bool()"), ["E0226"]);
+        assert_eq!(body_codes("let _ = 1.as_foo()"), ["E0225"]);
+        assert_eq!(body_codes("let _ = 1.abs()"), ["E0225"]);
+        assert_eq!(body_codes("let _ = 1.as_i8(2)"), ["E0203"]);
+        assert_eq!(body_codes("let x = 1\n let _ = x.y"), ["E0224"]);
+    }
+
+    #[test]
+    fn tuples() {
+        ok(
+            "fn swap(p: (int, bool)) -> (bool, int) { (p.1, p.0) }\nfn main() { let _ = swap((1, true)) }",
+        );
+        ok("fn main() { let t: (u8, (f32, char)) = (1, (2.5, 'x'))\n let _: f32 = t.1.0 }");
+        ok("fn main() { var t = (1, 2)\n t.0 = 5\n t.1 += t.0 }");
+        ok("fn main() { let (a, (b, _)) = (1, (true, 'c'))\n let _: bool = b\n let _ = a + 1 }");
+        ok("fn main() { var (x, y) = (1, 2)\n x += y }");
+        ok("fn main() { let one = (5,)\n println(\"{:?} {:?}\", one, (1, (true, 'x'), ())) }");
+        assert_eq!(body_codes("let t = (1, 2)\n let _ = t.2"), ["E0224"]);
+        assert_eq!(body_codes("let t = (1, 2)\n t.0 = 3"), ["E0208"]);
+        assert_eq!(body_codes("let (a, b) = (1, 2, 3)"), ["E0202"]);
+        assert_eq!(body_codes("let (a, b) = 5"), ["E0202"]);
+        assert_eq!(body_codes("let _: (int, bool) = (1, 2)"), ["E0202"]);
+        assert_eq!(body_codes("println(\"{}\", (1, 2))"), ["E0218"]);
+        assert_eq!(body_codes("let _ = (1, 2) == (1, 2)"), ["E0219"]);
+        assert_eq!(body_codes("(1, 2).0 = 5"), ["E0213"]);
+    }
+
+    #[test]
+    fn structs() {
+        let point = "type Point struct {\n x: int\n y: int\n}\n";
+        ok(&format!(
+            "{point}fn main() {{ let p = Point {{ x: 1, y: 2 }}\n let _: int = p.x + p.y }}"
+        ));
+        ok(&format!(
+            "{point}fn main() {{ let x = 1\n let y = 2\n var p = Point {{ y, x }}\n p.x = 5\n p.y += p.x }}"
+        ));
+        ok(&format!(
+            "{point}type Line struct {{ a: Point, b: Point }}\nfn len(l: Line) -> int {{ l.b.x - l.a.x }}\nfn main() {{ let _ = len(Line {{ a: Point {{ x: 0, y: 0 }}, b: Point {{ x: 3, y: 4 }} }}) }}"
+        ));
+        // Field types can refer to types declared later.
+        ok(
+            "type A struct { b: B }\ntype B struct { x: u8 }\nfn main() { let a = A { b: B { x: 1 } }\n let _: u8 = a.b.x }",
+        );
+        ok("type Unit struct {}\nfn main() { let _ = Unit {} }");
+        let with = |body: &str| codes(&format!("{point}fn main() {{\n{body}\n}}"));
+        assert_eq!(with("let _ = Point { x: 1 }"), ["E0221"]);
+        assert_eq!(with("let _ = Point { x: 1, y: 2, z: 3 }"), ["E0224"]);
+        assert_eq!(with("let _ = Point { x: 1, x: 2, y: 3 }"), ["E0223"]);
+        assert_eq!(with("let _ = Point { x: true, y: 2 }"), ["E0202"]);
+        assert_eq!(with("let _ = Nope { x: 1 }"), ["E0204"]);
+        assert_eq!(
+            with("let p = Point { x: 1, y: 2 }\n let _ = p.z"),
+            ["E0224"]
+        );
+        assert_eq!(with("let p = Point { x: 1, y: 2 }\n p.x = 3"), ["E0208"]);
+        assert_eq!(
+            with("let p = Point { x: 1, y: 2 }\n println(\"{}\", p)"),
+            ["E0218"]
+        );
+        assert_eq!(
+            with("let p = Point { x: 1, y: 2 }\n let _ = p == p"),
+            ["E0219"]
+        );
+        assert_eq!(
+            codes("type P struct { x: int }\ntype P struct {}\nfn main() {}"),
+            ["E0212"]
+        );
+        assert_eq!(
+            codes("type P struct { x: int, x: bool }\nfn main() {}"),
+            ["E0228"]
+        );
+        assert_eq!(codes("type P struct { x: Nope }\nfn main() {}"), ["E0204"]);
+        assert_eq!(codes("type N struct { next: N }\nfn main() {}"), ["E0229"]);
+        assert_eq!(
+            codes("type A struct { b: (int, B) }\ntype B struct { a: A }\nfn main() {}"),
+            ["E0229", "E0229"]
+        );
+    }
+
+    const COUNTER: &str = "type Counter struct { n: int }
+impl Counter {
+    fn new() -> Self { Self { n: 0 } }
+    fn get(&self) -> int { self.n }
+    fn bump(&mut self) { self.n += 1 }
+    fn add(&mut self, k: int) -> int { self.bump()
+ self.n += k
+ self.get() }
+    fn into_n(self) -> int { self.n }
+}
+";
+
+    fn with_counter(body: &str) -> Vec<&'static str> {
+        codes(&format!("{COUNTER}fn main() {{\n{body}\n}}"))
+    }
+
+    #[test]
+    fn methods() {
+        assert_eq!(
+            with_counter(
+                "var c = Counter.new()\n c.bump()\n let _: int = c.add(2) + c.get()\n let _ = c.into_n()"
+            ),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            with_counter("let _ = Counter.new().get()"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(with_counter("let c = Counter.new()\n c.bump()"), ["E0302"]);
+        assert_eq!(
+            with_counter("let c = Counter.new()\n let _ = c.get()"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(with_counter("var c = Counter.new()\n c.nope()"), ["E0225"]);
+        assert_eq!(
+            with_counter("var c = Counter.new()\n let _ = c.new()"),
+            ["E0232"]
+        );
+        assert_eq!(with_counter("let _ = Counter.get()"), ["E0232"]);
+        assert_eq!(with_counter("let _ = Counter.missing()"), ["E0225"]);
+        assert_eq!(
+            with_counter("var c = Counter.new()\n let _ = c.add()"),
+            ["E0203"]
+        );
+        assert_eq!(
+            with_counter("var c = Counter.new()\n let _ = c.add(true)"),
+            ["E0202"]
+        );
+        // Through `&self`, fields are read-only and `&mut self` methods can't be called.
+        assert_eq!(
+            codes(
+                "type P struct { x: int }\nimpl P {\n fn f(&self) { self.x = 1 }\n}\nfn main() {}"
+            ),
+            ["E0208"]
+        );
+        assert_eq!(
+            codes(
+                "type P struct { x: int }\nimpl P {\n fn g(&mut self) {}\n fn f(&self) { self.g() }\n}\nfn main() {}"
+            ),
+            ["E0302"]
+        );
+        // `self` can be printed and passed on.
+        ok(
+            "type P struct { x: int }\nimpl P {\n fn show(&self) { println(\"{:?} {}\", self, self.x) }\n fn twice(&mut self) { self.show()\n self.show() }\n}\nfn main() { var p = P { x: 1 }\n p.twice() }",
+        );
+    }
+
+    #[test]
+    fn impl_errors() {
+        assert_eq!(codes("impl Nope {}\nfn main() {}"), ["E0204"]);
+        assert_eq!(codes("impl int {}\nfn main() {}"), ["E0230"]);
+        assert_eq!(
+            codes("type P struct {}\nimpl P {\n fn a(&self) {}\n fn a(&self) {}\n}\nfn main() {}"),
+            ["E0212"]
+        );
+        assert_eq!(codes("fn f(&self) {}\nfn main() {}"), ["E0231"]);
+        assert_eq!(codes("fn f() -> Self { 1 }\nfn main() {}"), ["E0204"]);
+        assert_eq!(codes("fn main() { let _ = self }"), ["E0201"]);
+        // Methods are not free functions, and free functions are not methods.
+        assert_eq!(
+            codes(
+                "type P struct {}\nimpl P {\n fn new() -> P { P {} }\n}\nfn main() { let _ = new() }"
+            ),
+            ["E0201"]
+        );
+        // Different types may have methods with the same name.
+        ok(
+            "type A struct {}\ntype B struct {}\nimpl A { fn f(&self) {} }\nimpl B { fn f(&self) {} }\nfn main() { A {}.f()\n B {}.f() }",
+        );
+    }
+
+    /// The hints of every diagnostic reported for `src`.
+    fn hints(src: &str) -> Vec<String> {
+        let file = SourceFile::new("t.fe", src);
+        let mut interner = Interner::new();
+        let mut diags = Diagnostics::new();
+        let m = parse(&file, &mut interner, &mut diags);
+        check(&m, &interner, &mut diags);
+        diags.iter().flat_map(|d| d.hints.clone()).collect()
+    }
+
+    #[test]
+    fn immutable_hints_fit_the_binding() {
+        let var_hint = "declare it with `var` to make it mutable";
+        assert_eq!(hints("fn main() { let x = 1\n x = 2 }"), [var_hint]);
+        let h = hints("fn f(x: int) { x = 2 }\nfn main() {}");
+        assert_eq!(
+            h,
+            ["a parameter can't be declared with `var`; copy it into one first: `var x = x`"]
+        );
+        let h = hints(
+            "type P struct { x: int }\nimpl P {\n fn f(self) { self.x = 5 }\n}\nfn main() {}",
+        );
+        assert_eq!(
+            h,
+            ["`self` can't be declared with `var`; copy it into one first: `var s = self`"]
+        );
+        let h = hints(
+            "type P struct { x: int }\nimpl P {\n fn g(&mut self) {}\n fn f(self) { self.g() }\n}\nfn main() {}",
+        );
+        assert_eq!(
+            h,
+            ["`self` can't be declared with `var`; copy it into one first: `var s = self`"]
+        );
+    }
+
+    #[test]
+    fn primary_labels_are_not_empty() {
+        let src = "type S enum { C(r: f64), E }\ntype P struct { x: int, y: int }\nfn main() {\n let _ = S { r: 1.0 }\n let _ = S.C\n let _ = S.E()\n let _ = P { x: 1 }\n let P { x } = P { x: 1, y: 2 }\n let _ = match S.E { C(a, b) => 1, _ => 2 }\n}";
+        let file = SourceFile::new("t.fe", src);
+        let mut interner = Interner::new();
+        let mut diags = Diagnostics::new();
+        let m = parse(&file, &mut interner, &mut diags);
+        check(&m, &interner, &mut diags);
+        let got: Vec<(&str, String)> = diags
+            .iter()
+            .map(|d| {
+                let label = d.labels.iter().find(|l| l.primary).unwrap();
+                (d.code, label.message.clone())
+            })
+            .collect();
+        assert_eq!(
+            got.iter().map(|(c, _)| *c).collect::<Vec<_>>(),
+            ["E0235", "E0235", "E0235", "E0221", "E0221", "E0405"]
+        );
+        for (code, label) in got {
+            assert!(!label.is_empty(), "{code} has an empty primary label");
+        }
     }
 }

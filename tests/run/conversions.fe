@@ -1,0 +1,22 @@
+// `as_T()` follows Rust's `as`: integers truncate or sign-extend, floats
+// truncate toward zero and saturate, NaN becomes 0.
+fn main() {
+    let big: i64 = 300
+    println("{} {}", big.as_u8(), big.as_i8())
+    let neg: i32 = -1
+    println("{} {}", neg.as_u32(), neg.as_u64())
+    println("{} {} {}", 2.9.as_i64(), (-2.9).as_i64(), 1e10.as_i32())
+    println("{} {}", (-5.0).as_u8(), (0.0 / 0.0).as_i32())
+    let n: u8 = 7
+    println("{} {}", n.as_f64() / 2.0, true.as_int() + 1)
+    let x = 16777217.as_f32()
+    println("{}", x)
+}
+
+// expect:
+// 44 44
+// 4294967295 18446744073709551615
+// 2 -2 2147483647
+// 0 0
+// 3.5 2
+// 16777216

@@ -155,8 +155,11 @@ impl Lexer<'_> {
             // Stop before an exponent sign is handled below for floats.
             self.pos += 1;
         }
+        // After a `.`, a number is a tuple index: `t.0.1` is `t . 0 . 1`.
+        let tuple_index = self.tokens.last().is_some_and(|t| t.kind == TokenKind::Dot);
         let mut is_float = false;
         if radix == 10
+            && !tuple_index
             && self.byte_at(self.pos) == Some(b'.')
             && matches!(self.byte_at(self.pos + 1), Some(b) if b.is_ascii_digit())
         {
@@ -181,7 +184,7 @@ impl Lexer<'_> {
             .chars()
             .filter(|&c| c != '_')
             .collect();
-        let is_exp_float = radix == 10 && text.contains(['e', 'E']);
+        let is_exp_float = radix == 10 && !tuple_index && text.contains(['e', 'E']);
         if is_float || is_exp_float {
             match text.parse::<f64>() {
                 Ok(v) => self.push(TokenKind::Float(v), start),
@@ -441,6 +444,9 @@ mod tests {
             vec![Float(1.5), Float(2000.0), Float(0.01), Eof]
         );
         assert_eq!(ok("0..10"), vec![Int(0), DotDot, Int(10), Eof]);
+        // Tuple indexes: no fraction after a `.`.
+        assert_eq!(ok("t.0.1"), vec![ident(0), Dot, Int(0), Dot, Int(1), Eof]);
+        assert_eq!(ok("1.5.0"), vec![Float(1.5), Dot, Int(0), Eof]);
         assert_eq!(kinds("99999999999999999999").1, vec!["E0003"]);
     }
 

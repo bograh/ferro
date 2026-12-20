@@ -1,0 +1,14 @@
+fn f(a: i64, b: i64) -> i64 {
+    a / b
+}
+
+fn main() {
+    println("{}", f(7, -2))
+    let m: i64 = -9223372036854775808
+    println("{}", f(m, -1))
+}
+
+// expect:
+// -3
+// expect-exit: 101
+// expect-stderr: panic at div_overflow_i64.fe:2:5: attempt to divide with overflow

@@ -30,12 +30,16 @@ $ ferro run fib.fe
 ## Chapters
 
 1. [Lexical structure](01-lexical-structure.md): source files, comments, line breaks, literals, keywords
-2. [Values and variables](02-values-and-variables.md): types, `let` and `var`, assignment, scope
+2. [Values and variables](02-values-and-variables.md): types, number literals, conversions, `let` and `var`, assignment, scope
 3. [Expressions and operators](03-expressions-and-operators.md): arithmetic, comparison, logic, precedence, blocks
 4. [Functions and control flow](04-functions-and-control-flow.md): `fn`, `if`, `while`, `loop`, `break`, `continue`, `return`
 5. [Printing, panics and overflow](05-printing-panics-and-overflow.md): `print`, `println`, format strings, `panic`, runtime checks
-6. [The `ferro` tool](06-the-ferro-tool.md): `run`, `build`, `check`, and their flags
-7. [Error reference](07-errors.md): every compiler error code and what it means
+6. [Tuples](06-tuples.md): tuple values and types, `.0` access, destructuring with `let`
+7. [Structs and methods](07-structs-and-methods.md): declaring structs, literals, fields, `impl`, methods, `Self`
+8. [Enums](08-enums.md): declaring enums, variants with fields, building enum values
+9. [Pattern matching](09-pattern-matching.md): `match`, pattern forms, guards, `|`, `if let`, `while let`, patterns in `let`, exhaustiveness
+10. [The `ferro` tool](10-the-ferro-tool.md): `run`, `build`, `check`, and their flags
+11. [Error reference](11-errors.md): every compiler error code and what it means
 
 ## Status
 
@@ -43,10 +47,15 @@ $ ferro run fib.fe
 |---|---|
 | Lexer: comments, newline rules, all literal forms | Implemented |
 | `int` (`i64`), `bool`, `()` | Implemented |
+| All integer widths, `f32`/`f64`, `char`, `as_` conversions | Implemented |
+| Tuples, `{:?}` debug printing | Implemented |
 | Functions, `let`/`var`, `if`/`while`/`loop` | Implemented |
 | `print`/`println`/`eprintln`, `panic` | Implemented |
 | Overflow and division checks | Implemented |
-| Structs, enums, `match`, tuples, methods | Planned (Plan 2) |
+| Structs, methods, `impl`, `Self` | Implemented |
+| Enums with data | Implemented |
+| `match`, `if let`, `while let`, all pattern forms | Implemented |
+| Exhaustiveness and unreachable-arm checking | Implemented |
 | Ownership, borrows (`&T`, `&mut T`), `Box` | Planned (Plan 3) |
 | `String`, `Vec`, `Option`, `Result`, `?`, `for` | Planned (Plan 4) |
 | Traits, generics, closures | Planned (v0.2) |

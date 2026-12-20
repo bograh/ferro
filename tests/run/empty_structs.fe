@@ -1,0 +1,23 @@
+// Structs without fields: literals, fields of other types, {:?}.
+type Unit struct {}
+type Wrap struct { u: Unit, n: int }
+type N enum {}
+
+impl Unit {
+    fn make() -> Unit { Unit {} }
+    fn id(self) -> int { 7 }
+}
+
+fn never(n: N) -> int { match n {} }
+
+fn main() {
+    let u = Unit {}
+    let t = (u, Unit.make())
+    let w = Wrap { u: Unit {}, n: 3 }
+    println("{:?} {:?} {:?}", u, t, w)
+    println("{} {}", w.u.id(), w.n)
+}
+
+// expect:
+// Unit (Unit, Unit) Wrap { u: Unit, n: 3 }
+// 7 3

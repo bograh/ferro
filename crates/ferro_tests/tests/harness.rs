@@ -16,8 +16,10 @@
 //!
 //! Each `expect-stderr` text must appear as a full line of stderr, in order.
 //!
-//! `tests/fail/*.fe`: must fail to compile with exactly the listed errors:
-//! `// error: E0201 @ 3` means error code E0201 with its primary label on line 3.
+//! `tests/fail/*.fe`: must produce exactly the listed errors and warnings:
+//! `// error: E0201 @ 3` means error code E0201 with its primary label on
+//! line 3, and `// warning: W0402 @ 7` a warning on line 7. A file with only
+//! warnings compiles. `tests/run` programs must compile without warnings.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -89,14 +91,19 @@ fn parse_expect(src: &str) -> Expect {
     }
 }
 
+/// The `// error:` and `// warning:` annotations, as (code, line).
 fn parse_errors(src: &str) -> Vec<(String, usize)> {
     let mut errors: Vec<(String, usize)> = src
         .lines()
-        .filter_map(|l| l.split_once("// error:").map(|(_, rest)| rest))
+        .filter_map(|l| {
+            l.split_once("// error:")
+                .or_else(|| l.split_once("// warning:"))
+                .map(|(_, rest)| rest)
+        })
         .map(|rest| {
             let (code, line) = rest
                 .split_once('@')
-                .expect("expected `// error: CODE @ LINE`");
+                .expect("expected `// error: CODE @ LINE` or `// warning: CODE @ LINE`");
             (
                 code.trim().to_string(),
                 line.trim().parse().expect("bad line number"),
@@ -107,53 +114,82 @@ fn parse_errors(src: &str) -> Vec<(String, usize)> {
     errors
 }
 
-fn run_all(sanitize: bool, cc: Option<String>) {
-    let mut failures = vec![];
-    let out_dir = ferro_driver::temp_dir("ferro-tests").unwrap();
-    for path in fe_files("tests/run") {
-        let file = load(&path);
-        let expect = parse_expect(&file.text);
-        let exe = out_dir.join(path.file_stem().unwrap());
-        let opts = BuildOptions {
-            sanitize,
-            release: expect.release,
-            cc: cc.clone(),
-        };
-        match ferro_driver::build_executable(&file, &exe, &opts, &mut Timings::default()) {
-            Ok(()) => {}
-            Err(BuildError::Compile(d)) => {
-                failures.push(format!(
-                    "{}: failed to compile:\n{}",
-                    file.name,
-                    ferro_driver::render_diagnostics(&d, &file)
-                ));
-                continue;
-            }
-            Err(e) => {
-                failures.push(format!("{}: build error: {e:?}", file.name));
-                continue;
-            }
-        }
-        let output = Command::new(&exe).output().unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let code = output.status.code().unwrap_or(-1);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let mut lines = stderr.lines();
-        let stderr_ok = expect
-            .stderr
-            .iter()
-            .all(|want| lines.any(|l| l == want.as_str()));
-        if stdout != expect.stdout || code != expect.exit || !stderr_ok {
-            failures.push(format!(
-                "{}: expected exit {} and stdout:\n{}\nand stderr lines {:?}\ngot exit {code} and stdout:\n{stdout}\nstderr:\n{stderr}",
+/// Builds and runs one `tests/run` program; `Err` describes the failure.
+fn run_one(path: &Path, out_dir: &Path, sanitize: bool, cc: &Option<String>) -> Result<(), String> {
+    let file = load(path);
+    let expect = parse_expect(&file.text);
+    let exe = out_dir.join(path.file_stem().unwrap());
+    let opts = BuildOptions {
+        sanitize,
+        release: expect.release,
+        cc: cc.clone(),
+    };
+    match ferro_driver::build_executable(&file, &exe, &opts, &mut Timings::default()) {
+        Ok(w) if w.is_empty() => {}
+        Ok(w) => {
+            return Err(format!(
+                "{}: unexpected warnings:\n{}",
                 file.name,
-                expect.exit,
-                expect.stdout,
-                expect.stderr
+                ferro_driver::render_diagnostics(&w, &file)
             ));
         }
+        Err(BuildError::Compile(d)) => {
+            return Err(format!(
+                "{}: failed to compile:\n{}",
+                file.name,
+                ferro_driver::render_diagnostics(&d, &file)
+            ));
+        }
+        Err(e) => return Err(format!("{}: build error: {e:?}", file.name)),
     }
+    let output = Command::new(&exe).output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let code = output.status.code().unwrap_or(-1);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut lines = stderr.lines();
+    let stderr_ok = expect
+        .stderr
+        .iter()
+        .all(|want| lines.any(|l| l == want.as_str()));
+    if stdout != expect.stdout || code != expect.exit || !stderr_ok {
+        return Err(format!(
+            "{}: expected exit {} and stdout:\n{}\nand stderr lines {:?}\ngot exit {code} and stdout:\n{stdout}\nstderr:\n{stderr}",
+            file.name, expect.exit, expect.stdout, expect.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// Runs every `tests/run` program, several at a time.
+fn run_all(sanitize: bool, cc: Option<String>) {
+    let out_dir = ferro_driver::temp_dir("ferro-tests").unwrap();
+    let files = fe_files("tests/run");
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failures = std::sync::Mutex::new(vec![]);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(path) = files.get(i) else { break };
+                    // An internal compiler error panics; report it as this
+                    // file's failure instead of stopping every worker.
+                    let result =
+                        std::panic::catch_unwind(|| run_one(path, &out_dir, sanitize, &cc))
+                            .unwrap_or_else(|_| {
+                                Err(format!("{}: the compiler panicked", path.display()))
+                            });
+                    if let Err(e) = result {
+                        failures.lock().unwrap().push(e);
+                    }
+                }
+            });
+        }
+    });
     let _ = std::fs::remove_dir_all(&out_dir);
+    let mut failures = failures.into_inner().unwrap();
+    failures.sort();
     assert!(
         failures.is_empty(),
         "{} run test(s) failed:\n\n{}",
@@ -183,6 +219,54 @@ fn run_tests_tcc() {
     run_all(false, Some("tcc".into()));
 }
 
+/// The generated C for every `tests/run` program, and the runtime, must be
+/// ISO C11: checked with `-pedantic-errors` (gcc and clang only).
+#[test]
+fn generated_c_is_iso_c11() {
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+    if cc.contains("tcc") {
+        eprintln!("skipping generated_c_is_iso_c11: `{cc}` has no -pedantic-errors");
+        return;
+    }
+    let dir = ferro_driver::temp_dir("ferro-iso").unwrap();
+    std::fs::write(dir.join(ferro_runtime::HEADER_NAME), ferro_runtime::HEADER).unwrap();
+    std::fs::write(dir.join(ferro_runtime::SOURCE_NAME), ferro_runtime::SOURCE).unwrap();
+    let mut failures = vec![];
+    let mut sources = vec![dir.join(ferro_runtime::SOURCE_NAME)];
+    for path in fe_files("tests/run") {
+        let file = load(&path);
+        let c = match ferro_driver::compile_to_c(&file, false, &mut Timings::default()) {
+            Ok(compiled) => compiled.c,
+            Err(_) => continue, // reported by run_tests
+        };
+        let c_path = dir.join(format!("{}.c", path.file_stem().unwrap().to_string_lossy()));
+        std::fs::write(&c_path, c).unwrap();
+        sources.push(c_path);
+    }
+    for c_path in &sources {
+        let output = Command::new(&cc)
+            .args(["-std=c11", "-pedantic-errors", "-fsyntax-only", "-I"])
+            .arg(&dir)
+            .arg(c_path)
+            .output()
+            .unwrap();
+        if !output.status.success() {
+            failures.push(format!(
+                "{}:\n{}",
+                c_path.display(),
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        failures.is_empty(),
+        "{} file(s) are not ISO C11:\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+}
+
 #[test]
 fn fail_tests() {
     let mut failures = vec![];
@@ -191,18 +275,20 @@ fn fail_tests() {
         let expected = parse_errors(&file.text);
         assert!(
             !expected.is_empty(),
-            "{}: no `// error:` annotations",
+            "{}: no `// error:` or `// warning:` annotations",
             file.name
         );
-        let diags = match ferro_driver::check(&file, &mut Timings::default()) {
-            Ok(_) => {
-                failures.push(format!(
-                    "{}: compiled successfully but errors were expected",
-                    file.name
-                ));
-                continue;
+        // An internal compiler error panics; report it as this file's
+        // failure instead of hiding the results for the other files.
+        let checked = std::panic::catch_unwind(|| {
+            match ferro_driver::check(&file, &mut Timings::default()) {
+                Ok(fe) => fe.warnings,
+                Err(d) => d,
             }
-            Err(d) => d,
+        });
+        let Ok(diags) = checked else {
+            failures.push(format!("{}: the compiler panicked", file.name));
+            continue;
         };
         let mut got: Vec<(String, usize)> = diags
             .iter()

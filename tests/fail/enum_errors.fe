@@ -1,0 +1,28 @@
+type Shape enum {
+    Circle(r: f64)
+    Rect(w: f64, w: f64) // error: E0228 @ 3
+    Empty
+    Circle // error: E0233 @ 5
+}
+
+type List enum { // error: E0229 @ 8
+    Nil
+    Cons(head: int, tail: List)
+}
+
+impl Shape {
+    fn Empty() -> int { 0 } // error: E0212 @ 14
+}
+
+fn main() {
+    let _ = Shape.Triangle(1.0) // error: E0234 @ 18
+    let _ = Shape.Circle // error: E0235 @ 19
+    let _ = Shape.Empty() // error: E0235 @ 20
+    let _ = Shape.Circle(1.0, 2.0) // error: E0203 @ 21
+    let _ = Shape.Circle(true) // error: E0202 @ 22
+    let _ = Shape { r: 1.0 } // error: E0235 @ 23
+    let _ = Circle(1.0) // error: E0201 @ 24
+    let s = Shape.Empty
+    let _ = s.r // error: E0224 @ 26
+    println("{}", s) // error: E0218 @ 27
+}

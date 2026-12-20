@@ -1,5 +1,5 @@
 use ferro_diag::Span;
-pub use ferro_sema::{FmtPiece, Ty};
+pub use ferro_sema::{AdtDef, FloatTy, FmtPiece, IntTy, Ty, TyCtx, TyKind};
 pub use ferro_syntax::ast::{BinOp, UnOp};
 
 /// A local slot. `Local(0)` is the return value; `Local(1..=param_count)`
@@ -10,31 +10,91 @@ pub struct Local(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BlockId(pub u32);
 
-/// A memory location. Plan 2 adds field and index projections.
+/// One step from a value to a part of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Place {
-    pub local: Local,
+pub enum Proj {
+    /// The n-th field of a tuple or struct (in declaration order).
+    Field(u32),
+    /// The value a reference points to.
+    Deref,
+    /// Field `field` of variant `variant` of an enum. Only valid when the
+    /// enum holds that variant.
+    VariantField { variant: u32, field: u32 },
 }
 
+/// A memory location: a local, followed by projections into it
+/// (`_3.1.0` is field 0 of field 1 of `_3`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub local: Local,
+    pub proj: Vec<Proj>,
+}
+
+impl Place {
+    pub fn local(local: Local) -> Place {
+        Place {
+            local,
+            proj: vec![],
+        }
+    }
+
+    /// This place followed by one more projection.
+    pub fn project(&self, p: Proj) -> Place {
+        let mut proj = self.proj.clone();
+        proj.push(p);
+        Place {
+            local: self.local,
+            proj,
+        }
+    }
+}
+
+/// A constant value. Its type is carried by the enclosing `Operand::Const`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Const {
-    Int(i64),
+    /// Any integer type; the value is always within the type's range.
+    Int(i128),
+    Float(f64),
     Bool(bool),
+    Char(char),
     Unit,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Operand {
     Copy(Place),
-    Const(Const),
+    Const(Const, Ty),
+}
+
+impl Operand {
+    pub fn unit() -> Operand {
+        Operand::Const(Const::Unit, Ty::UNIT)
+    }
+
+    pub fn bool(b: bool) -> Operand {
+        Operand::Const(Const::Bool(b), Ty::BOOL)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Rvalue {
     Use(Operand),
-    /// Never `And`/`Or`: those are lowered to branches.
+    /// Never `And`/`Or`: those are lowered to branches. Both operands have
+    /// the same type, except that a shift amount may be any integer type.
     Binary(BinOp, Operand, Operand),
     Unary(UnOp, Operand),
+    /// A primitive conversion (`x.as_T()`) to the given type.
+    Cast(Operand, Ty),
+    /// Builds a value of type `ty` (a tuple or struct) from its fields, in
+    /// declaration order.
+    Aggregate(Ty, Vec<Operand>),
+    /// Builds variant `variant` of the enum `ty` from the variant's fields,
+    /// in declaration order.
+    Variant(Ty, u32, Vec<Operand>),
+    /// `&place` (`false`) or `&mut place` (`true`).
+    Ref(bool, Place),
+    /// The index of the variant an enum place holds, as a `u32`.
+    Discriminant(Place),
 }
 
 #[derive(Clone, Debug)]
@@ -51,7 +111,7 @@ pub enum StatementKind {
 
 #[derive(Clone, Debug)]
 pub enum Callee {
-    /// Index into `FirModule::fns`.
+    /// Index into `FirModule::fns` (equal to the callee's `FnId`).
     Fn(usize),
     Print {
         pieces: Vec<FmtPiece>,
@@ -98,7 +158,12 @@ pub struct LocalDecl {
 
 #[derive(Clone, Debug)]
 pub struct FirFn {
+    /// The name for humans: `area`, or `Rect.area` for a method.
     pub name: String,
+    /// A name for the function that is unique in the program and a valid C
+    /// identifier: `f_area` for a free function, `m0_area` for a method of
+    /// the first user-defined type.
+    pub symbol: String,
     pub param_count: usize,
     pub ret_ty: Ty,
     pub locals: Vec<LocalDecl>,
@@ -110,19 +175,62 @@ impl FirFn {
         self.locals[l.0 as usize].ty
     }
 
-    pub fn operand_ty(&self, op: &Operand) -> Ty {
+    /// The type of `place`. Panics if a projection doesn't fit its type
+    /// (`validate` reports that as an error instead).
+    pub fn place_ty(&self, tcx: &TyCtx, place: &Place) -> Ty {
+        place.proj.iter().fold(self.local_ty(place.local), |ty, p| {
+            project_ty(tcx, ty, *p).expect("invalid projection")
+        })
+    }
+
+    pub fn operand_ty(&self, tcx: &TyCtx, op: &Operand) -> Ty {
         match op {
-            Operand::Copy(p) => self.local_ty(p.local),
-            Operand::Const(Const::Int(_)) => Ty::Int,
-            Operand::Const(Const::Bool(_)) => Ty::Bool,
-            Operand::Const(Const::Unit) => Ty::Unit,
+            Operand::Copy(p) => self.place_ty(tcx, p),
+            Operand::Const(_, ty) => *ty,
         }
     }
 }
 
+/// The type reached by applying `p` to a value of type `ty`, if valid.
+pub fn project_ty(tcx: &TyCtx, ty: Ty, p: Proj) -> Option<Ty> {
+    match (tcx.kind(ty), p) {
+        (TyKind::Tuple(elems), Proj::Field(i)) => elems.get(i as usize).copied(),
+        (TyKind::Adt(id), Proj::Field(i)) => tcx.adt(*id).fields().get(i as usize).map(|f| f.ty),
+        (TyKind::Ref(_, inner), Proj::Deref) => Some(*inner),
+        (TyKind::Adt(id), Proj::VariantField { variant, field }) => {
+            let v = tcx.adt(*id).variants().get(variant as usize)?;
+            v.fields.get(field as usize).map(|f| f.ty)
+        }
+        _ => None,
+    }
+}
+
+/// The field types of a tuple or struct, in declaration order.
+pub fn field_tys(tcx: &TyCtx, ty: Ty) -> Option<Vec<Ty>> {
+    match tcx.kind(ty) {
+        TyKind::Tuple(elems) => Some(elems.clone()),
+        TyKind::Adt(id) if !tcx.adt(*id).is_enum() => {
+            Some(tcx.adt(*id).fields().iter().map(|f| f.ty).collect())
+        }
+        _ => None,
+    }
+}
+
+/// The field types of variant `variant` of the enum `ty`, if it has one.
+pub fn variant_field_tys(tcx: &TyCtx, ty: Ty, variant: u32) -> Option<Vec<Ty>> {
+    let TyKind::Adt(id) = tcx.kind(ty) else {
+        return None;
+    };
+    let v = tcx.adt(*id).variants().get(variant as usize)?;
+    Some(v.fields.iter().map(|f| f.ty).collect())
+}
+
 #[derive(Clone, Debug)]
 pub struct FirModule {
+    /// Indexed by `FnId`.
     pub fns: Vec<FirFn>,
     /// Index of `main` in `fns`.
     pub main: usize,
+    /// Every type the program uses; `Ty` ids in the FIR index into it.
+    pub tcx: TyCtx,
 }

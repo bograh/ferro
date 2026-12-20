@@ -1,0 +1,715 @@
+//! Patterns: checking them against a type, their bindings, and the
+//! expressions built on them (`match`, `if let`, `while let`).
+
+use std::collections::HashMap;
+
+use ferro_diag::{Diagnostic, Span};
+use ferro_syntax::Symbol;
+use ferro_syntax::ast::*;
+
+use crate::check::{Checker, LoopCx, LoopKind};
+use crate::exhaust::{self, Ctor, DPat};
+use crate::{LocalId, Ty, TyKind};
+
+/// How a binding captures the value it matches. Matching a structural
+/// pattern against a reference looks through the reference, and bindings
+/// below it then borrow non-Copy values instead of copying them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BindMode {
+    Value,
+    /// Through a `&` (`false`) or `&mut` (`true`) reference.
+    Ref(bool),
+}
+
+/// The bindings a pattern introduces, in order.
+#[derive(Default)]
+struct Bindings {
+    list: Vec<(Symbol, LocalId, Span)>,
+    /// While checking the second and later alternatives of an or-pattern:
+    /// the locals of the first alternative, reused for the same names.
+    reuse: HashMap<Symbol, LocalId>,
+}
+
+impl Checker<'_> {
+    /// Checks `p` against `ty` and brings its bindings into the innermost
+    /// scope. `mutable` makes every binding mutable (`var`).
+    pub(crate) fn bind_pat(&mut self, p: PatId, ty: Ty, mutable: bool) {
+        let mut b = Bindings::default();
+        self.pat(p, ty, BindMode::Value, mutable, &mut b);
+        let scope = self.scopes.last_mut().unwrap();
+        for (sym, local, _) in b.list {
+            scope.insert(sym, local);
+        }
+    }
+
+    fn pat(&mut self, p: PatId, ty: Ty, mode: BindMode, mutable: bool, b: &mut Bindings) {
+        let span = self.m.pat(p).span;
+        let kind = &self.m.pat(p).kind;
+        // A bare name is a unit variant if the (dereferenced) type is an
+        // enum with a variant of that name.
+        let unit_variant = match kind {
+            PatKind::Binding(name) => self.variant_of(self.t.tcx.auto_deref(ty), name.sym),
+            _ => None,
+        };
+        let structural =
+            !matches!(kind, PatKind::Wild | PatKind::Binding(_)) || unit_variant.is_some();
+        let (ty, mode) = if structural {
+            self.peel_refs(ty, mode)
+        } else {
+            (ty, mode)
+        };
+        self.t.pat_ty[p.0 as usize] = ty;
+        if ty == Ty::ERROR {
+            // Still bind names (as errors) so uses don't cascade into E0201.
+            self.bind_names_as_error(p, mutable, b);
+            return;
+        }
+        match kind {
+            PatKind::Wild => {}
+            PatKind::Binding(name) => match unit_variant {
+                Some(vi) => self.variant_pat(p, ty, vi, None, span, mode, mutable, b),
+                None => {
+                    // Matching an enum, a name that is a variant of another
+                    // enum is almost certainly not meant as a catch-all
+                    // binding. Against any other type it is just a name.
+                    let scrut_is_enum = self
+                        .t
+                        .tcx
+                        .adt_of(self.t.tcx.auto_deref(ty))
+                        .is_some_and(|(_, d)| d.is_enum());
+                    if let Some(def) = self
+                        .t
+                        .tcx
+                        .adts
+                        .iter()
+                        .find(|d| scrut_is_enum && d.variant_index(name.sym).is_some())
+                    {
+                        let what = format!("variant `{}.{}`", def.name, self.name(name.sym));
+                        self.pat_mismatch(span, ty, &what);
+                        self.bind_names_as_error(p, mutable, b);
+                        return;
+                    }
+                    self.binding(p, *name, ty, mode, mutable, b)
+                }
+            },
+            PatKind::Tuple(elems) => {
+                let elem_tys = match self.t.tcx.tuple_elems(ty) {
+                    Some(tys) if tys.len() == elems.len() => tys.to_vec(),
+                    _ => {
+                        self.pat_mismatch(
+                            span,
+                            ty,
+                            &format!("a tuple pattern with {} element(s)", elems.len()),
+                        );
+                        vec![Ty::ERROR; elems.len()]
+                    }
+                };
+                for (sub, sub_ty) in elems.iter().zip(elem_tys) {
+                    self.pat(*sub, sub_ty, mode, mutable, b);
+                }
+            }
+            PatKind::Lit(lit) => {
+                self.lit_pat(*lit, ty, span);
+            }
+            PatKind::Range(lo, hi) => {
+                if matches!(lo, PatLit::Bool(_)) || matches!(hi, PatLit::Bool(_)) {
+                    self.err(
+                        Diagnostic::error("E0407", "invalid range pattern")
+                            .primary(span, "range bounds must be integers or `char`s"),
+                    );
+                    return;
+                }
+                // One error per range: a bound of the wrong type usually
+                // means both are.
+                if !self.lit_pat(*lo, ty, span) || !self.lit_pat(*hi, ty, span) {
+                    return;
+                }
+                if let (Some(l), Some(h)) = (lit_value(*lo), lit_value(*hi))
+                    && l > h
+                {
+                    self.err(
+                        Diagnostic::error("E0407", "this range pattern is empty")
+                            .primary(span, "the lower bound is greater than the upper bound"),
+                    );
+                }
+            }
+            PatKind::Variant {
+                enum_name,
+                name,
+                args,
+            } => {
+                if let Some(enum_name) = enum_name {
+                    let Some(named) = self.type_named(*enum_name) else {
+                        self.bind_names_as_error(p, mutable, b);
+                        return;
+                    };
+                    if named != ty {
+                        let what = format!("a pattern of type `{}`", self.ty_name(named));
+                        self.pat_mismatch(span, ty, &what);
+                        self.bind_names_as_error(p, mutable, b);
+                        return;
+                    }
+                }
+                let Some(vi) = self.variant_of(ty, name.sym) else {
+                    if self.t.tcx.adt_of(ty).is_some_and(|(_, d)| d.is_enum()) {
+                        let msg = format!(
+                            "no variant named `{}` in enum `{}`",
+                            self.name(name.sym),
+                            self.ty_name(ty)
+                        );
+                        self.err(
+                            Diagnostic::error("E0234", msg).primary(name.span, "unknown variant"),
+                        );
+                    } else {
+                        self.pat_mismatch(span, ty, "a variant pattern");
+                    }
+                    self.bind_names_as_error(p, mutable, b);
+                    return;
+                };
+                self.variant_pat(p, ty, vi, args.as_deref(), name.span, mode, mutable, b);
+            }
+            PatKind::Struct { name, fields, rest } => {
+                self.struct_pat(p, ty, *name, fields, *rest, mode, mutable, b);
+            }
+            PatKind::Or(alts) => self.or_pat(alts, ty, mode, mutable, b),
+        }
+    }
+
+    /// Strips references from `ty`, adjusting the binding mode: through a
+    /// `&`, bindings borrow immutably even below a `&mut`.
+    fn peel_refs(&self, mut ty: Ty, mut mode: BindMode) -> (Ty, BindMode) {
+        while let TyKind::Ref(m, inner) = *self.t.tcx.kind(ty) {
+            mode = match mode {
+                BindMode::Value => BindMode::Ref(m),
+                BindMode::Ref(prev) => BindMode::Ref(prev && m),
+            };
+            ty = inner;
+        }
+        (ty, mode)
+    }
+
+    /// The index of variant `sym` if `ty` is an enum that has one.
+    fn variant_of(&self, ty: Ty, sym: Symbol) -> Option<u32> {
+        let (_, def) = self.t.tcx.adt_of(ty)?;
+        def.variant_index(sym).map(|i| i as u32)
+    }
+
+    /// The user type called `name` (or `Self`), reporting E0204 if unknown.
+    fn type_named(&mut self, name: Ident) -> Option<Ty> {
+        let ty = if self.name(name.sym) == "Self" {
+            self.self_ty
+        } else {
+            self.type_by_name.get(&name.sym).copied()
+        };
+        if ty.is_none() {
+            let msg = format!("cannot find type `{}` in this scope", self.name(name.sym));
+            self.err(Diagnostic::error("E0204", msg).primary(name.span, "not found"));
+        }
+        ty.filter(|t| *t != Ty::ERROR)
+    }
+
+    fn pat_mismatch(&mut self, span: Span, expected: Ty, found: &str) {
+        if matches!(expected, Ty::ERROR | Ty::NEVER) {
+            return;
+        }
+        let msg = format!("expected `{}`, found {found}", self.ty_name(expected));
+        self.err(Diagnostic::error("E0202", "mismatched types").primary(span, msg));
+    }
+
+    /// Checks a literal pattern against `ty`; false if it reported an error.
+    fn lit_pat(&mut self, lit: PatLit, ty: Ty, span: Span) -> bool {
+        match lit {
+            PatLit::Int(v) if self.t.tcx.is_int(ty) => {
+                let it = self.t.tcx.int_ty(ty).unwrap();
+                if v < it.min() || v > it.max() {
+                    let msg = format!("integer literal is out of range for `{}`", it.name());
+                    let label = format!(
+                        "the range of `{}` is {}..={}",
+                        it.name(),
+                        it.min(),
+                        it.max()
+                    );
+                    self.err(Diagnostic::error("E0205", msg).primary(span, label));
+                    return false;
+                }
+                true
+            }
+            PatLit::Char(_) if ty == Ty::CHAR => true,
+            PatLit::Bool(_) if ty == Ty::BOOL => true,
+            PatLit::Int(_) => {
+                self.pat_mismatch(span, ty, "an integer literal");
+                false
+            }
+            PatLit::Char(_) => {
+                self.pat_mismatch(span, ty, "a `char` literal");
+                false
+            }
+            PatLit::Bool(_) => {
+                self.pat_mismatch(span, ty, "a `bool` literal");
+                false
+            }
+        }
+    }
+
+    fn binding(
+        &mut self,
+        p: PatId,
+        name: Ident,
+        ty: Ty,
+        mode: BindMode,
+        mutable: bool,
+        b: &mut Bindings,
+    ) {
+        let local_ty = match mode {
+            BindMode::Ref(m) if !self.t.tcx.is_copy(ty) => self.t.tcx.intern(TyKind::Ref(m, ty)),
+            _ => ty,
+        };
+        self.t.pat_ty[p.0 as usize] = local_ty;
+        if let Some(&(_, _, first)) = b.list.iter().find(|(s, _, _)| *s == name.sym) {
+            let msg = format!(
+                "`{}` is bound more than once in the same pattern",
+                self.name(name.sym)
+            );
+            self.err(
+                Diagnostic::error("E0406", msg)
+                    .primary(name.span, "bound again here")
+                    .secondary(first, "first bound here"),
+            );
+            return;
+        }
+        let local = match b.reuse.get(&name.sym) {
+            Some(&local) => {
+                let first_ty = self.t.local(local).ty;
+                if first_ty != local_ty && !matches!(first_ty, Ty::ERROR) && local_ty != Ty::ERROR {
+                    let msg = format!(
+                        "`{}` has type `{}` here but `{}` in the first alternative",
+                        self.name(name.sym),
+                        self.ty_name(local_ty),
+                        self.ty_name(first_ty)
+                    );
+                    self.err(
+                        Diagnostic::error("E0202", "mismatched types").primary(name.span, msg),
+                    );
+                }
+                local
+            }
+            None => self.new_local(name, local_ty, mutable),
+        };
+        self.t.pat_local.insert(p, local);
+        b.list.push((name.sym, local, name.span));
+    }
+
+    /// Binds every name in `p` with the error type, so that later uses of
+    /// the names don't report E0201. Marking `p` as an error also keeps
+    /// the exhaustiveness checks from reporting on it.
+    fn bind_names_as_error(&mut self, p: PatId, mutable: bool, b: &mut Bindings) {
+        self.t.pat_ty[p.0 as usize] = Ty::ERROR;
+        let subs: Vec<PatId> = match &self.m.pat(p).kind {
+            PatKind::Binding(name) => {
+                let name = *name;
+                if !b.list.iter().any(|(s, _, _)| *s == name.sym) {
+                    let local = match b.reuse.get(&name.sym) {
+                        Some(&l) => l,
+                        None => self.new_local(name, Ty::ERROR, mutable),
+                    };
+                    self.t.pat_local.insert(p, local);
+                    b.list.push((name.sym, local, name.span));
+                }
+                vec![]
+            }
+            PatKind::Tuple(elems) => elems.clone(),
+            PatKind::Variant { args, .. } => args.clone().unwrap_or_default(),
+            PatKind::Struct { fields, .. } => fields.iter().map(|f| f.pat).collect(),
+            PatKind::Or(alts) => alts[..1].to_vec(),
+            PatKind::Wild | PatKind::Lit(_) | PatKind::Range(..) => vec![],
+        };
+        for sub in subs {
+            self.bind_names_as_error(sub, mutable, b);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn variant_pat(
+        &mut self,
+        p: PatId,
+        ty: Ty,
+        vi: u32,
+        args: Option<&[PatId]>,
+        name_span: Span,
+        mode: BindMode,
+        mutable: bool,
+        b: &mut Bindings,
+    ) {
+        self.t.pat_variant.insert(p, vi);
+        let def = self.t.tcx.adt_of(ty).unwrap().1;
+        let variant = &def.variants()[vi as usize];
+        let field_tys: Vec<Ty> = variant.fields.iter().map(|f| f.ty).collect();
+        let args = args.unwrap_or(&[]);
+        if args.len() != field_tys.len() {
+            let msg = format!(
+                "variant `{}.{}` has {} field(s), but the pattern has {}",
+                def.name,
+                variant.name,
+                field_tys.len(),
+                args.len()
+            );
+            self.err(
+                Diagnostic::error("E0405", msg)
+                    .primary(name_span, format!("expected {} field(s)", field_tys.len())),
+            );
+        }
+        for (i, sub) in args.iter().enumerate() {
+            let sub_ty = field_tys.get(i).copied().unwrap_or(Ty::ERROR);
+            self.pat(*sub, sub_ty, mode, mutable, b);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn struct_pat(
+        &mut self,
+        p: PatId,
+        ty: Ty,
+        name: Ident,
+        fields: &[FieldPat],
+        rest: bool,
+        mode: BindMode,
+        mutable: bool,
+        b: &mut Bindings,
+    ) {
+        let span = self.m.pat(p).span;
+        let named = self.type_named(name);
+        let def = match named.and_then(|t| self.t.tcx.adt_of(t)) {
+            Some((_, def)) if named == Some(ty) && !def.is_enum() => def.clone(),
+            _ => {
+                if let Some(named) = named {
+                    let what = format!("a pattern of type `{}`", self.ty_name(named));
+                    self.pat_mismatch(span, ty, &what);
+                }
+                self.bind_names_as_error(p, mutable, b);
+                return;
+            }
+        };
+        let mut seen: Vec<(Symbol, Span)> = vec![];
+        for f in fields {
+            let Some(i) = def.field_index(f.name.sym) else {
+                let msg = format!(
+                    "struct `{}` has no field named `{}`",
+                    def.name,
+                    self.name(f.name.sym)
+                );
+                self.err(Diagnostic::error("E0224", msg).primary(f.name.span, "unknown field"));
+                self.bind_names_as_error(f.pat, mutable, b);
+                continue;
+            };
+            if let Some(&(_, first)) = seen.iter().find(|(s, _)| *s == f.name.sym) {
+                let msg = format!(
+                    "field `{}` is matched more than once",
+                    self.name(f.name.sym)
+                );
+                self.err(
+                    Diagnostic::error("E0223", msg)
+                        .primary(f.name.span, "used again here")
+                        .secondary(first, "first used here"),
+                );
+                // Still bind its names so uses don't cascade into E0201.
+                self.bind_names_as_error(f.pat, mutable, b);
+                continue;
+            }
+            seen.push((f.name.sym, f.name.span));
+            self.pat(f.pat, def.fields()[i].ty, mode, mutable, b);
+        }
+        if !rest {
+            let missing: Vec<String> = def
+                .fields()
+                .iter()
+                .filter(|fd| !seen.iter().any(|(s, _)| *s == fd.sym))
+                .map(|fd| format!("`{}`", fd.name))
+                .collect();
+            if !missing.is_empty() {
+                let msg = format!("pattern does not mention field(s) {}", missing.join(", "));
+                self.err(
+                    Diagnostic::error("E0221", msg)
+                        .primary(span, format!("missing {}", missing.join(", ")))
+                        .hint("add `..` at the end to ignore the other fields"),
+                );
+            }
+        }
+    }
+
+    /// `p | q | ...`: every alternative must bind the same names, with the
+    /// same types (E0404, E0202). The names map to the same locals.
+    fn or_pat(&mut self, alts: &[PatId], ty: Ty, mode: BindMode, mutable: bool, b: &mut Bindings) {
+        let mut first = Bindings {
+            list: vec![],
+            reuse: b.reuse.clone(),
+        };
+        self.pat(alts[0], ty, mode, mutable, &mut first);
+        let reuse: HashMap<Symbol, LocalId> = first
+            .list
+            .iter()
+            .map(|(s, l, _)| (*s, *l))
+            .chain(b.reuse.iter().map(|(s, l)| (*s, *l)))
+            .collect();
+        for &alt in &alts[1..] {
+            let mut other = Bindings {
+                list: vec![],
+                reuse: reuse.clone(),
+            };
+            self.pat(alt, ty, mode, mutable, &mut other);
+            let alt_span = self.m.pat(alt).span;
+            for (sym, _, span) in &first.list {
+                if !other.list.iter().any(|(s, _, _)| s == sym) {
+                    self.missing_in_alt(*sym, alt_span, *span);
+                }
+            }
+            for (sym, _, span) in &other.list {
+                if !first.list.iter().any(|(s, _, _)| s == sym) {
+                    let first_span = self.m.pat(alts[0]).span;
+                    self.missing_in_alt(*sym, first_span, *span);
+                }
+            }
+        }
+        for (sym, local, span) in first.list {
+            if let Some(&(_, _, prev)) = b.list.iter().find(|(s, _, _)| *s == sym) {
+                let msg = format!(
+                    "`{}` is bound more than once in the same pattern",
+                    self.name(sym)
+                );
+                self.err(
+                    Diagnostic::error("E0406", msg)
+                        .primary(span, "bound again here")
+                        .secondary(prev, "first bound here"),
+                );
+                continue;
+            }
+            b.list.push((sym, local, span));
+        }
+    }
+
+    fn missing_in_alt(&mut self, sym: Symbol, alt_span: Span, bound_at: Span) {
+        let msg = format!(
+            "variable `{}` is not bound in all alternatives",
+            self.name(sym)
+        );
+        self.err(
+            Diagnostic::error("E0404", msg)
+                .primary(alt_span, "this alternative doesn't bind it")
+                .secondary(bound_at, "bound here"),
+        );
+    }
+
+    // ----- expressions ---------------------------------------------------
+
+    pub(crate) fn match_expr(&mut self, scrut: ExprId, arms: &[Arm], expected: Option<Ty>) -> Ty {
+        let scrut_ty = self.expr(scrut);
+        let mut result = Ty::NEVER;
+        for arm in arms {
+            self.scopes.push(HashMap::new());
+            self.bind_pat(arm.pat, scrut_ty, false);
+            if let Some(g) = arm.guard {
+                self.expect(g, Ty::BOOL);
+            }
+            let hint = if matches!(result, Ty::NEVER | Ty::ERROR) {
+                expected
+            } else {
+                Some(result)
+            };
+            let ty = self.expr_with(arm.body, hint);
+            let span = self.span(arm.body);
+            result = self.join(result, ty, span);
+            self.scopes.pop();
+        }
+        self.check_arms(scrut, scrut_ty, arms);
+        result
+    }
+
+    pub(crate) fn if_let(
+        &mut self,
+        pat: PatId,
+        scrut: ExprId,
+        then: &Block,
+        els: Option<ExprId>,
+        expected: Option<Ty>,
+    ) -> Ty {
+        let scrut_ty = self.expr(scrut);
+        self.scopes.push(HashMap::new());
+        self.bind_pat(pat, scrut_ty, false);
+        self.check_let_cond(pat, scrut_ty, "if let", "use `let` instead");
+        let then_ty = self.block(then, expected);
+        self.scopes.pop();
+        self.if_else_ty(then, then_ty, els, expected)
+    }
+
+    pub(crate) fn while_let(&mut self, pat: PatId, scrut: ExprId, body: &Block) -> Ty {
+        let scrut_ty = self.expr(scrut);
+        self.scopes.push(HashMap::new());
+        self.bind_pat(pat, scrut_ty, false);
+        self.check_let_cond(
+            pat,
+            scrut_ty,
+            "while let",
+            "this loop only ends with `break`; use `loop` with a `let` inside",
+        );
+        self.loops.push(LoopCx {
+            kind: LoopKind::While,
+            break_ty: None,
+            expected: None,
+        });
+        let ty = self.block(body, Some(Ty::UNIT));
+        self.loops.pop();
+        self.scopes.pop();
+        self.coerce(ty, Ty::UNIT, body.span);
+        Ty::UNIT
+    }
+}
+
+impl Checker<'_> {
+    /// `p` as a deconstructed pattern for the exhaustiveness checker, or
+    /// `None` if it contains errors (already reported).
+    fn dpat(&self, p: PatId) -> Option<DPat> {
+        let ty = self.t.pat_ty(p);
+        if ty == Ty::ERROR {
+            return None;
+        }
+        let variant = self.t.pat_variant.get(&p).copied();
+        Some(match &self.m.pat(p).kind {
+            PatKind::Wild => DPat::wild(),
+            PatKind::Binding(_) => match variant {
+                Some(v) => DPat::new(Ctor::Variant(v), vec![]),
+                None => DPat::wild(),
+            },
+            PatKind::Variant { args, .. } => {
+                let args = args.as_deref().unwrap_or(&[]);
+                let (_, def) = self.t.tcx.adt_of(ty)?;
+                let v = variant?;
+                if def.variants()[v as usize].fields.len() != args.len() {
+                    return None;
+                }
+                let fields = args.iter().map(|a| self.dpat(*a)).collect::<Option<_>>()?;
+                DPat::new(Ctor::Variant(v), fields)
+            }
+            PatKind::Tuple(elems) => {
+                let fields = elems.iter().map(|e| self.dpat(*e)).collect::<Option<_>>()?;
+                DPat::new(Ctor::Single, fields)
+            }
+            PatKind::Struct { fields, .. } => {
+                let (_, def) = self.t.tcx.adt_of(ty)?;
+                // One sub-pattern per declared field; unmentioned ones are `_`.
+                let mut subs = vec![DPat::wild(); def.fields().len()];
+                for f in fields {
+                    let i = def.field_index(f.name.sym)?;
+                    subs[i] = self.dpat(f.pat)?;
+                }
+                DPat::new(Ctor::Single, subs)
+            }
+            PatKind::Lit(PatLit::Bool(b)) => DPat::new(Ctor::Bool(*b), vec![]),
+            PatKind::Lit(l) => {
+                let v = lit_value(*l)?;
+                DPat::new(Ctor::Range(v, v), vec![])
+            }
+            PatKind::Range(lo, hi) => {
+                let (lo, hi) = (lit_value(*lo)?, lit_value(*hi)?);
+                if lo > hi {
+                    return None;
+                }
+                DPat::new(Ctor::Range(lo, hi), vec![])
+            }
+            PatKind::Or(alts) => {
+                let alts = alts.iter().map(|a| self.dpat(*a)).collect::<Option<_>>()?;
+                DPat::new(Ctor::Or, alts)
+            }
+        })
+    }
+
+    /// True if `p` matches every value of type `ty`. Patterns with errors
+    /// count as irrefutable, so they don't cause a second error.
+    pub(crate) fn irrefutable(&self, p: PatId, ty: Ty) -> bool {
+        match self.dpat(p) {
+            Some(d) => exhaust::is_irrefutable(&self.t.tcx, ty, &d),
+            None => true,
+        }
+    }
+
+    /// Reports a `match` that doesn't cover every value (E0401) and arms
+    /// that can never run (W0402).
+    fn check_arms(&mut self, scrut: ExprId, scrut_ty: Ty, arms: &[Arm]) {
+        // An arm that failed to parse leaves an `Error` body: the arms are
+        // incomplete, so missing cases would be false alarms.
+        let malformed = arms
+            .iter()
+            .any(|a| matches!(self.m.expr(a.body).kind, ExprKind::Error));
+        if scrut_ty == Ty::ERROR || malformed {
+            return;
+        }
+        let Some(pats) = arms
+            .iter()
+            .map(|a| self.dpat(a.pat).map(|d| (d, a.guard.is_some())))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return;
+        };
+        let report = exhaust::check_match(&self.t.tcx, scrut_ty, &pats);
+        for i in report.unreachable {
+            let span = self.m.pat(arms[i].pat).span;
+            self.err(
+                Diagnostic::warning("W0402", "unreachable pattern")
+                    .primary(span, "this arm can never run")
+                    .note("the arms above it already match every value it matches"),
+            );
+        }
+        if !report.missing.is_empty() {
+            let span = self.span(scrut);
+            let list = witness_list(&report.missing);
+            let msg = format!("non-exhaustive patterns: {list} not covered");
+            self.err(
+                Diagnostic::error("E0401", msg)
+                    .primary(span, "no arm matches these values")
+                    .hint(
+                        "add arms for the missing cases, or a `_ =>` arm to match everything else",
+                    ),
+            );
+        }
+    }
+
+    /// W0403 for an `if let` / `while let` whose pattern always matches.
+    fn check_let_cond(&mut self, pat: PatId, ty: Ty, what: &str, instead: &str) {
+        let Some(d) = self.dpat(pat) else {
+            return;
+        };
+        if ty == Ty::ERROR || !exhaust::is_irrefutable(&self.t.tcx, ty, &d) {
+            return;
+        }
+        let span = self.m.pat(pat).span;
+        self.err(
+            Diagnostic::warning("W0403", format!("irrefutable `{what}` pattern"))
+                .primary(span, "this pattern always matches")
+                .hint(instead.to_string()),
+        );
+    }
+}
+
+/// `` `A` ``, `` `A` and `B` ``, `` `A`, `B` and `C` ``, or the first
+/// three and "more" when the list was cut short.
+fn witness_list(missing: &[String]) -> String {
+    let quoted: Vec<String> = missing
+        .iter()
+        .take(exhaust::MAX_WITNESSES)
+        .map(|m| format!("`{m}`"))
+        .collect();
+    if missing.len() > exhaust::MAX_WITNESSES {
+        return format!("{} and more", quoted.join(", "));
+    }
+    match quoted.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => quoted.join(""),
+    }
+}
+
+/// The value of an integer or `char` literal, for range checks.
+pub(crate) fn lit_value(l: PatLit) -> Option<i128> {
+    match l {
+        PatLit::Int(v) => Some(v),
+        PatLit::Char(c) => Some(c as i128),
+        PatLit::Bool(_) => None,
+    }
+}

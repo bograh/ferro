@@ -51,13 +51,13 @@ else {
 | Kind | Examples |
 |---|---|
 | Integer | `42`, `1_000_000`, `0xff`, `0b1010`, `0o17` |
-| Float (*planned*) | `1.5`, `2e3`, `1e-9` |
+| Float | `1.5`, `2e3`, `1e-9` |
 | Boolean | `true`, `false` |
-| Character (*planned*) | `'a'`, `'\n'`, `'\u{e9}'` |
+| Character | `'a'`, `'\n'`, `'\u{e9}'` |
 | String | `"hello"`, `"tab\there"`, `"quote: \""` |
 | Unit | `()` |
 
-`_` may separate digits anywhere in a number. An integer literal must fit in 64 bits (otherwise you get error E0003). `0..10` lexes as a range, not as a float.
+`_` may separate digits anywhere in a number. An integer literal must fit in 64 bits (otherwise you get error E0003), and its type must be able to hold it (E0205; see [number literals](02-values-and-variables.md#number-literals-take-their-type-from-context)). `0..10` lexes as a range, not as a float, and `1.abs()` is a method call on `1`, because a `.` starts a fraction only when a digit follows it.
 
 String and character escapes: `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\'` and `\u{XXXX}` (1–6 hex digits giving a Unicode scalar value).
 
@@ -70,7 +70,7 @@ fn let var type struct enum impl match if else for in while loop
 break continue return true false self Self
 ```
 
-`type`, `struct`, `enum`, `impl`, `match`, `for`, `in`, `self` and `Self` are reserved now and will be used by planned features.
+`for` and `in` are reserved now and will be used by planned features. `mut` is not a keyword: it only appears in `&mut self`.
 
 ## Operators and punctuation
 

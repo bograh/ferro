@@ -1,4 +1,4 @@
-# 6. The `ferro` tool
+# 10. The `ferro` tool
 
 ```
 ferro <command> <file.fe> [options]
@@ -8,7 +8,9 @@ ferro <command> <file.fe> [options]
 |---|---|
 | `ferro run main.fe` | Compiles to a temporary executable and runs it. The exit status is the program's own. |
 | `ferro build main.fe` | Compiles to an executable named after the file (`./main`). |
-| `ferro check main.fe` | Reports errors without generating code. This is the fastest way to check a program. |
+| `ferro check main.fe` | Reports errors and warnings without generating code. This is the fastest way to check a program. |
+
+All three commands print warnings to stderr. Warnings don't change the exit status.
 
 | Option | Meaning |
 |---|---|

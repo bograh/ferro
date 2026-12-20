@@ -1,0 +1,80 @@
+type Shape enum {
+    Circle(r: f64)
+    Rect(w: f64, h: f64)
+    Empty
+}
+
+type Color enum { Red, Green, Blue }
+
+type Never enum {}
+
+type Point struct { x: int, y: int }
+
+fn missing_variant(s: Shape) -> f64 {
+    match s { // error: E0401 @ 14
+        Circle(r) => r
+        Rect(w, _) => w
+    }
+}
+
+fn guards_dont_count(c: Color) -> int {
+    match c { // error: E0401 @ 21
+        Red => 0
+        Green if true => 1
+        Green => 2
+    }
+}
+
+fn int_gaps(n: u8) -> int {
+    match n { // error: E0401 @ 29
+        0..=99 => 0
+        101..=255 => 1
+    }
+}
+
+fn nested(p: (bool, Color)) -> int {
+    match p { // error: E0401 @ 36
+        (true, _) => 0
+        (false, Red) | (false, Green) => 1
+    }
+}
+
+fn struct_fields(p: Point) -> int {
+    match p { // error: E0401 @ 43
+        Point { x: 0, .. } => 0
+        Point { y: 0, .. } => 1
+    }
+}
+
+fn many_missing(n: int) -> int {
+    match n { // error: E0401 @ 50
+        0 => 0
+    }
+}
+
+// An enum with no variants has no values, so an empty match covers it.
+fn empty(n: Never) -> int {
+    match n {}
+}
+
+fn unreachable_arms(s: Shape, c: char) -> int {
+    let a = match s {
+        _ => 0
+        Empty => 1 // warning: W0402 @ 63
+    }
+    let b = match c {
+        'a'..='z' => 0
+        'm' => 1 // warning: W0402 @ 67
+        _ => 2
+    }
+    a + b
+}
+
+fn irrefutable_lets(p: Point, t: (bool, int)) {
+    let Point { x, y } = p
+    let (true, n) | (false, n) = t
+    if let (_, m) = t { } // warning: W0403 @ 76
+    let _ = x + y + n
+}
+
+fn main() {}

@@ -1,0 +1,12 @@
+fn main() {
+    var x: u8 = 250
+    x += 5
+    println("{}", x)
+    x += 1
+    println("unreachable")
+}
+
+// expect:
+// 255
+// expect-exit: 101
+// expect-stderr: panic at narrow_overflow.fe:5:5: attempt to add with overflow

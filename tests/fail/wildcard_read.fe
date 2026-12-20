@@ -1,0 +1,5 @@
+fn main() {
+    let _ = 1
+    let _ = 2
+    let x = _ // error: E0201 @ 4
+}

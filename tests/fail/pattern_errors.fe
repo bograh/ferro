@@ -1,0 +1,47 @@
+type Shape enum {
+    Circle(r: f64)
+    Rect(w: f64, h: f64)
+    Empty
+}
+
+type Point struct { x: int, y: int }
+
+fn main() {
+    let s = Shape.Empty
+    let n = 5
+    let p = Point { x: 1, y: 2 }
+    let _ = match s {
+        Circle(r, extra) => r // error: E0405 @ 14
+        Triangle(_) => 0.0 // error: E0234 @ 15
+        Rect(w, _) | Circle(w) => w
+        Rect(a, _) | Empty => 0.0 // error: E0404 @ 17
+        Point { x, .. } => 0.0 // error: E0202 @ 18
+        _ => 1 // error: E0202 @ 19
+    }
+    let _ = match n {
+        'a' => 1 // error: E0202 @ 22
+        (x, x) => 2 // error: E0202 @ 23
+        300..=10 => 3 // error: E0407 @ 24
+        _ => 4
+    }
+    let _ = match (n, n) {
+        (x, x) => x // error: E0406 @ 28
+    }
+    let byte: u8 = 1
+    let _ = match byte {
+        256 => 1 // error: E0205 @ 32
+        _ => 2
+    }
+    let Circle(r) = s // error: E0403 @ 35
+    let 1 = n // error: E0403 @ 36
+    let Point { x } = p // error: E0221 @ 37
+    let Point { z, .. } = p // error: E0224 @ 38
+    if let Quit = s { } // error: E0202 @ 39
+    let _ = match s {
+        Quit => 1 // error: E0202 @ 41
+    }
+    let _ = r
+}
+
+// A variant of another enum, used as a bare name against a `Shape`.
+type Signal enum { Quit }

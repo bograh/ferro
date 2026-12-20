@@ -1,0 +1,34 @@
+// Every integer width, literals typed by context, wrapping-free arithmetic.
+fn avg(a: u8, b: u8) -> u8 {
+    (a / 2) + (b / 2) + (a % 2 + b % 2) / 2
+}
+
+fn main() {
+    let a: i8 = -128
+    let b: i16 = 32767
+    let c: i32 = -2147483648
+    let d: i64 = -9223372036854775808
+    let e: u8 = 255
+    let f: u16 = 65535
+    let g: u32 = 4294967295
+    let h: u64 = 18446744073709551615
+    println("{} {} {} {}", a, b, c, d)
+    println("{} {} {} {}", e, f, g, h)
+    println("{}", avg(255, 253))
+    let x: u32 = 7
+    println("{} {} {}", x * 3, 100 - x, x << 4)
+    let y: i16 = -300
+    println("{} {} {}", y / 7, y % 7, y >> 2)
+    println("{} {}", e & 15, e ^ 1)
+    let big: uint = 1 << 63
+    println("{}", big)
+}
+
+// expect:
+// -128 32767 -2147483648 -9223372036854775808
+// 255 65535 4294967295 18446744073709551615
+// 254
+// 21 93 112
+// -42 -6 -75
+// 15 254
+// 9223372036854775808

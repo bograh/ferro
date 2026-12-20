@@ -10,3 +10,4 @@ publish = false
 [dev-dependencies]
 ferro_diag.workspace = true
 ferro_driver.workspace = true
+ferro_runtime.workspace = true

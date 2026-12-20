@@ -1,0 +1,45 @@
+type Point struct {
+    x: int
+    y: int
+}
+
+type Rect struct {
+    min: Point
+    max: Point
+    label: (char, u8)
+}
+
+type Empty struct {}
+
+fn area(r: Rect) -> int {
+    (r.max.x - r.min.x) * (r.max.y - r.min.y)
+}
+
+fn origin() -> Point {
+    Point { x: 0, y: 0 }
+}
+
+fn main() {
+    let x = 3
+    let p = Point { y: 4, x }
+    println("{} {}", p.x, p.y)
+    println("{:?}", p)
+    var r = Rect { min: origin(), max: p, label: ('r', 1) }
+    println("{}", area(r))
+    r.max.x = 10
+    r.min.y -= 2
+    println("{:?}", r)
+    println("{}", area(r))
+    println("{:?}", Empty {})
+    let sum = Point { x: r.max.x + r.min.x, y: r.max.y + r.min.y }
+    println("{:?}", sum)
+}
+
+// expect:
+// 3 4
+// Point { x: 3, y: 4 }
+// 12
+// Rect { min: Point { x: 0, y: -2 }, max: Point { x: 10, y: 4 }, label: ('r', 1) }
+// 60
+// Empty
+// Point { x: 10, y: 2 }

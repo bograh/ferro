@@ -1,0 +1,25 @@
+type P struct {
+    x: int
+}
+
+impl P {
+    fn new() -> Self { P { x: 0 } }
+    fn read(&self) -> int { self.x }
+    fn poke(&mut self) { self.x += 1 }
+    fn bad(&self) {
+        self.x = 2 // error: E0208 @ 10
+        self.poke() // error: E0302 @ 11
+    }
+}
+
+impl Nope {} // error: E0204 @ 15
+
+fn free(&self) {} // error: E0231 @ 17
+
+fn main() {
+    let p = P.new()
+    p.poke() // error: E0302 @ 21
+    let _ = p.missing() // error: E0225 @ 22
+    let _ = P.read() // error: E0232 @ 23
+    let _ = p.new() // error: E0232 @ 24
+}

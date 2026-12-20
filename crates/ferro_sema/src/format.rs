@@ -4,7 +4,10 @@
 #[derive(Clone, Debug, PartialEq)]
 pub enum FmtPiece {
     Lit(String),
-    Arg,
+    /// A placeholder: `{}` (`debug: false`) or `{:?}` (`debug: true`).
+    Arg {
+        debug: bool,
+    },
 }
 
 pub fn parse_format(s: &str) -> Result<Vec<FmtPiece>, String> {
@@ -38,7 +41,9 @@ pub fn parse_format(s: &str) -> Result<Vec<FmtPiece>, String> {
                 if !lit.is_empty() {
                     pieces.push(FmtPiece::Lit(std::mem::take(&mut lit)));
                 }
-                pieces.push(FmtPiece::Arg);
+                pieces.push(FmtPiece::Arg {
+                    debug: !spec.is_empty(),
+                });
             }
             '}' => {
                 return Err("unmatched `}` in format string; use `}}` for a literal brace".into());
@@ -61,7 +66,12 @@ mod tests {
     fn parses_placeholders_and_escapes() {
         assert_eq!(
             parse_format("a {} b {:?}"),
-            Ok(vec![Lit("a ".into()), Arg, Lit(" b ".into()), Arg])
+            Ok(vec![
+                Lit("a ".into()),
+                Arg { debug: false },
+                Lit(" b ".into()),
+                Arg { debug: true }
+            ])
         );
         assert_eq!(parse_format("{{}}"), Ok(vec![Lit("{}".into())]));
         assert_eq!(parse_format(""), Ok(vec![]));

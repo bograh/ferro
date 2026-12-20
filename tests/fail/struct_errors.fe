@@ -1,0 +1,18 @@
+type Point struct {
+    x: int
+    y: int
+}
+
+type Node struct { // error: E0229 @ 6
+    next: Node
+}
+
+type Point struct {} // error: E0212 @ 10
+
+fn main() {
+    let p = Point { x: 1 } // error: E0221 @ 13
+    let q = Point { x: 1, y: 2, z: 3 } // error: E0224 @ 14
+    let _ = q.w // error: E0224 @ 15
+    q.x = 5 // error: E0208 @ 16
+    let _ = Point { x: true, y: 1 } // error: E0202 @ 17
+}

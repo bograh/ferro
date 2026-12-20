@@ -1,0 +1,17 @@
+fn noisy(x: int) -> int {
+    println("noisy {}", x)
+    x * 2
+}
+
+fn main() {
+    let _ = noisy(1)
+    let _ = noisy(2)
+    let y = noisy(3)
+    println("{}", y)
+}
+
+// expect:
+// noisy 1
+// noisy 2
+// noisy 3
+// 6
