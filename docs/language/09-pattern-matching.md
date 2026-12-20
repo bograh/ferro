@@ -45,7 +45,7 @@ Float literals can't be used as patterns.
 
 Inside a pattern, the enum name can be left out: when the matched value's type is an enum, `Circle(r)` means `Shape.Circle(r)`. A bare name such as `Empty` is a unit variant if the enum has a variant by that name, and a new variable otherwise.
 
-A bare name that is a variant of a *different* enum is an error (E0202) rather than a catch-all variable, since that is almost always a mistake.
+When the matched value is an enum, a bare name that is a variant of a *different* enum is an error (E0202) rather than a catch-all variable, since that is almost always a mistake. When the matched value isn't an enum, a bare name is always a new variable, even if some enum has a variant by that name: with `type E enum { a, b }` in scope, `let a = 5` declares a variable `a`.
 
 ### Guards
 
@@ -58,6 +58,18 @@ let sign = match n {
     _ => 1
 }
 ```
+
+When the pattern has alternatives (`p | q`, below), the guard is checked for each alternative that matches, in order, as in Rust. If it is false for one alternative, the next one is tried before moving on to the next arm:
+
+```ferro
+let r = match (1, 2) {
+    (x, _) | (_, x) if x > 1 => x   // first tries x = 1, then x = 2
+    _ => 0
+}
+// r is 2
+```
+
+The guard can therefore run more than once for a single arm.
 
 ### Alternatives
 

@@ -38,7 +38,7 @@ fn pick(n: int) -> Color {
 }
 ```
 
-Unqualified names are looked up as variables and functions first, so a local variable called `Red` hides the variant. Without an expected type, `Circle(1.0)` is an unknown name (E0201), and the error suggests `Shape.Circle`.
+Unqualified names are looked up as variables and functions first, so a local variable or parameter called `Red` hides the variant. Declaring one is allowed: `let Red = 5` is an ordinary variable, because the value isn't an enum (see [chapter 9](09-pattern-matching.md#variant-names)). Without an expected type, `Circle(1.0)` is an unknown name (E0201), and the error suggests `Shape.Circle`.
 
 Mistakes in construction:
 

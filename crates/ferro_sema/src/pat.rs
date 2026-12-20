@@ -69,14 +69,20 @@ impl Checker<'_> {
             PatKind::Binding(name) => match unit_variant {
                 Some(vi) => self.variant_pat(p, ty, vi, None, span, mode, mutable, b),
                 None => {
-                    // A name that is a variant of another enum is almost
-                    // certainly not meant as a catch-all binding.
+                    // Matching an enum, a name that is a variant of another
+                    // enum is almost certainly not meant as a catch-all
+                    // binding. Against any other type it is just a name.
+                    let scrut_is_enum = self
+                        .t
+                        .tcx
+                        .adt_of(self.t.tcx.auto_deref(ty))
+                        .is_some_and(|(_, d)| d.is_enum());
                     if let Some(def) = self
                         .t
                         .tcx
                         .adts
                         .iter()
-                        .find(|d| d.variant_index(name.sym).is_some())
+                        .find(|d| scrut_is_enum && d.variant_index(name.sym).is_some())
                     {
                         let what = format!("variant `{}.{}`", def.name, self.name(name.sym));
                         self.pat_mismatch(span, ty, &what);

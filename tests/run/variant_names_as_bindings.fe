@@ -1,0 +1,23 @@
+// A name that is a variant of some enum is still an ordinary variable
+// name when the matched value is not an enum.
+type E enum { a, b }
+type S enum { C(r: f64), E }
+
+fn first(t: (int, int)) -> int {
+    let (a, b) = t
+    a * 10 + b
+}
+
+fn main() {
+    let e = E.b
+    let s = S.C(1.5)
+    println("{:?} {:?}", e, s)
+    let a = 5
+    let E = 7
+    let C = match a { b => b + 1 }
+    println("{} {} {} {}", a, E, C, first((1, 2)))
+}
+
+// expect:
+// b C(1.5)
+// 5 7 6 12

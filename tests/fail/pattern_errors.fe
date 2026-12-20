@@ -36,9 +36,12 @@ fn main() {
     let 1 = n // error: E0403 @ 36
     let Point { x } = p // error: E0221 @ 37
     let Point { z, .. } = p // error: E0224 @ 38
-    if let Empty = n { } // error: E0202 @ 39
-    let _ = match n {
-        Empty => 1 // error: E0202 @ 41
+    if let Quit = s { } // error: E0202 @ 39
+    let _ = match s {
+        Quit => 1 // error: E0202 @ 41
     }
     let _ = r
 }
+
+// A variant of another enum, used as a bare name against a `Shape`.
+type Signal enum { Quit }
