@@ -137,6 +137,26 @@ impl Validator<'_> {
                 }
                 Ok(*ty)
             }
+            Rvalue::Variant(ty, v, ops) => {
+                let Some(fields) = variant_field_tys(&self.m.tcx, *ty, *v) else {
+                    return Err(format!("`{}` has no variant {v}", self.ty_name(*ty)));
+                };
+                if fields.len() != ops.len() {
+                    return Err(format!(
+                        "variant {v} of `{}` built from {} operand(s)",
+                        self.ty_name(*ty),
+                        ops.len()
+                    ));
+                }
+                for (i, (op, field_ty)) in ops.iter().zip(fields).enumerate() {
+                    self.expect_ty(
+                        &format!("variant field {i}"),
+                        self.operand_ty(op)?,
+                        field_ty,
+                    )?;
+                }
+                Ok(*ty)
+            }
             Rvalue::Binary(op, a, b) => {
                 let (ta, tb) = (self.operand_ty(a)?, self.operand_ty(b)?);
                 if matches!(op, BinOp::Shl | BinOp::Shr) {

@@ -63,11 +63,11 @@ impl Checker<'_> {
             ExprKind::Str(_) => self.unsupported(e, "string values outside of `println`"),
             ExprKind::Bool(_) => Ty::BOOL,
             ExprKind::Unit => Ty::UNIT,
-            ExprKind::Name(sym) => self.name_expr(e, *sym),
+            ExprKind::Name(sym) => self.name_expr(e, *sym, expected),
             ExprKind::Unary(op, a) => self.unary(e, *op, *a, expected),
             ExprKind::Binary(op, a, b) => self.binary(e, *op, *a, *b, expected),
             ExprKind::Assign(op, lhs, rhs) => self.assign(*op, *lhs, *rhs),
-            ExprKind::Call(callee, args) => self.call(e, *callee, args),
+            ExprKind::Call(callee, args) => self.call(e, *callee, args, expected),
             ExprKind::MethodCall(recv, name, args) => self.method_call(e, *recv, *name, args),
             ExprKind::Tuple(elems) => {
                 let hints: Vec<Option<Ty>> = match expected.and_then(|t| self.t.tcx.tuple_elems(t))
@@ -101,6 +101,12 @@ impl Checker<'_> {
                 Ty::ERROR
             }
             ExprKind::Field(base, name) => {
+                if let Some(owner) = self.type_name_expr(*base)
+                    && self.is_enum(owner)
+                {
+                    self.t.expr_ty[base.0 as usize] = Ty::UNIT;
+                    return self.qualified_variant(e, owner, *name, None);
+                }
                 let base_ty = self.expr(*base);
                 let base_ty = self.t.tcx.auto_deref(base_ty);
                 if base_ty == Ty::ERROR {
@@ -109,7 +115,7 @@ impl Checker<'_> {
                 if let Some((_, def)) = self.t.tcx.adt_of(base_ty)
                     && let Some(i) = def.field_index(name.sym)
                 {
-                    return def.fields[i].ty;
+                    return def.fields()[i].ty;
                 }
                 let msg = format!(
                     "no field `{}` on type `{}`",
@@ -467,6 +473,25 @@ impl Checker<'_> {
             return Ty::ERROR;
         };
         let def = self.t.tcx.adt_of(ty).unwrap().1.clone();
+        if def.is_enum() {
+            for f in fields {
+                self.expr(f.value);
+            }
+            let msg = format!("`{}` is an enum, not a struct", def.name);
+            let hint = match def.variants().first() {
+                Some(v) => format!(
+                    "build a value from a variant, e.g. `{}.{}`",
+                    def.name, v.name
+                ),
+                None => "this enum has no variants, so it has no values".to_string(),
+            };
+            self.err(
+                Diagnostic::error("E0235", msg)
+                    .primary(name.span, "")
+                    .hint(hint),
+            );
+            return Ty::ERROR;
+        }
         let mut seen: Vec<(Symbol, Span)> = vec![];
         for f in fields {
             let Some(i) = def.field_index(f.name.sym) else {
@@ -490,10 +515,10 @@ impl Checker<'_> {
                 continue;
             }
             seen.push((f.name.sym, f.name.span));
-            self.expect(f.value, def.fields[i].ty);
+            self.expect(f.value, def.fields()[i].ty);
         }
         let missing: Vec<String> = def
-            .fields
+            .fields()
             .iter()
             .filter(|fd| !seen.iter().any(|(s, _)| *s == fd.sym))
             .map(|fd| format!("`{}`", fd.name))
@@ -560,9 +585,15 @@ impl Checker<'_> {
         }))
     }
 
-    fn name_expr(&mut self, e: ExprId, sym: Symbol) -> Ty {
+    fn name_expr(&mut self, e: ExprId, sym: Symbol, expected: Option<Ty>) -> Ty {
         let span = self.span(e);
-        match self.lookup(sym) {
+        let res = self.lookup(sym);
+        if res.is_none()
+            && let Some((ty, vi)) = self.expected_variant(expected, sym)
+        {
+            return self.variant_ctor(e, ty, vi, None, span);
+        }
+        match res {
             Some(Res::Local(l)) => {
                 self.t.res.insert(e, Res::Local(l));
                 self.t.local(l).ty
@@ -581,7 +612,9 @@ impl Checker<'_> {
             }
             None => {
                 let msg = format!("cannot find value `{}` in this scope", self.name(sym));
-                self.err(Diagnostic::error("E0201", msg).primary(span, "not found in this scope"));
+                let d = Diagnostic::error("E0201", msg).primary(span, "not found in this scope");
+                let d = self.variant_hint(d, sym);
+                self.err(d);
                 Ty::ERROR
             }
         }
@@ -593,7 +626,7 @@ impl Checker<'_> {
         }
     }
 
-    fn call(&mut self, call: ExprId, callee: ExprId, args: &[ExprId]) -> Ty {
+    fn call(&mut self, call: ExprId, callee: ExprId, args: &[ExprId], expected: Option<Ty>) -> Ty {
         let span = self.span(callee);
         let ExprKind::Name(sym) = self.m.expr(callee).kind else {
             self.check_args_only(args);
@@ -603,11 +636,19 @@ impl Checker<'_> {
             return Ty::ERROR;
         };
         self.t.expr_ty[callee.0 as usize] = Ty::UNIT;
-        match self.lookup(sym) {
+        let res = self.lookup(sym);
+        if res.is_none()
+            && let Some((ty, vi)) = self.expected_variant(expected, sym)
+        {
+            return self.variant_ctor(call, ty, vi, Some(args), span);
+        }
+        match res {
             None => {
                 self.check_args_only(args);
                 let msg = format!("cannot find function `{}` in this scope", self.name(sym));
-                self.err(Diagnostic::error("E0201", msg).primary(span, "not found in this scope"));
+                let d = Diagnostic::error("E0201", msg).primary(span, "not found in this scope");
+                let d = self.variant_hint(d, sym);
+                self.err(d);
                 Ty::ERROR
             }
             Some(Res::Local(_)) => {
@@ -654,6 +695,95 @@ impl Checker<'_> {
         }
     }
 
+    /// Adds "did you mean `E.V`?" when some enum has a variant named `sym`.
+    fn variant_hint(&self, d: Diagnostic, sym: Symbol) -> Diagnostic {
+        let found = self
+            .t
+            .tcx
+            .adts
+            .iter()
+            .find(|def| def.variant_index(sym).is_some());
+        match found {
+            Some(def) => d.hint(format!(
+                "did you mean `{}.{}`? Variants can be written unqualified only where the enum type is expected",
+                def.name,
+                self.name(sym)
+            )),
+            None => d,
+        }
+    }
+
+    fn is_enum(&self, ty: Ty) -> bool {
+        self.t.tcx.adt_of(ty).is_some_and(|(_, def)| def.is_enum())
+    }
+
+    /// If the expected type is an enum with a variant called `sym`, that
+    /// enum and the variant's index: an unqualified `V` or `V(args)`.
+    fn expected_variant(&self, expected: Option<Ty>, sym: Symbol) -> Option<(Ty, u32)> {
+        let ty = expected?;
+        let (_, def) = self.t.tcx.adt_of(ty)?;
+        def.variant_index(sym).map(|vi| (ty, vi as u32))
+    }
+
+    /// `Enum.name` (`args` is `None`) or `Enum.name(args)`.
+    fn qualified_variant(
+        &mut self,
+        e: ExprId,
+        owner: Ty,
+        name: Ident,
+        args: Option<&[ExprId]>,
+    ) -> Ty {
+        let def = self.t.tcx.adt_of(owner).unwrap().1;
+        let Some(vi) = def.variant_index(name.sym) else {
+            let msg = format!(
+                "no variant named `{}` in enum `{}`",
+                self.name(name.sym),
+                def.name
+            );
+            if let Some(args) = args {
+                self.check_args_only(args);
+            }
+            self.err(Diagnostic::error("E0234", msg).primary(name.span, "unknown variant"));
+            return Ty::ERROR;
+        };
+        self.variant_ctor(e, owner, vi as u32, args, name.span)
+    }
+
+    /// Checks the construction of variant `vi` of enum `ty`, with `args` if
+    /// it was written as a call. `span` points at the variant name.
+    fn variant_ctor(
+        &mut self,
+        e: ExprId,
+        ty: Ty,
+        vi: u32,
+        args: Option<&[ExprId]>,
+        span: Span,
+    ) -> Ty {
+        let def = self.t.tcx.adt_of(ty).unwrap().1;
+        let variant = &def.variants()[vi as usize];
+        let what = format!("{}.{}", def.name, variant.name);
+        let params: Vec<Ty> = variant.fields.iter().map(|f| f.ty).collect();
+        match args {
+            None if !params.is_empty() => {
+                let msg = format!("variant `{what}` has fields, so it must be called");
+                let hint = format!("pass the field values: `{what}(...)`");
+                self.err(Diagnostic::error("E0235", msg).primary(span, "").hint(hint));
+                return Ty::ERROR;
+            }
+            Some(args) if params.is_empty() => {
+                self.check_args_only(args);
+                let msg = format!("variant `{what}` has no fields");
+                let hint = format!("write it without parentheses: `{what}`");
+                self.err(Diagnostic::error("E0235", msg).primary(span, "").hint(hint));
+                return Ty::ERROR;
+            }
+            Some(args) => self.check_call_args(e, &format!("variant `{what}`"), &params, args),
+            None => {}
+        }
+        self.t.variant.insert(e, (ty, vi));
+        ty
+    }
+
     /// If `e` is a bare name that refers to a type (`Point`, `Self`) rather
     /// than a variable, that type.
     fn type_name_expr(&self, e: ExprId) -> Option<Ty> {
@@ -671,6 +801,15 @@ impl Checker<'_> {
 
     fn method_call(&mut self, e: ExprId, recv: ExprId, name: Ident, args: &[ExprId]) -> Ty {
         if let Some(owner) = self.type_name_expr(recv) {
+            // On an enum, a name that isn't an associated function is a
+            // variant (and E0234 if it doesn't exist either).
+            if let Some((_, def)) = self.t.tcx.adt_of(owner)
+                && (def.variant_index(name.sym).is_some()
+                    || (def.is_enum() && !self.methods.contains_key(&(owner, name.sym))))
+            {
+                self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
+                return self.qualified_variant(e, owner, name, Some(args));
+            }
             return self.assoc_call(e, recv, owner, name, args);
         }
         let recv_ty = self.expr(recv);

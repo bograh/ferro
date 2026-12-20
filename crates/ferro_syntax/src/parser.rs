@@ -216,12 +216,13 @@ impl Parser<'_> {
                 }))
             }
             TokenKind::Enum => {
-                let span = self.peek_span();
-                self.diags.push(
-                    Diagnostic::error("E0199", "`enum` declarations are not supported yet")
-                        .primary(span, "not supported in this version of ferro"),
-                );
-                None
+                self.bump();
+                let (variants, end) = self.parse_variant_decls()?;
+                Some(Item::Enum(EnumDecl {
+                    name,
+                    variants,
+                    span: start.to(end),
+                }))
             }
             _ => {
                 self.error_expected("`struct` or `enum`");
@@ -254,6 +255,48 @@ impl Parser<'_> {
         }
         let end = self.expect(TokenKind::RBrace)?;
         Some((fields, end))
+    }
+
+    /// `{ A, B(x: T, y: U) ... }`, one variant per line or separated by
+    /// commas. Returns the variants and the span of the closing `}`.
+    fn parse_variant_decls(&mut self) -> Option<(Vec<VariantDecl>, Span)> {
+        self.expect(TokenKind::LBrace)?;
+        let mut variants = vec![];
+        loop {
+            while self.eat(&TokenKind::Newline) || self.eat(&TokenKind::Comma) {}
+            if self.at(&TokenKind::RBrace) {
+                break;
+            }
+            let name = self.expect_ident("a variant name")?;
+            let mut fields = vec![];
+            if self.eat(&TokenKind::LParen) {
+                loop {
+                    self.skip_newlines();
+                    if self.at(&TokenKind::RParen) {
+                        break;
+                    }
+                    let fname = self.expect_ident("a field name")?;
+                    self.expect(TokenKind::Colon)?;
+                    let ty = self.parse_type()?;
+                    fields.push(FieldDecl { name: fname, ty });
+                    self.skip_newlines();
+                    if !self.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                self.expect(TokenKind::RParen)?;
+            }
+            variants.push(VariantDecl { name, fields });
+            if !matches!(
+                self.peek(),
+                TokenKind::Newline | TokenKind::Comma | TokenKind::RBrace
+            ) {
+                self.error_expected("a newline, `,` or `}` after the variant");
+                return None;
+            }
+        }
+        let end = self.expect(TokenKind::RBrace)?;
+        Some((variants, end))
     }
 
     /// `impl Name { fn ... }`
@@ -952,6 +995,22 @@ mod tests {
     }
 
     #[test]
+    fn enums() {
+        assert_eq!(
+            ok("type Shape enum {\n  Circle(r: f64)\n  Rect(w: f64, h: f64)\n  Empty\n}"),
+            "(enum Shape (Circle (r: f64)) (Rect (w: f64) (h: f64)) Empty)"
+        );
+        assert_eq!(ok("type E enum {}"), "(enum E)");
+        assert_eq!(ok("type E enum { A, B, }"), "(enum E A B)");
+        assert_eq!(
+            ok("type E enum {\n  A(\n    x: int,\n    y: int,\n  )\n}"),
+            "(enum E (A (x: int) (y: int)))"
+        );
+        let (_, codes) = parse_str("type E enum { A B }");
+        assert_eq!(codes, vec!["E0101"]);
+    }
+
+    #[test]
     fn structs() {
         assert_eq!(
             ok("type P struct {\n  x: int\n  y: (u8, bool)\n}"),
@@ -1007,9 +1066,9 @@ mod tests {
         let (dump, codes) = parse_str("fn f() {\n  let = 1\n  1 +\n}\nfn g() { 2 }");
         assert_eq!(codes, vec!["E0101", "E0102"]);
         assert!(dump.ends_with("(fn g () (block => 2))"), "{dump}");
-        // Unsupported items are skipped.
-        let (dump, codes) = parse_str("type E enum {}\nfn main() {}");
-        assert_eq!(codes, vec!["E0199"]);
+        // A bad type declaration is skipped.
+        let (dump, codes) = parse_str("type E union {}\nfn main() {}");
+        assert_eq!(codes, vec!["E0101"]);
         assert_eq!(dump, "(fn main () (block))");
         // A bad item doesn't swallow the next `type` or `fn`.
         let (dump, codes) = parse_str("type P struct { x }\ntype Q struct {}\nfn main() {}");

@@ -144,7 +144,13 @@ pub struct AdtDef {
     pub name: String,
     /// The span of the name in the declaration.
     pub span: Span,
-    pub fields: Vec<FieldDef>,
+    pub kind: AdtKind,
+}
+
+#[derive(Clone, Debug)]
+pub enum AdtKind {
+    Struct(Vec<FieldDef>),
+    Enum(Vec<VariantDef>),
 }
 
 #[derive(Clone, Debug)]
@@ -154,10 +160,55 @@ pub struct FieldDef {
     pub ty: Ty,
 }
 
+/// One variant of an enum. A unit variant has no fields.
+#[derive(Clone, Debug)]
+pub struct VariantDef {
+    pub name: String,
+    pub sym: Symbol,
+    pub span: Span,
+    pub fields: Vec<FieldDef>,
+}
+
 impl AdtDef {
-    /// The index of the field called `sym`.
+    pub fn is_enum(&self) -> bool {
+        matches!(self.kind, AdtKind::Enum(_))
+    }
+
+    /// A struct's fields; empty for an enum.
+    pub fn fields(&self) -> &[FieldDef] {
+        match &self.kind {
+            AdtKind::Struct(fields) => fields,
+            AdtKind::Enum(_) => &[],
+        }
+    }
+
+    /// An enum's variants; empty for a struct.
+    pub fn variants(&self) -> &[VariantDef] {
+        match &self.kind {
+            AdtKind::Struct(_) => &[],
+            AdtKind::Enum(variants) => variants,
+        }
+    }
+
+    /// The index of the struct field called `sym`.
     pub fn field_index(&self, sym: Symbol) -> Option<usize> {
-        self.fields.iter().position(|f| f.sym == sym)
+        self.fields().iter().position(|f| f.sym == sym)
+    }
+
+    /// The index of the enum variant called `sym`.
+    pub fn variant_index(&self, sym: Symbol) -> Option<usize> {
+        self.variants().iter().position(|v| v.sym == sym)
+    }
+
+    /// The type of every value directly inside this type, over all variants.
+    pub fn all_field_tys(&self) -> Vec<Ty> {
+        match &self.kind {
+            AdtKind::Struct(fields) => fields.iter().map(|f| f.ty).collect(),
+            AdtKind::Enum(variants) => variants
+                .iter()
+                .flat_map(|v| v.fields.iter().map(|f| f.ty))
+                .collect(),
+        }
     }
 }
 

@@ -37,6 +37,22 @@ impl Dumper<'_> {
                 );
                 format!("({})", parts.join(" "))
             }
+            Item::Enum(en) => {
+                let mut parts = vec![format!("enum {}", self.name(en.name.sym))];
+                parts.extend(en.variants.iter().map(|v| {
+                    if v.fields.is_empty() {
+                        return self.name(v.name.sym).to_string();
+                    }
+                    let mut vp = vec![self.name(v.name.sym).to_string()];
+                    vp.extend(
+                        v.fields
+                            .iter()
+                            .map(|f| format!("({}: {})", self.name(f.name.sym), self.ty(&f.ty))),
+                    );
+                    format!("({})", vp.join(" "))
+                }));
+                format!("({})", parts.join(" "))
+            }
             Item::Impl(imp) => {
                 let mut parts = vec![format!("impl {}", self.name(imp.ty.sym))];
                 parts.extend(imp.fns.iter().map(|f| self.func(f)));

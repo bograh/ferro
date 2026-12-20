@@ -1,0 +1,67 @@
+type Shape enum {
+    Circle(r: f64)
+    Rect(w: f64, h: f64)
+    Empty
+}
+
+type Color enum { Red, Green, Blue }
+
+type Point struct {
+    x: int
+    y: int
+}
+
+// Variants can hold structs, tuples and other enums.
+type Event enum {
+    Click(at: Point, button: u8)
+    Key(code: char, mods: (bool, bool))
+    Paint(color: Color)
+    Quit
+}
+
+impl Shape {
+    fn square(side: f64) -> Shape {
+        Shape.Rect(side, side)
+    }
+
+    fn show(&self) {
+        println("shape: {:?}", self)
+    }
+}
+
+// With a known expected type, variants can be written unqualified.
+fn pick(n: int) -> Color {
+    if n == 0 {
+        Red
+    } else if n == 1 {
+        Color.Green
+    } else {
+        Blue
+    }
+}
+
+fn main() {
+    let a = Shape.Circle(1.5)
+    let b: Shape = Rect(2.0, 3.0)
+    let c = Shape.Empty
+    println("{:?} {:?} {:?}", a, b, c)
+    Shape.square(4.0).show()
+    println("{:?}", (pick(0), pick(1), pick(2)))
+    var s = Shape.Empty
+    s = Circle(0.5)
+    println("{:?}", s)
+    let events = (
+        Event.Click(Point { x: 1, y: 2 }, 0),
+        Event.Key('q', (true, false)),
+        Event.Paint(Color.Blue),
+        Event.Quit,
+    )
+    println("{:?}", events)
+}
+
+// expect:
+// Circle(1.5) Rect(2.0, 3.0) Empty
+// shape: Rect(4.0, 4.0)
+// (Red, Green, Blue)
+// Circle(0.5)
+// (Click(Point { x: 1, y: 2 }, 0), Key('q', (true, false)), Paint(Blue), Quit)

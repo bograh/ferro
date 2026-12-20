@@ -221,6 +221,9 @@ impl<'a> FnLowerer<'a> {
 
     /// True for expressions that name a memory location: `x`, `x.0`.
     fn is_place_expr(&self, e: ExprId) -> bool {
+        if self.t.variant.contains_key(&e) {
+            return false;
+        }
         match &self.m.expr(e).kind {
             ExprKind::Name(_) => true,
             ExprKind::TupleField(base, _, _) | ExprKind::Field(base, _) => {
@@ -233,6 +236,9 @@ impl<'a> FnLowerer<'a> {
     /// The place `e` denotes. Expressions that aren't places (`f().0`) are
     /// first evaluated into a temporary.
     fn place_of(&mut self, e: ExprId) -> Place {
+        if self.t.variant.contains_key(&e) {
+            return self.temp_of(e);
+        }
         match &self.m.expr(e).kind {
             ExprKind::Name(_) => match self.t.res.get(&e) {
                 Some(Res::Local(id)) => Place::local(self.local_map[id]),
@@ -324,6 +330,14 @@ impl<'a> FnLowerer<'a> {
 
     fn lower_into(&mut self, dest: &Place, e: ExprId) {
         let span = self.m.expr(e).span;
+        if let Some(&(ty, variant)) = self.t.variant.get(&e) {
+            let ops = match &self.m.expr(e).kind {
+                ExprKind::Call(_, args) | ExprKind::MethodCall(_, _, args) => self.operands(args),
+                _ => vec![],
+            };
+            self.assign(dest, Rvalue::Variant(ty, variant, ops), span);
+            return;
+        }
         match &self.m.expr(e).kind {
             ExprKind::Int(_)
             | ExprKind::Float(_)

@@ -105,6 +105,10 @@ pub struct Tables {
     pub res: HashMap<ExprId, Res>,
     /// Resolution of every `MethodCall` expression.
     pub method: HashMap<ExprId, MethodRes>,
+    /// Enum values built by an expression: `E.V(args)` (a `MethodCall`),
+    /// `E.V` (a `Field`), or the unqualified `V(args)` (a `Call`) and `V` (a
+    /// `Name`). Maps the expression to the enum type and variant index.
+    pub variant: HashMap<ExprId, (Ty, u32)>,
     /// Type of every pattern, indexed by `PatId`.
     pub pat_ty: Vec<Ty>,
     /// The local introduced by each binding pattern.

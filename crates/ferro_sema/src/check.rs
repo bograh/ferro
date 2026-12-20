@@ -8,7 +8,8 @@ use ferro_syntax::ast::*;
 use ferro_syntax::{Interner, Symbol};
 
 use crate::{
-    AdtDef, AdtId, FieldDef, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, Tables, Ty, TyKind,
+    AdtDef, AdtId, AdtKind, FieldDef, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, Tables,
+    Ty, TyKind, VariantDef,
 };
 
 pub fn check(module: &Module, interner: &Interner, diags: &mut Diagnostics) -> Tables {
@@ -146,13 +147,17 @@ impl Checker<'_> {
         id
     }
 
-    /// Registers every struct, then resolves field types (so fields can
-    /// refer to types declared later), then rejects infinitely sized types.
+    /// Registers every struct and enum, then resolves field types (so
+    /// fields can refer to types declared later), then rejects infinitely
+    /// sized types.
     fn collect_types(&mut self) {
         let mut decls = vec![];
         for item in &self.m.items {
-            let Item::Struct(st) = item else { continue };
-            let name = st.name;
+            let (name, kind) = match item {
+                Item::Struct(st) => (st.name, AdtKind::Struct(vec![])),
+                Item::Enum(en) => (en.name, AdtKind::Enum(vec![])),
+                Item::Fn(_) | Item::Impl(_) => continue,
+            };
             if let Some(&prev) = self.type_by_name.get(&name.sym) {
                 let prev_span = self.t.tcx.adt_of(prev).unwrap().1.span;
                 let msg = format!(
@@ -169,15 +174,19 @@ impl Checker<'_> {
             let ty = self.t.tcx.add_adt(AdtDef {
                 name: self.name(name.sym).to_string(),
                 span: name.span,
-                fields: vec![],
+                kind,
             });
             self.type_by_name.insert(name.sym, ty);
-            decls.push((ty, st));
+            decls.push((ty, item));
         }
-        for (ty, st) in &decls {
-            let fields = self.resolve_fields(&st.fields);
+        for (ty, item) in &decls {
+            let kind = match item {
+                Item::Struct(st) => AdtKind::Struct(self.resolve_fields(&st.fields)),
+                Item::Enum(en) => AdtKind::Enum(self.resolve_variants(&en.variants)),
+                Item::Fn(_) | Item::Impl(_) => unreachable!(),
+            };
             let (id, _) = self.t.tcx.adt_of(*ty).unwrap();
-            self.t.tcx.adts[id.0 as usize].fields = fields;
+            self.t.tcx.adts[id.0 as usize].kind = kind;
         }
         for (ty, _) in &decls {
             let (id, def) = self.t.tcx.adt_of(*ty).unwrap();
@@ -191,6 +200,34 @@ impl Checker<'_> {
                 );
             }
         }
+    }
+
+    /// Resolves variant declarations, reporting duplicate variant names
+    /// (E0233) and duplicate fields within a variant (E0228).
+    fn resolve_variants(&mut self, decls: &[VariantDecl]) -> Vec<VariantDef> {
+        let mut variants: Vec<VariantDef> = vec![];
+        for (j, v) in decls.iter().enumerate() {
+            if let Some(first) = decls[..j].iter().find(|w| w.name.sym == v.name.sym) {
+                let msg = format!(
+                    "variant `{}` is declared more than once",
+                    self.name(v.name.sym)
+                );
+                self.err(
+                    Diagnostic::error("E0233", msg)
+                        .primary(v.name.span, "declared again here")
+                        .secondary(first.name.span, "first declared here"),
+                );
+                continue;
+            }
+            let fields = self.resolve_fields(&v.fields);
+            variants.push(VariantDef {
+                name: self.name(v.name.sym).to_string(),
+                sym: v.name.sym,
+                span: v.name.span,
+                fields,
+            });
+        }
+        variants
     }
 
     /// Resolves field declarations, reporting duplicate names (E0228).
@@ -229,7 +266,7 @@ impl Checker<'_> {
                     return false;
                 }
                 visiting.push(*id);
-                self.t.tcx.adt(*id).fields.iter().map(|f| f.ty).collect()
+                self.t.tcx.adt(*id).all_field_tys()
             }
             _ => return false,
         };
@@ -256,7 +293,7 @@ impl Checker<'_> {
                     self.register_free_fn(f, id);
                 }
                 Item::Impl(imp) => self.collect_impl(i, imp),
-                Item::Struct(_) => {}
+                Item::Struct(_) | Item::Enum(_) => {}
             }
         }
     }
@@ -284,7 +321,21 @@ impl Checker<'_> {
             if owner == Ty::ERROR {
                 continue;
             }
-            if let Some(&prev) = self.methods.get(&(owner, f.name.sym)) {
+            if let Some((_, def)) = self.t.tcx.adt_of(owner)
+                && let Some(vi) = def.variant_index(f.name.sym)
+            {
+                let prev_span = def.variants()[vi].span;
+                let msg = format!(
+                    "`{}` is defined multiple times for `{}`",
+                    self.name(f.name.sym),
+                    self.ty_name(owner)
+                );
+                self.err(
+                    Diagnostic::error("E0212", msg)
+                        .primary(f.name.span, "redefined here")
+                        .secondary(prev_span, "the variant is defined here"),
+                );
+            } else if let Some(&prev) = self.methods.get(&(owner, f.name.sym)) {
                 let prev_span = self.t.fns[prev.0 as usize].span;
                 let msg = format!(
                     "`{}` is defined multiple times for `{}`",

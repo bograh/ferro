@@ -29,7 +29,6 @@ The compiler reports as many independent errors as it can in one run.
 |---|---|
 | E0101 | Expected one thing and found another. Common cases: two expressions on one line (`a b`), or a `let` without a name |
 | E0102 | Expected an expression, e.g. after a trailing `+` |
-| E0199 | A declaration that isn't supported yet (`enum`) |
 
 ## Names and types (E02xx)
 
@@ -59,11 +58,14 @@ The compiler reports as many independent errors as it can in one run.
 | E0224 | A field that doesn't exist, in a field access or a struct literal |
 | E0225 | Calling a method or associated function that doesn't exist |
 | E0226 | An `as_` conversion that isn't allowed, e.g. `true.as_f64()` |
-| E0228 | A struct that declares the same field twice |
-| E0229 | A struct that contains itself, so its size would be infinite |
+| E0228 | A struct, or an enum variant, that declares the same field twice |
+| E0229 | A struct or enum that contains itself, so its size would be infinite |
 | E0230 | An `impl` block for a built-in type such as `int` |
 | E0231 | A `self` parameter in a function outside an `impl` block |
 | E0232 | A method called on the type (`Counter.get()`), or an associated function called on a value (`c.new()`) |
+| E0233 | An enum that declares the same variant twice |
+| E0234 | A variant that doesn't exist, e.g. `Shape.Triangle` |
+| E0235 | A variant used in the wrong form: `Shape.Circle` without its fields, `Shape.Empty()` with parentheses, or a struct literal for an enum |
 | E0299 | A feature that isn't supported yet (e.g. string values) |
 
 ## Ownership (E03xx)

@@ -51,7 +51,23 @@ pub struct Ident {
 pub enum Item {
     Fn(FnDecl),
     Struct(StructDecl),
+    Enum(EnumDecl),
     Impl(ImplDecl),
+}
+
+/// `type Name enum { A, B(x: T, ...) ... }`
+#[derive(Debug)]
+pub struct EnumDecl {
+    pub name: Ident,
+    pub variants: Vec<VariantDecl>,
+    pub span: Span,
+}
+
+/// `Name` (a unit variant) or `Name(field: Type, ...)`.
+#[derive(Debug)]
+pub struct VariantDecl {
+    pub name: Ident,
+    pub fields: Vec<FieldDecl>,
 }
 
 /// `impl Name { fn ... }`

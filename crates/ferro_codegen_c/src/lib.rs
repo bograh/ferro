@@ -190,6 +190,17 @@ impl FnGen<'_> {
                 let ops: Vec<String> = ops.iter().map(|o| self.operand(o)).collect();
                 format!("(({}){{ {} }})", c_type(self.m, *ty), ops.join(", "))
             }
+            Rvalue::Variant(ty, v, ops) => {
+                let c_ty = c_type(self.m, *ty);
+                if ops.is_empty() {
+                    return format!("(({c_ty}){{ .tag = {v} }})");
+                }
+                let ops: Vec<String> = ops.iter().map(|o| self.operand(o)).collect();
+                format!(
+                    "(({c_ty}){{ .tag = {v}, .u.v{v} = {{ {} }} }})",
+                    ops.join(", ")
+                )
+            }
             Rvalue::Unary(UnOp::Neg, a) => match self.int_suffix(self.ty(a)) {
                 Some(sfx) => format!("ferro_neg_{sfx}({}, {})", self.operand(a), self.loc(span)),
                 None => format!("(-{})", self.operand(a)),

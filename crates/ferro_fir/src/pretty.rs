@@ -40,6 +40,18 @@ fn rvalue(m: &FirModule, rv: &Rvalue) -> String {
             let ops: Vec<String> = ops.iter().map(operand).collect();
             format!("{} {{ {} }}", m.tcx.display(*ty), ops.join(", "))
         }
+        Rvalue::Variant(ty, v, ops) => {
+            let TyKind::Adt(id) = m.tcx.kind(*ty) else {
+                return format!("<variant {v} of non-enum>");
+            };
+            let def = m.tcx.adt(*id);
+            let name = format!("{}.{}", def.name, def.variants()[*v as usize].name);
+            if ops.is_empty() {
+                return name;
+            }
+            let ops: Vec<String> = ops.iter().map(operand).collect();
+            format!("{name}({})", ops.join(", "))
+        }
         Rvalue::Use(op) => operand(op),
         Rvalue::Binary(op, a, b) => format!("{} {} {}", operand(a), op.as_str(), operand(b)),
         Rvalue::Unary(op, a) => format!("{}{}", op.as_str(), operand(a)),

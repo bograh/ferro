@@ -38,15 +38,36 @@ pub(crate) fn int_c_type(it: IntTy) -> &'static str {
 /// keep their names (prefixed, so a field called `int` is valid C).
 pub(crate) fn field_name(m: &FirModule, ty: Ty, i: u32) -> String {
     match m.tcx.kind(ty) {
-        TyKind::Adt(id) => format!("f_{}", m.tcx.adt(*id).fields[i as usize].name),
+        TyKind::Adt(id) => format!("f_{}", m.tcx.adt(*id).fields()[i as usize].name),
         _ => format!("f{i}"),
+    }
+}
+
+/// The C member path of field `i` of variant `v` of the enum `ty`,
+/// relative to the enum value: `u.v1.f_w`.
+#[allow(dead_code)] // used by `match` lowering
+pub(crate) fn variant_field_name(m: &FirModule, ty: Ty, v: u32, i: u32) -> String {
+    let TyKind::Adt(id) = m.tcx.kind(ty) else {
+        unreachable!("variant field of a non-enum");
+    };
+    let variant = &m.tcx.adt(*id).variants()[v as usize];
+    format!("u.v{v}.f_{}", variant.fields[i as usize].name)
+}
+
+fn enum_def(m: &FirModule, ty: Ty) -> Option<&AdtDef> {
+    match m.tcx.kind(ty) {
+        TyKind::Adt(id) if m.tcx.adt(*id).is_enum() => Some(m.tcx.adt(*id)),
+        _ => None,
     }
 }
 
 /// The compound types (those needing a C definition) that `ty` contains
 /// directly, i.e. that must be defined before it.
 fn components(m: &FirModule, ty: Ty) -> Vec<Ty> {
-    field_tys(&m.tcx, ty).unwrap_or_default()
+    match m.tcx.kind(ty) {
+        TyKind::Adt(id) => m.tcx.adt(*id).all_field_tys(),
+        _ => field_tys(&m.tcx, ty).unwrap_or_default(),
+    }
 }
 
 fn is_compound(m: &FirModule, ty: Ty) -> bool {
@@ -84,6 +105,11 @@ pub(crate) fn emit_types(m: &FirModule, out: &mut String) {
     for &ty in &order {
         let name = c_type(m, ty);
         let _ = writeln!(out, "typedef struct {name} {{");
+        if let Some(def) = enum_def(m, ty) {
+            emit_enum_body(m, def, out);
+            let _ = writeln!(out, "}} {name};");
+            continue;
+        }
         let fields = components(m, ty);
         if fields.is_empty() {
             // C doesn't allow empty structs.
@@ -108,6 +134,27 @@ pub(crate) fn emit_types(m: &FirModule, out: &mut String) {
     if !order.is_empty() {
         out.push('\n');
     }
+}
+
+/// The members of an enum's C struct: a tag, then a union with one struct
+/// per variant that has fields (C doesn't allow empty structs).
+fn emit_enum_body(m: &FirModule, def: &AdtDef, out: &mut String) {
+    let _ = writeln!(out, "    uint32_t tag;");
+    if def.variants().iter().all(|v| v.fields.is_empty()) {
+        return;
+    }
+    let _ = writeln!(out, "    union {{");
+    for (vi, v) in def.variants().iter().enumerate() {
+        if v.fields.is_empty() {
+            continue;
+        }
+        let _ = write!(out, "        struct {{");
+        for f in &v.fields {
+            let _ = write!(out, " {} f_{};", c_type(m, f.ty), f.name);
+        }
+        let _ = writeln!(out, " }} v{vi};");
+    }
+    let _ = writeln!(out, "    }} u;");
 }
 
 fn write_lit(stream: &str, s: &str) -> String {
@@ -138,14 +185,35 @@ fn emit_debug_fn(m: &FirModule, ty: Ty, out: &mut String) {
             }
             body.push(write_lit("f", if elems.len() == 1 { ",)" } else { ")" }));
         }
+        TyKind::Adt(id) if m.tcx.adt(*id).is_enum() => {
+            // `Circle(1.0)` or `Empty`, like the expression that built it.
+            body.push("switch (v.tag) {".to_string());
+            for (vi, v) in m.tcx.adt(*id).variants().iter().enumerate() {
+                body.push(format!("case {vi}:"));
+                body.push(format!("    {}", write_lit("f", &v.name)));
+                if !v.fields.is_empty() {
+                    body.push(format!("    {}", write_lit("f", "(")));
+                    for (i, fd) in v.fields.iter().enumerate() {
+                        if i > 0 {
+                            body.push(format!("    {}", write_lit("f", ", ")));
+                        }
+                        let field = format!("v.u.v{vi}.f_{}", fd.name);
+                        body.push(format!("    {}", write_value(m, "f", &field, fd.ty, true)));
+                    }
+                    body.push(format!("    {}", write_lit("f", ")")));
+                }
+                body.push("    break;".to_string());
+            }
+            body.push("}".to_string());
+        }
         TyKind::Adt(id) => {
             // Like Rust's derived Debug: `Point { x: 1, y: 2 }`, `Empty`.
             let def = m.tcx.adt(*id);
-            if def.fields.is_empty() {
+            if def.fields().is_empty() {
                 body.push(write_lit("f", &def.name));
             } else {
                 body.push(write_lit("f", &format!("{} {{ ", def.name)));
-                for (i, fd) in def.fields.iter().enumerate() {
+                for (i, fd) in def.fields().iter().enumerate() {
                     let sep = if i > 0 { ", " } else { "" };
                     body.push(write_lit("f", &format!("{sep}{}: ", fd.name)));
                     let field = format!("v.{}", field_name(m, ty, i as u32));

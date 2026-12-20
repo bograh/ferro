@@ -1,5 +1,5 @@
 use ferro_diag::Span;
-pub use ferro_sema::{FloatTy, FmtPiece, IntTy, Ty, TyCtx, TyKind};
+pub use ferro_sema::{AdtDef, FloatTy, FmtPiece, IntTy, Ty, TyCtx, TyKind};
 pub use ferro_syntax::ast::{BinOp, UnOp};
 
 /// A local slot. `Local(0)` is the return value; `Local(1..=param_count)`
@@ -85,6 +85,9 @@ pub enum Rvalue {
     /// Builds a value of type `ty` (a tuple or struct) from its fields, in
     /// declaration order.
     Aggregate(Ty, Vec<Operand>),
+    /// Builds variant `variant` of the enum `ty` from the variant's fields,
+    /// in declaration order.
+    Variant(Ty, u32, Vec<Operand>),
     /// `&place` (`false`) or `&mut place` (`true`).
     Ref(bool, Place),
 }
@@ -187,7 +190,7 @@ impl FirFn {
 pub fn project_ty(tcx: &TyCtx, ty: Ty, p: Proj) -> Option<Ty> {
     match (tcx.kind(ty), p) {
         (TyKind::Tuple(elems), Proj::Field(i)) => elems.get(i as usize).copied(),
-        (TyKind::Adt(id), Proj::Field(i)) => tcx.adt(*id).fields.get(i as usize).map(|f| f.ty),
+        (TyKind::Adt(id), Proj::Field(i)) => tcx.adt(*id).fields().get(i as usize).map(|f| f.ty),
         (TyKind::Ref(_, inner), Proj::Deref) => Some(*inner),
         _ => None,
     }
@@ -197,9 +200,20 @@ pub fn project_ty(tcx: &TyCtx, ty: Ty, p: Proj) -> Option<Ty> {
 pub fn field_tys(tcx: &TyCtx, ty: Ty) -> Option<Vec<Ty>> {
     match tcx.kind(ty) {
         TyKind::Tuple(elems) => Some(elems.clone()),
-        TyKind::Adt(id) => Some(tcx.adt(*id).fields.iter().map(|f| f.ty).collect()),
+        TyKind::Adt(id) if !tcx.adt(*id).is_enum() => {
+            Some(tcx.adt(*id).fields().iter().map(|f| f.ty).collect())
+        }
         _ => None,
     }
+}
+
+/// The field types of variant `variant` of the enum `ty`, if it has one.
+pub fn variant_field_tys(tcx: &TyCtx, ty: Ty, variant: u32) -> Option<Vec<Ty>> {
+    let TyKind::Adt(id) = tcx.kind(ty) else {
+        return None;
+    };
+    let v = tcx.adt(*id).variants().get(variant as usize)?;
+    Some(v.fields.iter().map(|f| f.ty).collect())
 }
 
 #[derive(Clone, Debug)]
