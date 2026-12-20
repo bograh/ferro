@@ -3,7 +3,7 @@
 
 mod fir;
 mod lower;
-mod pretty;
+pub mod pretty;
 mod validate;
 
 pub use fir::*;

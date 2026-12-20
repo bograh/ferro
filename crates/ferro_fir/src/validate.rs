@@ -54,7 +54,17 @@ impl Validator<'_> {
         if l >= self.f.locals.len() {
             return Err(format!("local _{l} out of range"));
         }
-        Ok(self.f.locals[l].ty)
+        let mut ty = self.f.locals[l].ty;
+        for proj in &p.proj {
+            ty = project_ty(&self.m.tcx, ty, *proj).ok_or_else(|| {
+                format!(
+                    "projection {proj:?} does not apply to `{}` in `{}`",
+                    self.ty_name(ty),
+                    crate::pretty::place(p)
+                )
+            })?;
+        }
+        Ok(ty)
     }
 
     fn operand_ty(&self, op: &Operand) -> Result<Ty, String> {
@@ -90,6 +100,26 @@ impl Validator<'_> {
             Rvalue::Unary(_, a) => self.operand_ty(a),
             Rvalue::Cast(a, ty) => {
                 self.operand_ty(a)?;
+                Ok(*ty)
+            }
+            Rvalue::Aggregate(ty, ops) => {
+                let Some(fields) = self.m.tcx.tuple_elems(*ty) else {
+                    return Err(format!("aggregate of non-tuple `{}`", self.ty_name(*ty)));
+                };
+                if fields.len() != ops.len() {
+                    return Err(format!(
+                        "aggregate `{}` has {} operand(s)",
+                        self.ty_name(*ty),
+                        ops.len()
+                    ));
+                }
+                for (i, (op, field_ty)) in ops.iter().zip(fields).enumerate() {
+                    self.expect_ty(
+                        &format!("aggregate field {i}"),
+                        self.operand_ty(op)?,
+                        *field_ty,
+                    )?;
+                }
                 Ok(*ty)
             }
             Rvalue::Binary(op, a, b) => {
@@ -235,12 +265,7 @@ mod tests {
 
     fn assign(local: u32, rv: Rvalue) -> Statement {
         Statement {
-            kind: StatementKind::Assign(
-                Place {
-                    local: Local(local),
-                },
-                rv,
-            ),
+            kind: StatementKind::Assign(Place::local(Local(local)), rv),
             span: Span::new(0, 0),
         }
     }
@@ -281,6 +306,21 @@ mod tests {
         assert_eq!(
             validate(&module(f)),
             Err("invalid FIR in `main`: bb0: local _9 out of range".into())
+        );
+        let bad_proj = Place::local(Local(1)).project(Proj::Field(0));
+        let f = unit_fn(
+            vec![Statement {
+                kind: StatementKind::Assign(bad_proj, Rvalue::Use(Operand::unit())),
+                span: Span::new(0, 0),
+            }],
+            Terminator::Return,
+        );
+        assert_eq!(
+            validate(&module(f)),
+            Err(
+                "invalid FIR in `main`: bb0: projection Field(0) does not apply to `i64` in `_1.0`"
+                    .into()
+            )
         );
     }
 }

@@ -218,10 +218,15 @@ impl Parser<'_> {
                 })
             }
             TokenKind::LParen => {
-                let start = self.bump().span;
-                let end = self.expect(TokenKind::RParen)?;
+                let start = self.peek_span();
+                let (elems, trailing_comma, end) = self.parse_parenthesized(Self::parse_type)?;
+                let kind = match elems.len() {
+                    0 => TypeExprKind::Unit,
+                    1 if !trailing_comma => return elems.into_iter().next(),
+                    _ => TypeExprKind::Tuple(elems),
+                };
                 Some(TypeExpr {
-                    kind: TypeExprKind::Unit,
+                    kind,
                     span: start.to(end),
                 })
             }
@@ -320,9 +325,43 @@ impl Parser<'_> {
 
     // ----- patterns ------------------------------------------------------
 
+    /// `( item, ... )` with newlines allowed inside and an optional trailing
+    /// comma. Returns the items, whether a trailing comma was present, and
+    /// the span of the closing `)`.
+    fn parse_parenthesized<T>(
+        &mut self,
+        mut item: impl FnMut(&mut Self) -> Option<T>,
+    ) -> Option<(Vec<T>, bool, Span)> {
+        self.expect(TokenKind::LParen)?;
+        let mut items = vec![];
+        let mut trailing_comma = false;
+        loop {
+            self.skip_newlines();
+            if self.at(&TokenKind::RParen) {
+                break;
+            }
+            items.push(item(self)?);
+            self.skip_newlines();
+            trailing_comma = self.eat(&TokenKind::Comma);
+            if !trailing_comma {
+                break;
+            }
+        }
+        self.skip_newlines();
+        let end = self.expect(TokenKind::RParen)?;
+        Some((items, trailing_comma, end))
+    }
+
     fn parse_pattern(&mut self) -> Option<PatId> {
         let span = self.peek_span();
         match *self.peek() {
+            TokenKind::LParen => {
+                let (elems, trailing_comma, end) = self.parse_parenthesized(Self::parse_pattern)?;
+                if elems.len() == 1 && !trailing_comma {
+                    return elems.into_iter().next();
+                }
+                Some(self.module.alloc_pat(PatKind::Tuple(elems), span.to(end)))
+            }
             TokenKind::Ident(sym) => {
                 self.bump();
                 let kind = if sym == self.underscore {
@@ -420,6 +459,13 @@ impl Parser<'_> {
                 }
                 TokenKind::Dot => {
                     self.bump();
+                    if let TokenKind::Int(index) = *self.peek() {
+                        let index_span = self.bump().span;
+                        let span = self.span_of(expr).to(index_span);
+                        let index = u32::try_from(index).unwrap_or(u32::MAX);
+                        expr = self.alloc(ExprKind::TupleField(expr, index, index_span), span);
+                        continue;
+                    }
                     let name = self.expect_ident("a field or method name")?;
                     if self.at(&TokenKind::LParen) {
                         let (args, end) = self.parse_args()?;
@@ -435,24 +481,9 @@ impl Parser<'_> {
         }
     }
 
-    /// `( expr, ... )` with optional newlines and a trailing comma. Returns
-    /// the arguments and the span of the closing `)`.
+    /// Call arguments: `( expr, ... )`. Returns them and the span of `)`.
     fn parse_args(&mut self) -> Option<(Vec<ExprId>, Span)> {
-        self.expect(TokenKind::LParen)?;
-        let mut args = vec![];
-        loop {
-            self.skip_newlines();
-            if self.at(&TokenKind::RParen) {
-                break;
-            }
-            args.push(self.parse_expr()?);
-            self.skip_newlines();
-            if !self.eat(&TokenKind::Comma) {
-                break;
-            }
-        }
-        self.skip_newlines();
-        let end = self.expect(TokenKind::RParen)?;
+        let (args, _, end) = self.parse_parenthesized(Self::parse_expr)?;
         Some((args, end))
     }
 
@@ -532,17 +563,16 @@ impl Parser<'_> {
         }
     }
 
+    /// `()`, `(e)` (grouping), or a tuple `(a, b)` / `(a,)`.
     fn parse_paren(&mut self) -> Option<ExprId> {
-        let start = self.bump().span; // (
-        self.skip_newlines();
-        if self.at(&TokenKind::RParen) {
-            let end = self.bump().span;
-            return Some(self.alloc(ExprKind::Unit, start.to(end)));
+        let start = self.peek_span();
+        let (elems, trailing_comma, end) = self.parse_parenthesized(Self::parse_expr)?;
+        let span = start.to(end);
+        match elems.len() {
+            0 => Some(self.alloc(ExprKind::Unit, span)),
+            1 if !trailing_comma => Some(elems[0]),
+            _ => Some(self.alloc(ExprKind::Tuple(elems), span)),
         }
-        let inner = self.parse_expr()?;
-        self.skip_newlines();
-        self.expect(TokenKind::RParen)?;
-        Some(inner)
     }
 
     fn parse_if(&mut self) -> Option<ExprId> {
@@ -618,6 +648,9 @@ mod tests {
             "(block => (| 1 (^ 2 (& 3 (<< 4 5)))))"
         );
         assert_eq!(body("(1 + 2) * 3"), "(block => (* (+ 1 2) 3))");
+        assert_eq!(body("(1, (2, 3))"), "(block => (tuple 1 (tuple 2 3)))");
+        assert_eq!(body("(1,)"), "(block => (tuple 1))");
+        assert_eq!(body("t.0.1 + t.2"), "(block => (+ (.1 (.0 t)) (.2 t)))");
     }
 
     #[test]
@@ -648,6 +681,11 @@ mod tests {
         assert_eq!(body("return\n"), "(block => (return))");
         assert_eq!(body("()"), "(block => ())");
         assert_eq!(body("let _ = f()"), "(block (let _ (call f)))");
+        assert_eq!(
+            body("let (a, (b, _)) = t"),
+            "(block (let (tuple a (tuple b _)) t))"
+        );
+        assert_eq!(body("let (a,) = t"), "(block (let (tuple a) t))");
     }
 
     #[test]
@@ -683,6 +721,10 @@ mod tests {
         assert_eq!(
             ok("fn f(\n  a: int,\n) -> () { }"),
             "(fn f (a: int) -> () (block))"
+        );
+        assert_eq!(
+            ok("fn f(p: (int, (bool, u8)), q: (int,), r: (int)) {}"),
+            "(fn f (p: (int, (bool, u8)) q: (int,) r: int) (block))"
         );
     }
 

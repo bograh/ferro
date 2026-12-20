@@ -10,10 +10,38 @@ pub struct Local(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BlockId(pub u32);
 
-/// A memory location. Plan 2 adds field and index projections.
+/// One step from a value to a part of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Proj {
+    /// The n-th field of a tuple.
+    Field(u32),
+}
+
+/// A memory location: a local, followed by projections into it
+/// (`_3.1.0` is field 0 of field 1 of `_3`).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
     pub local: Local,
+    pub proj: Vec<Proj>,
+}
+
+impl Place {
+    pub fn local(local: Local) -> Place {
+        Place {
+            local,
+            proj: vec![],
+        }
+    }
+
+    /// This place followed by one more projection.
+    pub fn project(&self, p: Proj) -> Place {
+        let mut proj = self.proj.clone();
+        proj.push(p);
+        Place {
+            local: self.local,
+            proj,
+        }
+    }
 }
 
 /// A constant value. Its type is carried by the enclosing `Operand::Const`.
@@ -52,6 +80,8 @@ pub enum Rvalue {
     Unary(UnOp, Operand),
     /// A primitive conversion (`x.as_T()`) to the given type.
     Cast(Operand, Ty),
+    /// Builds a value of type `ty` from its fields, in order. `ty` is a tuple.
+    Aggregate(Ty, Vec<Operand>),
 }
 
 #[derive(Clone, Debug)]
@@ -127,11 +157,27 @@ impl FirFn {
         self.locals[l.0 as usize].ty
     }
 
-    pub fn operand_ty(&self, op: &Operand) -> Ty {
+    /// The type of `place`. Panics if a projection doesn't fit its type
+    /// (`validate` reports that as an error instead).
+    pub fn place_ty(&self, tcx: &TyCtx, place: &Place) -> Ty {
+        place.proj.iter().fold(self.local_ty(place.local), |ty, p| {
+            project_ty(tcx, ty, *p).expect("invalid projection")
+        })
+    }
+
+    pub fn operand_ty(&self, tcx: &TyCtx, op: &Operand) -> Ty {
         match op {
-            Operand::Copy(p) => self.local_ty(p.local),
+            Operand::Copy(p) => self.place_ty(tcx, p),
             Operand::Const(_, ty) => *ty,
         }
+    }
+}
+
+/// The type reached by applying `p` to a value of type `ty`, if valid.
+pub fn project_ty(tcx: &TyCtx, ty: Ty, p: Proj) -> Option<Ty> {
+    match (tcx.kind(ty), p) {
+        (TyKind::Tuple(elems), Proj::Field(i)) => elems.get(i as usize).copied(),
+        _ => None,
     }
 }
 

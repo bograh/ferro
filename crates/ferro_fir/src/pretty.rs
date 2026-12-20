@@ -4,9 +4,22 @@ use std::fmt::Write;
 
 use crate::fir::*;
 
+/// `_3`, `_3.1.0`.
+pub fn place(p: &Place) -> String {
+    let mut out = format!("_{}", p.local.0);
+    for proj in &p.proj {
+        match proj {
+            Proj::Field(i) => {
+                let _ = write!(out, ".{i}");
+            }
+        }
+    }
+    out
+}
+
 fn operand(op: &Operand) -> String {
     match op {
-        Operand::Copy(p) => format!("_{}", p.local.0),
+        Operand::Copy(p) => place(p),
         Operand::Const(c, _) => match c {
             Const::Int(v) => v.to_string(),
             Const::Float(v) => format!("{v:?}"),
@@ -20,6 +33,10 @@ fn operand(op: &Operand) -> String {
 fn rvalue(m: &FirModule, rv: &Rvalue) -> String {
     match rv {
         Rvalue::Cast(op, ty) => format!("{} as {}", operand(op), m.tcx.display(*ty)),
+        Rvalue::Aggregate(ty, ops) => {
+            let ops: Vec<String> = ops.iter().map(operand).collect();
+            format!("{} {{ {} }}", m.tcx.display(*ty), ops.join(", "))
+        }
         Rvalue::Use(op) => operand(op),
         Rvalue::Binary(op, a, b) => format!("{} {} {}", operand(a), op.as_str(), operand(b)),
         Rvalue::Unary(op, a) => format!("{}{}", op.as_str(), operand(a)),
@@ -50,7 +67,7 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
         let _ = writeln!(out, "  bb{i}:");
         for s in &bb.stmts {
             let StatementKind::Assign(p, rv) = &s.kind;
-            let _ = writeln!(out, "    _{} = {}", p.local.0, rvalue(m, rv));
+            let _ = writeln!(out, "    {} = {}", place(p), rvalue(m, rv));
         }
         let term = match &bb.term {
             Terminator::Goto(t) => format!("goto bb{}", t.0),
@@ -91,13 +108,7 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
                     Callee::Panic { message } => format!("panic[{message:?}]"),
                 };
                 let target = target.map(|t| format!(" -> bb{}", t.0)).unwrap_or_default();
-                format!(
-                    "_{} = {}({}){}",
-                    dest.local.0,
-                    name,
-                    args.join(", "),
-                    target
-                )
+                format!("{} = {}({}){}", place(dest), name, args.join(", "), target)
             }
             Terminator::Return => "return".to_string(),
             Terminator::Unreachable => "unreachable".to_string(),
@@ -220,6 +231,33 @@ fn main() -> () {
   bb6:
     branch _3 -> bb2, bb3
   bb7:
+    return
+}
+";
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn tuples_and_projections() {
+        let got = pretty(
+            "fn main() {\n  var t = (1, (true, 2.5))\n  t.1.1 = 0.5\n  let (a, _) = t\n}",
+            0,
+        );
+        let expected = "\
+fn main() -> () {
+    let _1: (i64, (bool, f64)) // t
+    let _2: (bool, f64)
+    let _3: ()
+    let _4: (i64, (bool, f64))
+    let _5: i64 // a
+  bb0:
+    _2 = (bool, f64) { true, 2.5 }
+    _1 = (i64, (bool, f64)) { 1, _2 }
+    _1.1.1 = 0.5
+    _3 = ()
+    _4 = _1
+    _5 = _4.0
+    _0 = ()
     return
 }
 ";

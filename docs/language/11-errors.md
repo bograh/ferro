@@ -1,4 +1,4 @@
-# 7. Error reference
+# 11. Error reference
 
 Every compiler error has a code. Errors print in this format:
 

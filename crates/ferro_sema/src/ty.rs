@@ -102,6 +102,8 @@ pub enum TyKind {
     /// A Unicode scalar value.
     Char,
     Unit,
+    /// `(A, B)`; never empty (the empty tuple is `Unit`).
+    Tuple(Vec<Ty>),
     Never,
     Error,
 }
@@ -171,6 +173,11 @@ impl TyCtx {
         ty
     }
 
+    /// Every interned type, in id order.
+    pub fn all(&self) -> impl Iterator<Item = Ty> + use<> {
+        (0..self.kinds.len() as u32).map(Ty)
+    }
+
     pub fn kind(&self, ty: Ty) -> &TyKind {
         &self.kinds[ty.0 as usize]
     }
@@ -186,6 +193,14 @@ impl TyCtx {
         self.int_ty(ty).is_some()
     }
 
+    /// The element types if `ty` is a tuple.
+    pub fn tuple_elems(&self, ty: Ty) -> Option<&[Ty]> {
+        match self.kind(ty) {
+            TyKind::Tuple(elems) => Some(elems),
+            _ => None,
+        }
+    }
+
     pub fn is_float(&self, ty: Ty) -> bool {
         matches!(self.kind(ty), TyKind::Float(_))
     }
@@ -198,6 +213,14 @@ impl TyCtx {
             TyKind::Bool => "bool".into(),
             TyKind::Char => "char".into(),
             TyKind::Unit => "()".into(),
+            TyKind::Tuple(elems) => {
+                let elems: Vec<String> = elems.iter().map(|t| self.display(*t)).collect();
+                if elems.len() == 1 {
+                    format!("({},)", elems[0])
+                } else {
+                    format!("({})", elems.join(", "))
+                }
+            }
             TyKind::Never => "!".into(),
             TyKind::Error => "{error}".into(),
         }
@@ -222,6 +245,18 @@ mod tests {
         assert_eq!(tcx.display(Ty::I64), "i64");
         assert_eq!(tcx.display(Ty::F32), "f32");
         assert_eq!(tcx.display(Ty::UNIT), "()");
+    }
+
+    #[test]
+    fn tuples_are_interned_structurally() {
+        let mut tcx = TyCtx::new();
+        let a = tcx.intern(TyKind::Tuple(vec![Ty::I64, Ty::BOOL]));
+        let b = tcx.intern(TyKind::Tuple(vec![Ty::I64, Ty::BOOL]));
+        let one = tcx.intern(TyKind::Tuple(vec![Ty::CHAR]));
+        let nested = tcx.intern(TyKind::Tuple(vec![a, one]));
+        assert_eq!(a, b);
+        assert_eq!(tcx.display(nested), "((i64, bool), (char,))");
+        assert_eq!(tcx.tuple_elems(a), Some(&[Ty::I64, Ty::BOOL][..]));
     }
 
     #[test]

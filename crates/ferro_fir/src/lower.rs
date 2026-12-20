@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use ferro_diag::Span;
 use ferro_sema::{Builtin, FnId, LocalId, MethodRes, Res, Tables};
 use ferro_syntax::Interner;
-use ferro_syntax::ast::{self, ExprId, ExprKind, Module, PatKind};
+use ferro_syntax::ast::{self, ExprId, ExprKind, Module, PatId, PatKind};
 
 use crate::fir::*;
 
@@ -50,7 +50,9 @@ struct FnLowerer<'a> {
     loops: Vec<LoopFrame>,
 }
 
-const RETURN_PLACE: Place = Place { local: Local(0) };
+fn return_place() -> Place {
+    Place::local(Local(0))
+}
 
 impl<'a> FnLowerer<'a> {
     fn new(m: &'a Module, t: &'a Tables, interner: &'a Interner, id: FnId) -> Self {
@@ -79,7 +81,7 @@ impl<'a> FnLowerer<'a> {
             self.local_map.insert(p, local);
         }
         self.cur = self.new_block();
-        self.lower_block_into(RETURN_PLACE, &decl.body);
+        self.lower_block_into(&return_place(), &decl.body);
         self.terminate(Terminator::Return);
         FirFn {
             name: self.interner.get(info.name).to_string(),
@@ -98,9 +100,7 @@ impl<'a> FnLowerer<'a> {
     }
 
     fn temp(&mut self, ty: Ty) -> Place {
-        Place {
-            local: self.new_local(ty, None),
-        }
+        Place::local(self.new_local(ty, None))
     }
 
     fn new_block(&mut self) -> BlockId {
@@ -111,15 +111,15 @@ impl<'a> FnLowerer<'a> {
         BlockId(self.blocks.len() as u32 - 1)
     }
 
-    fn assign(&mut self, place: Place, rvalue: Rvalue, span: Span) {
+    fn assign(&mut self, place: &Place, rvalue: Rvalue, span: Span) {
         let stmt = Statement {
-            kind: StatementKind::Assign(place, rvalue),
+            kind: StatementKind::Assign(place.clone(), rvalue),
             span,
         };
         self.blocks[self.cur.0 as usize].stmts.push(stmt);
     }
 
-    fn assign_unit(&mut self, place: Place, span: Span) {
+    fn assign_unit(&mut self, place: &Place, span: Span) {
         self.assign(place, Rvalue::Use(Operand::unit()), span);
     }
 
@@ -143,43 +143,108 @@ impl<'a> FnLowerer<'a> {
         self.terminate(Terminator::Goto(target));
     }
 
-    // ----- lowering ------------------------------------------------------
+    fn place_is_unit(&self, place: &Place) -> bool {
+        place.proj.is_empty() && self.locals[place.local.0 as usize].ty == Ty::UNIT
+    }
 
-    fn lower_block_into(&mut self, dest: Place, b: &ast::Block) {
+    // ----- blocks and patterns -------------------------------------------
+
+    fn lower_block_into(&mut self, dest: &Place, b: &ast::Block) {
         for stmt in &b.stmts {
             match stmt {
-                ast::Stmt::Let { pat, init, .. } => match &self.m.pat(*pat).kind {
-                    PatKind::Binding(name) => {
-                        let id = self.t.pat_local[pat];
-                        let ty = self.t.local(id).ty;
-                        let name = self.interner.get(name.sym).to_string();
-                        let local = self.new_local(ty, Some(name));
-                        self.local_map.insert(id, local);
-                        self.lower_into(Place { local }, *init);
-                    }
-                    PatKind::Wild => {
-                        let tmp = self.temp(self.t.ty(*init));
-                        self.lower_into(tmp, *init);
-                    }
-                },
+                ast::Stmt::Let { pat, init, .. } => self.lower_let(*pat, *init),
                 ast::Stmt::Expr(e) => {
                     let tmp = self.temp(self.t.ty(*e));
-                    self.lower_into(tmp, *e);
+                    self.lower_into(&tmp, *e);
                 }
             }
         }
         match b.tail {
             Some(tail) => self.lower_into(dest, tail),
             None => {
-                if self.locals[dest.local.0 as usize].ty == Ty::UNIT {
+                if self.place_is_unit(dest) {
                     self.assign_unit(dest, b.span);
                 }
             }
         }
     }
 
-    /// Lowers `e` to an operand. Literals become constants and variables
-    /// are read in place; everything else is computed into a temporary.
+    fn lower_let(&mut self, pat: PatId, init: ExprId) {
+        if let PatKind::Binding(_) = self.m.pat(pat).kind {
+            // Common case: evaluate straight into the new variable.
+            let local = self.binding_local(pat);
+            self.lower_into(&local, init);
+            return;
+        }
+        let tmp = self.temp(self.t.ty(init));
+        self.lower_into(&tmp, init);
+        self.bind_irrefutable(pat, &tmp);
+    }
+
+    /// Creates the FIR local for a binding pattern.
+    fn binding_local(&mut self, pat: PatId) -> Place {
+        let PatKind::Binding(name) = self.m.pat(pat).kind else {
+            unreachable!("binding_local on a non-binding pattern")
+        };
+        let id = self.t.pat_local[&pat];
+        let ty = self.t.local(id).ty;
+        let name = self.interner.get(name.sym).to_string();
+        let local = self.new_local(ty, Some(name));
+        self.local_map.insert(id, local);
+        Place::local(local)
+    }
+
+    /// Binds the variables of an irrefutable pattern to the parts of `place`.
+    fn bind_irrefutable(&mut self, pat: PatId, place: &Place) {
+        let span = self.m.pat(pat).span;
+        match &self.m.pat(pat).kind {
+            PatKind::Wild => {}
+            PatKind::Binding(_) => {
+                let local = self.binding_local(pat);
+                self.assign(&local, Rvalue::Use(Operand::Copy(place.clone())), span);
+            }
+            PatKind::Tuple(elems) => {
+                for (i, sub) in elems.iter().enumerate() {
+                    self.bind_irrefutable(*sub, &place.project(Proj::Field(i as u32)));
+                }
+            }
+        }
+    }
+
+    // ----- operands and places -------------------------------------------
+
+    /// True for expressions that name a memory location: `x`, `x.0`.
+    fn is_place_expr(&self, e: ExprId) -> bool {
+        match &self.m.expr(e).kind {
+            ExprKind::Name(_) => true,
+            ExprKind::TupleField(base, _, _) => self.is_place_expr(*base),
+            _ => false,
+        }
+    }
+
+    /// The place `e` denotes. Expressions that aren't places (`f().0`) are
+    /// first evaluated into a temporary.
+    fn place_of(&mut self, e: ExprId) -> Place {
+        match &self.m.expr(e).kind {
+            ExprKind::Name(_) => match self.t.res.get(&e) {
+                Some(Res::Local(id)) => Place::local(self.local_map[id]),
+                other => panic!("name expression {e:?} does not resolve to a local: {other:?}"),
+            },
+            ExprKind::TupleField(base, index, _) => {
+                self.place_of(*base).project(Proj::Field(*index))
+            }
+            _ => self.temp_of(e),
+        }
+    }
+
+    fn temp_of(&mut self, e: ExprId) -> Place {
+        let tmp = self.temp(self.t.ty(e));
+        self.lower_into(&tmp, e);
+        tmp
+    }
+
+    /// Lowers `e` to an operand. Literals become constants and places are
+    /// read in place; everything else is computed into a temporary.
     fn operand(&mut self, e: ExprId) -> Operand {
         let ty = self.t.ty(e);
         match &self.m.expr(e).kind {
@@ -192,30 +257,22 @@ impl<'a> FnLowerer<'a> {
             ExprKind::Unary(ast::UnOp::Neg, a) => match self.m.expr(*a).kind {
                 ExprKind::Int(v) => Operand::Const(Const::Int(-(v as i128)), ty),
                 ExprKind::Float(v) => Operand::Const(Const::Float(-v), ty),
-                _ => self.operand_via_temp(e),
+                _ => Operand::Copy(self.temp_of(e)),
             },
-            ExprKind::Name(_) => Operand::Copy(self.place_of_name(e)),
-            _ => self.operand_via_temp(e),
+            _ => Operand::Copy(self.place_of(e)),
         }
     }
 
-    fn operand_via_temp(&mut self, e: ExprId) -> Operand {
-        let tmp = self.temp(self.t.ty(e));
-        self.lower_into(tmp, e);
-        Operand::Copy(tmp)
-    }
-
-    /// Like `operand`, but copies variables into a temporary so the value is
+    /// Like `operand`, but copies places into a temporary so the value is
     /// fixed before later operands are evaluated (`x + { x = 5; 1 }`).
     fn stable_operand(&mut self, e: ExprId) -> Operand {
-        match self.operand(e) {
-            Operand::Copy(p) if matches!(self.m.expr(e).kind, ExprKind::Name(_)) => {
-                let tmp = self.temp(self.locals[p.local.0 as usize].ty);
-                self.assign(tmp, Rvalue::Use(Operand::Copy(p)), self.m.expr(e).span);
-                Operand::Copy(tmp)
-            }
-            op => op,
+        if self.is_place_expr(e) {
+            let place = self.place_of(e);
+            let tmp = self.temp(self.t.ty(e));
+            self.assign(&tmp, Rvalue::Use(Operand::Copy(place)), self.m.expr(e).span);
+            return Operand::Copy(tmp);
         }
+        self.operand(e)
     }
 
     /// Lowers a list of operands left to right; all but the last are stable.
@@ -233,16 +290,9 @@ impl<'a> FnLowerer<'a> {
             .collect()
     }
 
-    fn place_of_name(&self, e: ExprId) -> Place {
-        match self.t.res.get(&e) {
-            Some(Res::Local(id)) => Place {
-                local: self.local_map[id],
-            },
-            other => panic!("name expression {e:?} does not resolve to a local: {other:?}"),
-        }
-    }
+    // ----- expressions ---------------------------------------------------
 
-    fn lower_into(&mut self, dest: Place, e: ExprId) {
+    fn lower_into(&mut self, dest: &Place, e: ExprId) {
         let span = self.m.expr(e).span;
         match &self.m.expr(e).kind {
             ExprKind::Int(_)
@@ -250,7 +300,8 @@ impl<'a> FnLowerer<'a> {
             | ExprKind::Char(_)
             | ExprKind::Bool(_)
             | ExprKind::Unit
-            | ExprKind::Name(_) => {
+            | ExprKind::Name(_)
+            | ExprKind::TupleField(..) => {
                 let op = self.operand(e);
                 self.assign(dest, Rvalue::Use(op), span);
             }
@@ -263,6 +314,10 @@ impl<'a> FnLowerer<'a> {
             ExprKind::Unary(op, a) => {
                 let a = self.operand(*a);
                 self.assign(dest, Rvalue::Unary(*op, a), span);
+            }
+            ExprKind::Tuple(elems) => {
+                let ops = self.operands(elems);
+                self.assign(dest, Rvalue::Aggregate(self.t.ty(e), ops), span);
             }
             ExprKind::MethodCall(recv, _, _) => match self.t.method[&e] {
                 MethodRes::Cast(ty) => {
@@ -278,13 +333,13 @@ impl<'a> FnLowerer<'a> {
                 self.assign(dest, Rvalue::Binary(*op, l, r), span);
             }
             ExprKind::Assign(op, lhs, rhs) => {
-                let place = self.place_of_name(*lhs);
+                let place = self.place_of(*lhs);
                 let value = self.operand(*rhs);
                 let rvalue = match op {
                     None => Rvalue::Use(value),
-                    Some(op) => Rvalue::Binary(*op, Operand::Copy(place), value),
+                    Some(op) => Rvalue::Binary(*op, Operand::Copy(place.clone()), value),
                 };
-                self.assign(place, rvalue, span);
+                self.assign(&place, rvalue, span);
                 self.assign_unit(dest, span);
             }
             ExprKind::Call(callee, args) => self.call(dest, e, *callee, args),
@@ -328,7 +383,7 @@ impl<'a> FnLowerer<'a> {
                     dest: None,
                 });
                 let tmp = self.temp(Ty::UNIT);
-                self.lower_block_into(tmp, body);
+                self.lower_block_into(&tmp, body);
                 self.loops.pop();
                 self.goto(head);
                 self.switch_to(exit);
@@ -342,10 +397,10 @@ impl<'a> FnLowerer<'a> {
                 self.loops.push(LoopFrame {
                     break_bb: exit,
                     continue_bb: body_bb,
-                    dest: Some(dest),
+                    dest: Some(dest.clone()),
                 });
                 let tmp = self.temp(Ty::UNIT);
-                self.lower_block_into(tmp, body);
+                self.lower_block_into(&tmp, body);
                 self.loops.pop();
                 self.goto(body_bb);
                 self.switch_to(exit);
@@ -356,12 +411,10 @@ impl<'a> FnLowerer<'a> {
                     .loops
                     .last()
                     .expect("`break` outside loop after type checking");
-                let (break_bb, loop_dest) = (frame.break_bb, frame.dest);
+                let (break_bb, loop_dest) = (frame.break_bb, frame.dest.clone());
                 match (value, loop_dest) {
-                    (Some(v), Some(d)) => self.lower_into(d, *v),
-                    (None, Some(d)) if self.locals[d.local.0 as usize].ty == Ty::UNIT => {
-                        self.assign_unit(d, span)
-                    }
+                    (Some(v), Some(d)) => self.lower_into(&d, *v),
+                    (None, Some(d)) if self.place_is_unit(&d) => self.assign_unit(&d, span),
                     (Some(_), None) => {
                         unreachable!("break with a value outside `loop` after type checking")
                     }
@@ -380,8 +433,8 @@ impl<'a> FnLowerer<'a> {
             }
             ExprKind::Return(value) => {
                 match value {
-                    Some(v) => self.lower_into(RETURN_PLACE, *v),
-                    None => self.assign_unit(RETURN_PLACE, span),
+                    Some(v) => self.lower_into(&return_place(), *v),
+                    None => self.assign_unit(&return_place(), span),
                 }
                 self.diverge(Terminator::Return);
             }
@@ -394,7 +447,7 @@ impl<'a> FnLowerer<'a> {
     }
 
     /// `a && b` (is_and) or `a || b`, evaluating `b` only when needed.
-    fn short_circuit(&mut self, dest: Place, a: ExprId, b: ExprId, is_and: bool) {
+    fn short_circuit(&mut self, dest: &Place, a: ExprId, b: ExprId, is_and: bool) {
         let span = self.m.expr(b).span;
         let cond = self.operand(a);
         let rhs_bb = self.new_block();
@@ -419,7 +472,7 @@ impl<'a> FnLowerer<'a> {
         self.switch_to(join);
     }
 
-    fn call(&mut self, dest: Place, call: ExprId, callee: ExprId, args: &[ExprId]) {
+    fn call(&mut self, dest: &Place, call: ExprId, callee: ExprId, args: &[ExprId]) {
         let span = self.m.expr(call).span;
         let (callee, args) = match self.t.res[&callee] {
             Res::Fn(id) => (Callee::Fn(id.0 as usize), self.operands(args)),
@@ -433,7 +486,7 @@ impl<'a> FnLowerer<'a> {
                 self.diverge(Terminator::Call {
                     callee,
                     args: vec![],
-                    dest,
+                    dest: dest.clone(),
                     target: None,
                     span,
                 });
@@ -454,7 +507,7 @@ impl<'a> FnLowerer<'a> {
         self.terminate(Terminator::Call {
             callee,
             args,
-            dest,
+            dest: dest.clone(),
             target: Some(next),
             span,
         });

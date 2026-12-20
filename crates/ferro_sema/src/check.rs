@@ -7,7 +7,7 @@ use ferro_diag::{Diagnostic, Diagnostics, Span};
 use ferro_syntax::ast::*;
 use ferro_syntax::{Interner, Symbol};
 
-use crate::{FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, Tables, Ty};
+use crate::{FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, Tables, Ty, TyKind};
 
 pub fn check(module: &Module, interner: &Interner, diags: &mut Diagnostics) -> Tables {
     check_with(module, interner, diags, true)
@@ -91,9 +91,13 @@ impl Checker<'_> {
 
     /// Resolves a type written in the source. Unknown names report E0204.
     pub(crate) fn resolve_type(&mut self, t: &TypeExpr) -> Ty {
-        match t.kind {
+        match &t.kind {
             TypeExprKind::Unit => Ty::UNIT,
-            TypeExprKind::Named(sym) => match primitive_type(self.name(sym)) {
+            TypeExprKind::Tuple(elems) => {
+                let elems = elems.iter().map(|e| self.resolve_type(e)).collect();
+                self.t.tcx.intern(TyKind::Tuple(elems))
+            }
+            &TypeExprKind::Named(sym) => match primitive_type(self.name(sym)) {
                 Some(ty) => ty,
                 None => {
                     let msg = format!("cannot find type `{}` in this scope", self.name(sym));
@@ -300,6 +304,28 @@ impl Checker<'_> {
                 let local = self.new_local(*name, ty, mutable);
                 self.t.pat_local.insert(p, local);
                 self.scopes.last_mut().unwrap().insert(name.sym, local);
+            }
+            PatKind::Tuple(elems) => {
+                let elem_tys = match self.t.tcx.tuple_elems(ty) {
+                    Some(tys) if tys.len() == elems.len() => tys.to_vec(),
+                    _ => {
+                        if !matches!(ty, Ty::ERROR | Ty::NEVER) {
+                            let msg = format!(
+                                "expected `{}`, found a tuple pattern with {} element(s)",
+                                self.ty_name(ty),
+                                elems.len()
+                            );
+                            let span = self.m.pat(p).span;
+                            self.err(
+                                Diagnostic::error("E0202", "mismatched types").primary(span, msg),
+                            );
+                        }
+                        vec![Ty::ERROR; elems.len()]
+                    }
+                };
+                for (sub, sub_ty) in elems.iter().zip(elem_tys) {
+                    self.bind_pat(*sub, sub_ty, mutable);
+                }
             }
         }
     }
@@ -526,5 +552,25 @@ mod tests {
         assert_eq!(body_codes("let _ = 1.abs()"), ["E0225"]);
         assert_eq!(body_codes("let _ = 1.as_i8(2)"), ["E0203"]);
         assert_eq!(body_codes("let x = 1\n let _ = x.y"), ["E0224"]);
+    }
+
+    #[test]
+    fn tuples() {
+        ok(
+            "fn swap(p: (int, bool)) -> (bool, int) { (p.1, p.0) }\nfn main() { let _ = swap((1, true)) }",
+        );
+        ok("fn main() { let t: (u8, (f32, char)) = (1, (2.5, 'x'))\n let _: f32 = t.1.0 }");
+        ok("fn main() { var t = (1, 2)\n t.0 = 5\n t.1 += t.0 }");
+        ok("fn main() { let (a, (b, _)) = (1, (true, 'c'))\n let _: bool = b\n let _ = a + 1 }");
+        ok("fn main() { var (x, y) = (1, 2)\n x += y }");
+        ok("fn main() { let one = (5,)\n println(\"{:?} {:?}\", one, (1, (true, 'x'), ())) }");
+        assert_eq!(body_codes("let t = (1, 2)\n let _ = t.2"), ["E0224"]);
+        assert_eq!(body_codes("let t = (1, 2)\n t.0 = 3"), ["E0208"]);
+        assert_eq!(body_codes("let (a, b) = (1, 2, 3)"), ["E0202"]);
+        assert_eq!(body_codes("let (a, b) = 5"), ["E0202"]);
+        assert_eq!(body_codes("let _: (int, bool) = (1, 2)"), ["E0202"]);
+        assert_eq!(body_codes("println(\"{}\", (1, 2))"), ["E0218"]);
+        assert_eq!(body_codes("let _ = (1, 2) == (1, 2)"), ["E0219"]);
+        assert_eq!(body_codes("(1, 2).0 = 5"), ["E0213"]);
     }
 }

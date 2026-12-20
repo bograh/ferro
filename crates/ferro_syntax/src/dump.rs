@@ -54,6 +54,14 @@ impl Dumper<'_> {
         match &t.kind {
             TypeExprKind::Named(s) => self.name(*s).to_string(),
             TypeExprKind::Unit => "()".to_string(),
+            TypeExprKind::Tuple(elems) => {
+                let elems: Vec<String> = elems.iter().map(|t| self.ty(t)).collect();
+                if elems.len() == 1 {
+                    format!("({},)", elems[0])
+                } else {
+                    format!("({})", elems.join(", "))
+                }
+            }
         }
     }
 
@@ -93,6 +101,11 @@ impl Dumper<'_> {
         match &self.m.pat(id).kind {
             PatKind::Wild => "_".to_string(),
             PatKind::Binding(name) => self.name(name.sym).to_string(),
+            PatKind::Tuple(elems) => {
+                let mut parts = vec!["tuple".to_string()];
+                parts.extend(elems.iter().map(|p| self.pat(*p)));
+                format!("({})", parts.join(" "))
+            }
         }
     }
 
@@ -130,6 +143,12 @@ impl Dumper<'_> {
             ExprKind::Field(base, name) => {
                 format!("(. {} {})", self.expr(*base), self.name(name.sym))
             }
+            ExprKind::Tuple(elems) => {
+                let mut parts = vec!["tuple".to_string()];
+                parts.extend(elems.iter().map(|e| self.expr(*e)));
+                format!("({})", parts.join(" "))
+            }
+            ExprKind::TupleField(base, index, _) => format!("(.{index} {})", self.expr(*base)),
             ExprKind::If(c, then, els) => match els {
                 Some(e) => format!(
                     "(if {} {} {})",

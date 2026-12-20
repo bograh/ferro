@@ -77,6 +77,8 @@ pub struct TypeExpr {
 pub enum TypeExprKind {
     Named(Symbol),
     Unit,
+    /// `(A, B)`; `(A,)` is a one-element tuple.
+    Tuple(Vec<TypeExpr>),
 }
 
 #[derive(Debug)]
@@ -113,6 +115,8 @@ pub enum PatKind {
     Wild,
     /// A name that binds the matched value.
     Binding(Ident),
+    /// `(p, q)`; `(p,)` is a one-element tuple pattern.
+    Tuple(Vec<PatId>),
 }
 
 #[derive(Debug)]
@@ -139,6 +143,10 @@ pub enum ExprKind {
     MethodCall(ExprId, Ident, Vec<ExprId>),
     /// `base.name`
     Field(ExprId, Ident),
+    /// `(a, b)`; `(a,)` is a one-element tuple.
+    Tuple(Vec<ExprId>),
+    /// `base.0`; the span is that of the index.
+    TupleField(ExprId, u32, Span),
     /// `if cond { then } else <else>` where `else` is a `Block` or `If` expr.
     If(ExprId, Block, Option<ExprId>),
     While(ExprId, Block),

@@ -59,6 +59,36 @@ impl Checker<'_> {
             ExprKind::Assign(op, lhs, rhs) => self.assign(*op, *lhs, *rhs),
             ExprKind::Call(callee, args) => self.call(e, *callee, args),
             ExprKind::MethodCall(recv, name, args) => self.method_call(e, *recv, *name, args),
+            ExprKind::Tuple(elems) => {
+                let hints: Vec<Option<Ty>> = match expected.and_then(|t| self.t.tcx.tuple_elems(t))
+                {
+                    Some(tys) if tys.len() == elems.len() => tys.iter().map(|t| Some(*t)).collect(),
+                    _ => vec![None; elems.len()],
+                };
+                let tys = elems
+                    .iter()
+                    .zip(hints)
+                    .map(|(e, hint)| self.expr_with(*e, hint))
+                    .collect();
+                self.t.tcx.intern(TyKind::Tuple(tys))
+            }
+            ExprKind::TupleField(base, index, index_span) => {
+                let base_ty = self.expr(*base);
+                if base_ty == Ty::ERROR {
+                    return Ty::ERROR;
+                }
+                if let Some(&ty) = self
+                    .t
+                    .tcx
+                    .tuple_elems(base_ty)
+                    .and_then(|tys| tys.get(*index as usize))
+                {
+                    return ty;
+                }
+                let msg = format!("no field `{index}` on type `{}`", self.ty_name(base_ty));
+                self.err(Diagnostic::error("E0224", msg).primary(*index_span, "unknown field"));
+                Ty::ERROR
+            }
             ExprKind::Field(base, name) => {
                 let base_ty = self.expr(*base);
                 if base_ty != Ty::ERROR {
@@ -317,9 +347,19 @@ impl Checker<'_> {
         }
     }
 
+    /// The variable at the root of a place expression (`x`, `x.0.1`), or
+    /// `None` if `e` is not a place.
+    fn place_root(&self, e: ExprId) -> Option<(ExprId, Symbol)> {
+        match &self.m.expr(e).kind {
+            ExprKind::Name(sym) => Some((e, *sym)),
+            ExprKind::TupleField(base, _, _) => self.place_root(*base),
+            _ => None,
+        }
+    }
+
     fn assign(&mut self, op: Option<BinOp>, lhs: ExprId, rhs: ExprId) -> Ty {
         let lhs_span = self.span(lhs);
-        let ExprKind::Name(sym) = self.m.expr(lhs).kind else {
+        let Some((root, sym)) = self.place_root(lhs) else {
             self.expr(rhs);
             self.err(
                 Diagnostic::error("E0213", "invalid left-hand side of assignment")
@@ -327,9 +367,8 @@ impl Checker<'_> {
             );
             return Ty::UNIT;
         };
-        let lhs_ty = self.name_expr(lhs, sym);
-        self.t.expr_ty[lhs.0 as usize] = lhs_ty;
-        if let Some(Res::Local(l)) = self.t.res.get(&lhs).copied() {
+        let lhs_ty = self.expr(lhs);
+        if let Some(Res::Local(l)) = self.t.res.get(&root).copied() {
             let info = self.t.local(l).clone();
             if !info.mutable {
                 let msg = format!("cannot assign to immutable variable `{}`", self.name(sym));

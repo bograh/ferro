@@ -1,4 +1,4 @@
-# 6. The `ferro` tool
+# 10. The `ferro` tool
 
 ```
 ferro <command> <file.fe> [options]
