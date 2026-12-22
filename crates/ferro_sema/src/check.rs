@@ -1266,9 +1266,14 @@ type L struct { a: P, b: P }
         assert_eq!(src("if let T.Two(a, _) = r { look(&*r) }"), ["E0304"]);
         assert_eq!(src("while let T.Two(a, _) = r { touch(r) }"), ["E0304"]);
         assert_eq!(src("if let T.Two(a, _) = &mut t { look(&t) }"), ["E0304"]);
-        // Guards are part of the arm.
+        // Guards are part of the arm; changing the matched place in one is
+        // E0308 instead.
         assert_eq!(
             src("match &mut t { T.Two(a, _) if bad(&mut t) => {}\n _ => {} }"),
+            ["E0308"]
+        );
+        assert_eq!(
+            src("match &mut t { T.Two(a, _) if { look(&t)\n true } => {}\n _ => {} }"),
             ["E0304"]
         );
         // A `&mut self` method call on an overlapping place.

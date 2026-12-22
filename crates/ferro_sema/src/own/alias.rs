@@ -579,12 +579,31 @@ impl AliasCheck<'_, '_> {
             }
             ExprKind::Match(scrut, arms) => {
                 self.expr(*scrut);
+                let matched = self.matched_place(*scrut);
                 for arm in arms {
+                    // E0308 for changes to the matched place in the guard;
+                    // the rest of the guard is checked with the arm.
+                    let mut guard_uses = vec![];
+                    if let Some(g) = arm.guard {
+                        let mut uses = Uses::new(self.cx);
+                        uses.value(g);
+                        guard_uses = uses.out;
+                        if let Some((path, text)) = &matched {
+                            guard_uses.retain(|u| {
+                                let changes =
+                                    matches!(u.access, Access::Move | Access::Assign | Access::Mut);
+                                if changes && u.path.overlaps(path) {
+                                    self.errors.push(guard_conflict(self.cx, *scrut, text, u));
+                                    false
+                                } else {
+                                    true
+                                }
+                            });
+                        }
+                    }
                     if let Some(held) = self.held(*scrut, arm.pat, "match") {
                         let mut uses = Uses::new(self.cx);
-                        if let Some(g) = arm.guard {
-                            uses.value(g);
-                        }
+                        uses.out = guard_uses;
                         uses.value(arm.body);
                         self.check_arm(&held, uses.out);
                     }
@@ -604,6 +623,19 @@ impl AliasCheck<'_, '_> {
                     self.expr(*v);
                 }
             }
+        }
+    }
+
+    /// The place a `match` looks at, and its text: `x` for `match &x`
+    /// and `match x`, `*r` for a reference `r`. None for a temporary.
+    fn matched_place(&self, scrut: ExprId) -> Option<(Path, String)> {
+        match self.cx.m.expr(scrut).kind {
+            ExprKind::Ref(_, a) => Some((self.cx.path_of(a)?, self.cx.place_text(a))),
+            _ if self.cx.t.tcx.pointee(self.cx.t.ty(scrut)).is_some() => Some((
+                self.cx.path_of(scrut)?.deref(1),
+                format!("*{}", self.cx.place_text(scrut)),
+            )),
+            _ => Some((self.cx.path_of(scrut)?, self.cx.place_text(scrut))),
         }
     }
 
@@ -845,6 +877,35 @@ fn call_hint(a: &Use, b: &Use) -> Option<String> {
         )),
         _ => None,
     }
+}
+
+/// E0308 for the access `u`, in a guard, which changes `matched`, the
+/// place (written `text`) that the `match` on `scrut` looks at.
+fn guard_conflict(cx: &Checker<'_>, scrut: ExprId, text: &str, u: &Use) -> Diagnostic {
+    let ut = &u.text;
+    let (msg, label) = match u.access {
+        Access::Move => (
+            format!("cannot move out of `{ut}` in a match guard"),
+            format!("`{ut}` is moved here"),
+        ),
+        Access::Assign => (
+            format!("cannot assign to `{ut}` in a match guard"),
+            format!("`{ut}` is assigned here"),
+        ),
+        _ => (
+            format!("cannot borrow `{ut}` as mutable in a match guard"),
+            "mutable borrow here".to_string(),
+        ),
+    };
+    let label = match u.receiver {
+        Some(_) => format!("{label}, for `self`"),
+        None => label,
+    };
+    Diagnostic::error("E0308", msg)
+        .primary(u.span, label)
+        .secondary(cx.span(scrut), format!("the `match` looks at `{text}`"))
+        .note("a guard runs after the arm's bindings are made, and if it fails, the next arms match the same value: it must not change")
+        .hint("make the change in the arm's body, or before the `match`")
 }
 
 /// E0304 for the access `u` inside an arm that borrows `held`.

@@ -387,6 +387,8 @@ match &mut t {
 t = Tree.Leaf                  // fine: the arm is over
 ```
 
+Changing the matched place in a guard is a separate error, E0308, which applies to every guard, whatever its arm binds: see [Guards](09-pattern-matching.md#guards).
+
 The check is conservative: the whole matched place is borrowed, not just the part a binding points to. Arms whose bindings are all copies (scalar fields) don't borrow anything, so they may change the matched place. With `&` bindings, reading the matched place, borrowing it `&` again and printing it are all fine.
 
 ## Swapping and replacing values

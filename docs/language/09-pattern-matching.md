@@ -71,6 +71,18 @@ let r = match (1, 2) {
 
 The guard can therefore run more than once for a single arm.
 
+A guard may read the value being matched, but not change it: assigning to it (or to a part of it), borrowing it `&mut` (also by calling a `&mut self` method on it or passing it to `std.mem.swap`) and moving it are all E0308. The arm's variables are already bound when the guard runs, and if the guard is false, the next arms match the same value again:
+
+```ferro
+var b = Box.new(1)
+match b {
+    x if { b = Box.new(2); true } => take(x)  // error[E0308]: cannot assign to `b` in a match guard
+    _ => 0
+}
+```
+
+Make the change in the arm's body, or before the `match`.
+
 ### Alternatives
 
 `p | q` matches if either side does. Every alternative must bind the same variables with the same types (E0404). For example, `Rect(w, _) | Circle(w)` works when both `w`s are `f64`.
