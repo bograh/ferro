@@ -29,10 +29,25 @@ fn moves(b: Box[Point], s: Box[Shape], h: Box[Box[Point]]) {
     }
 }
 
+// Patterns don't look into boxes: a name of a variant of the boxed enum is
+// an error, not a binding that matches everything.
+fn patterns(s: Box[Shape], r: &Box[Shape]) -> int {
+    let a = match &s {
+        Empty => 0 // error: E0202 @ 36
+    }
+    let b = match r {
+        Empty => 0 // error: E0202 @ 39
+        Circle(p) => p.x // error: E0202 @ 40
+    }
+    match s {
+        Empty => 0 // error: E0202 @ 43
+    }
+}
+
 fn main() {
-    let b: Box[&int] = Box.new(1) // error: E0310 @ 33
+    let b: Box[&int] = Box.new(1) // error: E0310 @ 48
     let n: int = *Box.new(2)
-    let m = *n // error: E0219 @ 35
-    let q = Box.into_inner(n) // error: E0202 @ 36
-    let r = Box.make(1) // error: E0225 @ 37
+    let m = *n // error: E0219 @ 50
+    let q = Box.into_inner(n) // error: E0202 @ 51
+    let r = Box.make(1) // error: E0225 @ 52
 }

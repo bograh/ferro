@@ -37,7 +37,7 @@ Warnings (codes starting with `W`) print the same way, but with `warning[...]`. 
 | Code | Meaning |
 |---|---|
 | E0201 | Unknown variable or function name. Also `std` used on its own (`let s = std`), or a module of `std` other than `std.mem` (`std.io.read()`): `std` functions are called by their full path, `std.mem.swap(...)` |
-| E0202 | Mismatched types: the message says what was expected and what was found. For references passed to functions, only `&mut T` to `&T` and references to boxes to references to their contents are converted; a `&T` passed where `&mut T` is expected is E0202, and so is a first argument to `std.mem.swap`/`replace` that isn't a `&mut` |
+| E0202 | Mismatched types: the message says what was expected and what was found. For references passed to functions, only `&mut T` to `&T` and references to boxes to references to their contents are converted; a `&T` passed where `&mut T` is expected is E0202, and so is a first argument to `std.mem.swap`/`replace` that isn't a `&mut`. Patterns don't look into boxes, so a pattern on a box other than `_` or a variable is E0202, including a name of one of the boxed enum's variants (`match b { Empty => 0 }` with `b: Box[Shape]`): match on `*b` or `&*b` |
 | E0203 | Wrong number of arguments in a function call |
 | E0204 | Unknown type name |
 | E0205 | An integer literal out of range for its type, e.g. `let x: u8 = 256` |

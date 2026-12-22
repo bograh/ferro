@@ -180,6 +180,15 @@ fn describe(b: Box[Shape]) {
 }
 ```
 
+Any other pattern on the box itself is E0202. That includes a bare name that is a variant of the boxed enum: `match b { Empty => 0 }` would otherwise be a variable `Empty` that matches every box, so it is an error that points you to `*b`:
+
+```ferro
+match b {
+    Empty => 0       // error[E0202]: expected `Box[Shape]`, found variant `Shape.Empty`
+    _ => 1
+}
+```
+
 A pattern on `*b` that would move a struct or enum out of the box is E0306, like `*b` itself.
 
 ## Cloning

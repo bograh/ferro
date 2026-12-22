@@ -89,6 +89,23 @@ impl Checker<'_> {
                         self.bind_names_as_error(p, mutable, b);
                         return;
                     }
+                    // Against a box of an enum, the name of one of its
+                    // variants is a mistake too: patterns don't look into
+                    // boxes, so it would bind the whole box.
+                    let boxed = self.t.tcx.strip_refs(ty);
+                    if self.t.tcx.box_inner(boxed).is_some()
+                        && let Some(vi) = self.variant_of(self.t.tcx.auto_deref(boxed), name.sym)
+                    {
+                        let (_, def) = self.t.tcx.adt_of(self.t.tcx.auto_deref(boxed)).unwrap();
+                        let what = format!(
+                            "variant `{}.{}`",
+                            def.name,
+                            def.variants()[vi as usize].name
+                        );
+                        self.pat_mismatch(span, ty, &what);
+                        self.bind_names_as_error(p, mutable, b);
+                        return;
+                    }
                     self.binding(p, *name, ty, mode, mutable, b)
                 }
             },
@@ -213,7 +230,18 @@ impl Checker<'_> {
             return;
         }
         let msg = format!("expected `{}`, found {found}", self.ty_name(expected));
-        self.err(Diagnostic::error("E0202", "mismatched types").primary(span, msg));
+        let d = Diagnostic::error("E0202", "mismatched types").primary(span, msg);
+        let d = if self
+            .t
+            .tcx
+            .box_inner(self.t.tcx.strip_refs(expected))
+            .is_some()
+        {
+            d.hint("patterns don't look into boxes: match on `*b`, or on `&*b` to bind references")
+        } else {
+            d
+        };
+        self.err(d);
     }
 
     /// Checks a literal pattern against `ty`; false if it reported an error.
