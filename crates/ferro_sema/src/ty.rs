@@ -109,8 +109,8 @@ pub enum TyKind {
     Tuple(Vec<Ty>),
     /// A user-defined struct.
     Adt(AdtId),
-    /// `&T` (`false`) or `&mut T` (`true`). In this version only method
-    /// receivers have reference types.
+    /// `&T` (`false`) or `&mut T` (`true`). References are values, but
+    /// they may only live in parameters and pattern bindings (E0310).
     Ref(bool, Ty),
     Never,
     Error,
@@ -298,9 +298,34 @@ impl TyCtx {
         }
     }
 
-    /// `ty` with one level of reference removed, if it is a reference.
-    pub fn auto_deref(&self, ty: Ty) -> Ty {
-        self.pointee(ty).map_or(ty, |(inner, _)| inner)
+    /// `ty` with every level of reference removed: field access and
+    /// method calls look through any number of references.
+    pub fn auto_deref(&self, mut ty: Ty) -> Ty {
+        while let Some((inner, _)) = self.pointee(ty) {
+            ty = inner;
+        }
+        ty
+    }
+
+    /// Whether a place reached by auto-deref through `ty` may be mutated:
+    /// `None` if `ty` is not a reference, otherwise true only if every
+    /// level is `&mut`.
+    pub fn deref_mutability(&self, mut ty: Ty) -> Option<bool> {
+        let mut result = None;
+        while let Some((inner, mutable)) = self.pointee(ty) {
+            result = Some(result.unwrap_or(true) && mutable);
+            ty = inner;
+        }
+        result
+    }
+
+    /// True if a value of type `ty` holds a reference anywhere.
+    pub fn contains_ref(&self, ty: Ty) -> bool {
+        match self.kind(ty) {
+            TyKind::Ref(..) => true,
+            TyKind::Tuple(elems) => elems.iter().any(|t| self.contains_ref(*t)),
+            _ => false,
+        }
     }
 
     pub fn kind(&self, ty: Ty) -> &TyKind {
@@ -315,7 +340,7 @@ impl TyCtx {
     }
 
     /// True for types whose values are copied rather than moved: scalars,
-    /// `()`, and tuples made only of such types.
+    /// `()`, references, and tuples made only of such types.
     pub fn is_copy(&self, ty: Ty) -> bool {
         match self.kind(ty) {
             TyKind::Int(_)
@@ -324,9 +349,10 @@ impl TyCtx {
             | TyKind::Char
             | TyKind::Unit
             | TyKind::Never
-            | TyKind::Error => true,
+            | TyKind::Error
+            | TyKind::Ref(..) => true,
             TyKind::Tuple(elems) => elems.iter().all(|t| self.is_copy(*t)),
-            TyKind::Adt(_) | TyKind::Ref(..) => false,
+            TyKind::Adt(_) => false,
         }
     }
 

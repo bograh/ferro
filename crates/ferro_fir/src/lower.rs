@@ -189,6 +189,9 @@ impl<'a> FnLowerer<'a> {
             ExprKind::TupleField(base, _, _) | ExprKind::Field(base, _) => {
                 self.is_place_expr(*base)
             }
+            // What a reference points to is a place, wherever the
+            // reference came from.
+            ExprKind::Deref(_) => true,
             _ => false,
         }
     }
@@ -212,19 +215,21 @@ impl<'a> FnLowerer<'a> {
                 let index = self.field_index(self.t.tcx.auto_deref(base_ty), name.sym);
                 self.deref_place_of(*base).project(Proj::Field(index))
             }
+            ExprKind::Deref(base) => self.place_of(*base).project(Proj::Deref),
             _ => self.temp_of(e),
         }
     }
 
-    /// The place of `e`, dereferenced if `e` is a reference: fields are
-    /// accessed through references automatically.
+    /// The place of `e`, dereferenced through every reference: fields and
+    /// methods are reached through references automatically.
     fn deref_place_of(&mut self, e: ExprId) -> Place {
-        let place = self.place_of(e);
-        if self.t.tcx.pointee(self.t.ty(e)).is_some() {
-            place.project(Proj::Deref)
-        } else {
-            place
+        let mut place = self.place_of(e);
+        let mut ty = self.t.ty(e);
+        while let Some((inner, _)) = self.t.tcx.pointee(ty) {
+            place = place.project(Proj::Deref);
+            ty = inner;
         }
+        place
     }
 
     /// The declaration-order index of field `sym` in struct type `ty`.
@@ -306,9 +311,14 @@ impl<'a> FnLowerer<'a> {
             | ExprKind::Unit
             | ExprKind::Name(_)
             | ExprKind::TupleField(..)
-            | ExprKind::Field(..) => {
+            | ExprKind::Field(..)
+            | ExprKind::Deref(_) => {
                 let op = self.operand(e);
                 self.assign(dest, Rvalue::Use(op), span);
+            }
+            ExprKind::Ref(mutable, a) => {
+                let place = self.place_of(*a);
+                self.assign(dest, Rvalue::Ref(*mutable, place), span);
             }
             ExprKind::Unary(ast::UnOp::Neg, a)
                 if matches!(self.m.expr(*a).kind, ExprKind::Int(_) | ExprKind::Float(_)) =>
@@ -509,44 +519,36 @@ impl<'a> FnLowerer<'a> {
 
     /// The receiver argument for method `id`: the value for `self`, or a
     /// reference to the receiver for `&self` / `&mut self` (taken
-    /// automatically, as in Rust).
+    /// automatically, as in Rust). A receiver that is a reference is
+    /// dereferenced as far as needed.
     fn receiver(&mut self, id: FnId, recv: ExprId) -> Operand {
         let info = self.t.fn_info(id);
         let param_ty = info.sig.params[0];
         let recv_ty = self.t.ty(recv);
         let span = self.m.expr(recv).span;
         let kind = info.receiver.expect("method has a receiver");
-        let wanted_mut = kind == ReceiverKind::RefMut;
-        match (kind, self.t.tcx.pointee(recv_ty)) {
+        match kind {
             // Already a reference of the right kind (`self` inside another
             // method): pass it on.
-            (ReceiverKind::Ref | ReceiverKind::RefMut, Some((_, is_mut)))
-                if is_mut == wanted_mut =>
-            {
-                self.operand(recv)
-            }
-            // `&mut T` where `&T` is wanted: reborrow `&*self`.
-            (ReceiverKind::Ref | ReceiverKind::RefMut, Some(_)) => {
-                let place = self.place_of(recv).project(Proj::Deref);
+            ReceiverKind::Ref | ReceiverKind::RefMut if recv_ty == param_ty => self.operand(recv),
+            // Borrow the value, reborrowing through references
+            // (`&*self` for a `&mut self` calling a `&self` method).
+            ReceiverKind::Ref | ReceiverKind::RefMut => {
+                let place = self.deref_place_of(recv);
                 let tmp = self.temp(param_ty);
-                self.assign(&tmp, Rvalue::Ref(wanted_mut, place), span);
-                Operand::Copy(tmp)
-            }
-            (ReceiverKind::Ref | ReceiverKind::RefMut, None) => {
-                let place = self.place_of(recv);
-                let tmp = self.temp(param_ty);
+                let wanted_mut = kind == ReceiverKind::RefMut;
                 self.assign(&tmp, Rvalue::Ref(wanted_mut, place), span);
                 Operand::Copy(tmp)
             }
             // A value receiver is read before the arguments are evaluated,
             // so copy it into a temporary (`b.sum(b.bump())`).
-            (ReceiverKind::Value, Some(_)) => {
-                let place = self.place_of(recv).project(Proj::Deref);
+            ReceiverKind::Value if self.t.tcx.pointee(recv_ty).is_some() => {
+                let place = self.deref_place_of(recv);
                 let tmp = self.temp(param_ty);
                 self.assign(&tmp, Rvalue::Use(Operand::Copy(place)), span);
                 Operand::Copy(tmp)
             }
-            (ReceiverKind::Value, None) => self.stable_operand(recv),
+            ReceiverKind::Value => self.stable_operand(recv),
         }
     }
 

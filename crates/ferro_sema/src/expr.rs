@@ -82,6 +82,8 @@ impl Checker<'_> {
             ExprKind::Unit => Ty::UNIT,
             ExprKind::Name(sym) => self.name_expr(e, *sym, expected),
             ExprKind::Unary(op, a) => self.unary(e, *op, *a, expected),
+            ExprKind::Ref(mutable, a) => self.ref_expr(*mutable, *a, expected),
+            ExprKind::Deref(a) => self.deref_expr(e, *a),
             ExprKind::Binary(op, a, b) => self.binary(e, *op, *a, *b, expected),
             ExprKind::Assign(op, lhs, rhs) => self.assign(*op, *lhs, *rhs),
             ExprKind::Call(callee, args) => self.call(e, *callee, args, expected),
@@ -408,8 +410,9 @@ impl Checker<'_> {
     }
 
     /// Whether the place expression `e` may be assigned or mutably
-    /// borrowed. Fields reached through a reference take the reference's
-    /// mutability; otherwise the root variable decides.
+    /// borrowed. Places reached through references (`*r`, or a field
+    /// through auto-deref) are mutable only if every reference on the way
+    /// is `&mut`; otherwise the root variable decides.
     pub(crate) fn place_mutability(&self, e: ExprId) -> PlaceMut {
         match &self.m.expr(e).kind {
             ExprKind::Name(_) => match self.t.res.get(&e) {
@@ -417,16 +420,30 @@ impl Checker<'_> {
                 _ => PlaceMut::NotPlace,
             },
             ExprKind::TupleField(base, _, _) | ExprKind::Field(base, _) => {
-                match self.t.tcx.pointee(self.t.ty(*base)) {
-                    Some((_, mutable)) => PlaceMut::BehindRef(mutable),
+                match self.t.tcx.deref_mutability(self.t.ty(*base)) {
+                    Some(mutable) => PlaceMut::BehindRef(mutable),
                     None => self.place_mutability(*base),
                 }
             }
+            ExprKind::Deref(base) => match self.t.tcx.pointee(self.t.ty(*base)) {
+                Some((_, mutable)) => PlaceMut::BehindRef(mutable),
+                None => PlaceMut::NotPlace,
+            },
             _ => PlaceMut::NotPlace,
         }
     }
 
-    /// A short description of a place for messages: `p`, `self.x`, `t.0`.
+    /// True for the expression forms that can name a place: `x`, `x.f`,
+    /// `x.0` and `*r`.
+    fn is_place_form(&self, e: ExprId) -> bool {
+        matches!(
+            self.m.expr(e).kind,
+            ExprKind::Name(_) | ExprKind::Field(..) | ExprKind::TupleField(..) | ExprKind::Deref(_)
+        )
+    }
+
+    /// A short description of a place for messages: `p`, `self.x`, `t.0`,
+    /// `*r`.
     fn place_text(&self, e: ExprId) -> String {
         match &self.m.expr(e).kind {
             ExprKind::Name(sym) => self.name(*sym).to_string(),
@@ -434,16 +451,83 @@ impl Checker<'_> {
                 format!("{}.{}", self.place_text(*base), self.name(name.sym))
             }
             ExprKind::TupleField(base, i, _) => format!("{}.{i}", self.place_text(*base)),
+            ExprKind::Deref(base) => format!("*{}", self.place_text(*base)),
             _ => "this value".to_string(),
+        }
+    }
+
+    /// The root variable of a place expression, if it has one: `p` for
+    /// `p.x.y` and `*p`.
+    fn place_root(&self, e: ExprId) -> Option<LocalId> {
+        match &self.m.expr(e).kind {
+            ExprKind::Name(_) => match self.t.res.get(&e) {
+                Some(Res::Local(l)) => Some(*l),
+                _ => None,
+            },
+            ExprKind::Field(base, _) | ExprKind::TupleField(base, _, _) | ExprKind::Deref(base) => {
+                self.place_root(*base)
+            }
+            _ => None,
+        }
+    }
+
+    /// A hint for mutating through a `&` reference: methods should take
+    /// `&mut self`, functions `&mut T`.
+    fn behind_ref_hint(&self, e: ExprId) -> String {
+        let root = self.place_root(e);
+        let is_param = root.is_some_and(|l| self.t.fns.iter().any(|f| f.params.contains(&l)));
+        match root {
+            Some(l) if is_param && self.name(self.t.local(l).name) == "self" => {
+                "take `&mut self` to modify the value in a method".to_string()
+            }
+            Some(l) if is_param => format!(
+                "give `{}` a `&mut` type to modify what it points to",
+                self.name(self.t.local(l).name)
+            ),
+            _ => "a `&` reference only allows reading; borrow with `&mut` to modify".to_string(),
+        }
+    }
+
+    /// `&a` or `&mut a`. The expected pointee type flows into `a`, so
+    /// `f(&1)` works for an `&u8` parameter. `&mut` needs a place that may
+    /// be mutated (E0302); a value that isn't a place is borrowed from a
+    /// temporary.
+    fn ref_expr(&mut self, mutable: bool, a: ExprId, expected: Option<Ty>) -> Ty {
+        let hint = expected.and_then(|t| self.t.tcx.pointee(t)).map(|(t, _)| t);
+        let ty = self.expr_with(a, hint);
+        if mutable {
+            self.check_mut_borrow(a, false);
+        }
+        if matches!(ty, Ty::ERROR | Ty::NEVER) {
+            return ty;
+        }
+        self.t.tcx.intern(TyKind::Ref(mutable, ty))
+    }
+
+    /// `*a`: the value `a` points to (E0219 if `a` isn't a reference).
+    fn deref_expr(&mut self, e: ExprId, a: ExprId) -> Ty {
+        let ty = self.expr(a);
+        if matches!(ty, Ty::ERROR | Ty::NEVER) {
+            return ty;
+        }
+        match self.t.tcx.pointee(ty) {
+            Some((inner, _)) => inner,
+            None => {
+                let span = self.span(e);
+                let msg = format!("type `{}` cannot be dereferenced", self.ty_name(ty));
+                self.err(
+                    Diagnostic::error("E0219", msg)
+                        .primary(span, "`*` needs a reference")
+                        .hint("only `&T` and `&mut T` values can be dereferenced"),
+                );
+                Ty::ERROR
+            }
         }
     }
 
     fn assign(&mut self, op: Option<BinOp>, lhs: ExprId, rhs: ExprId) -> Ty {
         let lhs_span = self.span(lhs);
-        let is_place = matches!(
-            self.m.expr(lhs).kind,
-            ExprKind::Name(_) | ExprKind::Field(..) | ExprKind::TupleField(..)
-        );
+        let is_place = self.is_place_form(lhs);
         let lhs_ty = if is_place { self.expr(lhs) } else { Ty::ERROR };
         match self.place_mutability(lhs) {
             PlaceMut::NotPlace if !is_place || lhs_ty != Ty::ERROR => {
@@ -473,9 +557,9 @@ impl Checker<'_> {
                     self.place_text(lhs)
                 );
                 self.err(
-                    Diagnostic::error("E0208", msg)
-                        .primary(lhs_span, "cannot assign")
-                        .hint("take `&mut self` to modify fields in a method"),
+                    Diagnostic::error("E0302", msg)
+                        .primary(lhs_span, "cannot assign through a `&` reference")
+                        .hint(self.behind_ref_hint(lhs)),
                 );
             }
             _ => {}
@@ -887,7 +971,7 @@ impl Checker<'_> {
                 return Ty::ERROR;
             };
             if receiver == ReceiverKind::RefMut {
-                self.check_mut_receiver(recv);
+                self.check_mut_borrow(recv, true);
             }
             let what = format!("method `{method}`");
             self.check_call_args(e, &what, &info.sig.params[1..], args);
@@ -957,11 +1041,15 @@ impl Checker<'_> {
         info.sig.ret
     }
 
-    /// A `&mut self` method needs a receiver that may be mutated (E0302).
-    fn check_mut_receiver(&mut self, recv: ExprId) {
+    /// `&mut e`, and the receiver of a `&mut self` method, need a place
+    /// that may be mutated (E0302). A receiver that is a reference is
+    /// reborrowed (`r.bump()` borrows `*r`), so only the references
+    /// matter. Values that aren't places (temporaries) may always be
+    /// borrowed.
+    fn check_mut_borrow(&mut self, recv: ExprId, is_receiver: bool) {
         let span = self.span(recv);
         let recv_ty = self.t.ty(recv);
-        if let Some((_, mutable)) = self.t.tcx.pointee(recv_ty) {
+        if is_receiver && let Some(mutable) = self.t.tcx.deref_mutability(recv_ty) {
             if !mutable {
                 let msg = format!(
                     "cannot borrow `*{}` as mutable, as it is behind a `&` reference",
@@ -969,8 +1057,8 @@ impl Checker<'_> {
                 );
                 self.err(
                     Diagnostic::error("E0302", msg)
-                        .primary(span, "")
-                        .hint("take `&mut self` instead"),
+                        .primary(span, "behind a `&` reference")
+                        .hint(self.behind_ref_hint(recv)),
                 );
             }
             return;
@@ -984,7 +1072,7 @@ impl Checker<'_> {
                 );
                 self.err(
                     Diagnostic::error("E0302", msg)
-                        .primary(span, "")
+                        .primary(span, "cannot borrow as mutable")
                         .secondary(info.span, "declared here")
                         .hint(self.immutable_hint(l)),
                 );
@@ -994,7 +1082,11 @@ impl Checker<'_> {
                     "cannot borrow `{}` as mutable, as it is behind a `&` reference",
                     self.place_text(recv)
                 );
-                self.err(Diagnostic::error("E0302", msg).primary(span, ""));
+                self.err(
+                    Diagnostic::error("E0302", msg)
+                        .primary(span, "behind a `&` reference")
+                        .hint(self.behind_ref_hint(recv)),
+                );
             }
             // Temporaries, `var`s and places behind `&mut` are fine.
             _ => {}
@@ -1097,10 +1189,11 @@ impl Checker<'_> {
         Ty::UNIT
     }
 
-    /// Types that `{}` can print: numbers, `bool` and `char`.
+    /// Types that `{}` can print: numbers, `bool` and `char`, and
+    /// references to them (which print what they point to).
     fn displayable(&self, ty: Ty) -> bool {
         matches!(
-            self.t.tcx.kind(ty),
+            self.t.tcx.kind(self.t.tcx.auto_deref(ty)),
             TyKind::Int(_)
                 | TyKind::Float(_)
                 | TyKind::Bool

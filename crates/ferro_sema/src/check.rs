@@ -7,6 +7,7 @@ use ferro_diag::{Diagnostic, Diagnostics, Span};
 use ferro_syntax::ast::*;
 use ferro_syntax::{Interner, Symbol};
 
+use crate::own::TypePos;
 use crate::{
     AdtDef, AdtId, AdtKind, FieldDef, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, Tables,
     Ty, TyKind, VariantDef,
@@ -109,6 +110,13 @@ impl Checker<'_> {
             TypeExprKind::Tuple(elems) => {
                 let elems = elems.iter().map(|e| self.resolve_type(e)).collect();
                 self.t.tcx.intern(TyKind::Tuple(elems))
+            }
+            TypeExprKind::Ref(mutable, inner) => {
+                let inner = self.resolve_type(inner);
+                if inner == Ty::ERROR {
+                    return Ty::ERROR;
+                }
+                self.t.tcx.intern(TyKind::Ref(*mutable, inner))
             }
             &TypeExprKind::Named(sym) if self.name(sym) == "Self" => match self.self_ty {
                 Some(ty) => ty,
@@ -255,7 +263,7 @@ impl Checker<'_> {
                 );
                 continue;
             }
-            let ty = self.resolve_type(&f.ty);
+            let ty = self.resolve_type_at(&f.ty, TypePos::Field);
             fields.push(FieldDef {
                 name: self.name(f.name.sym).to_string(),
                 sym: f.name.sym,
@@ -400,14 +408,14 @@ impl Checker<'_> {
             param_locals.push(self.new_local(Ident { sym, span: r.span }, ty, false));
         }
         for p in &f.params {
-            let ty = self.resolve_type(&p.ty);
+            let ty = self.resolve_type_at(&p.ty, TypePos::Param);
             params.push(ty);
             param_locals.push(self.new_local(p.name, ty, false));
         }
         let ret = f
             .ret
             .as_ref()
-            .map(|t| self.resolve_type(t))
+            .map(|t| self.resolve_type_at(t, TypePos::Return))
             .unwrap_or(Ty::UNIT);
         for (j, p) in f.params.iter().enumerate() {
             if let Some(first) = f.params[..j].iter().find(|q| q.name.sym == p.name.sym) {
@@ -472,6 +480,7 @@ impl Checker<'_> {
         let body_ty = self.block(&f.body, Some(info.sig.ret));
         let span = f.body.tail.map(|t| self.span(t)).unwrap_or(f.body.span);
         self.coerce(body_ty, info.sig.ret, span);
+        self.check_ref_escapes(&f.body);
     }
 
     // ----- helpers -------------------------------------------------------
@@ -521,7 +530,7 @@ impl Checker<'_> {
                 } => {
                     let local_ty = match ty {
                         Some(t) => {
-                            let ann = self.resolve_type(t);
+                            let ann = self.resolve_type_at(t, TypePos::Let);
                             let init_ty = self.expect(*init, ann);
                             if init_ty == Ty::NEVER {
                                 diverges = true;
@@ -911,7 +920,7 @@ impl Counter {
             codes(
                 "type P struct { x: int }\nimpl P {\n fn f(&self) { self.x = 1 }\n}\nfn main() {}"
             ),
-            ["E0208"]
+            ["E0302"]
         );
         assert_eq!(
             codes(
@@ -923,6 +932,136 @@ impl Counter {
         ok(
             "type P struct { x: int }\nimpl P {\n fn show(&self) { println(\"{:?} {}\", self, self.x) }\n fn twice(&mut self) { self.show()\n self.show() }\n}\nfn main() { var p = P { x: 1 }\n p.twice() }",
         );
+    }
+
+    const POINT: &str = "type P struct { x: int, y: int }
+impl P {
+    fn sum(&self) -> int { self.x + self.y }
+    fn shift(&mut self) { self.x += 1 }
+}
+type L struct { a: P, b: P }
+";
+
+    fn with_point(src: &str) -> Vec<&'static str> {
+        codes(&format!("{POINT}{src}\nfn main() {{}}"))
+    }
+
+    #[test]
+    fn references() {
+        ok(&format!(
+            "{POINT}fn swap(a: &mut int, b: &mut int) {{ let t = *a\n *a = *b\n *b = t }}\nfn main() {{ var x = 1\n var y = 2\n swap(&mut x, &mut y) }}"
+        ));
+        // Auto-deref through any number of references, for fields and methods.
+        assert_eq!(
+            with_point(
+                "fn f(l: &mut L) -> int { l.a.x += 1\n l.b.shift()\n match &l { m => m.a.sum() + m.b.x } }"
+            ),
+            Vec::<&str>::new()
+        );
+        // `&mut self` methods reborrow through `&mut`.
+        assert_eq!(
+            with_point("fn f(p: &mut P) { p.shift()\n let _ = p.sum() }"),
+            Vec::<&str>::new()
+        );
+        // The expected pointee type flows into the operand of `&`.
+        assert_eq!(
+            codes("fn f(x: &u8) {}\nfn main() { f(&200) }"),
+            Vec::<&str>::new()
+        );
+        // References are printed as what they point to.
+        assert_eq!(
+            with_point("fn f(p: &P, n: &mut int) { println(\"{:?} {}\", p, n) }"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(body_codes("let x = 1\n let _ = *x"), ["E0219"]);
+        assert_eq!(
+            codes("fn f(a: &int, b: &int) -> bool { a == b }\nfn main() {}"),
+            ["E0219"]
+        );
+        assert_eq!(codes("fn f(a: &int) -> int { a }\nfn main() {}"), ["E0202"]);
+    }
+
+    #[test]
+    fn references_must_not_escape() {
+        assert_eq!(
+            codes("fn f() -> &int { panic(\"\") }\nfn main() {}"),
+            ["E0310"]
+        );
+        assert_eq!(codes("type S struct { r: &int }\nfn main() {}"), ["E0310"]);
+        assert_eq!(
+            codes("type E enum { V(r: &mut int) }\nfn main() {}"),
+            ["E0310"]
+        );
+        assert_eq!(codes("fn f(r: &&int) {}\nfn main() {}"), ["E0310"]);
+        assert_eq!(codes("fn f(r: (int, &int)) {}\nfn main() {}"), ["E0310"]);
+        assert_eq!(codes("fn f(r: &(int, &int)) {}\nfn main() {}"), ["E0310"]);
+        assert_eq!(
+            codes("fn f(r: &int) { let _: &int = r }\nfn main() {}"),
+            ["E0310"]
+        );
+        assert_eq!(body_codes("var x = 1\n let _ = &x"), ["E0310"]);
+        assert_eq!(body_codes("var x = 1\n let _ = (&mut x, 1)"), ["E0310"]);
+        assert_eq!(
+            codes("fn f(r: &int) { let _ = (r, 1) }\nfn main() {}"),
+            ["E0310"]
+        );
+        assert_eq!(
+            codes("fn f(r: &int) { let s = r }\nfn main() {}"),
+            ["E0310"]
+        );
+        assert_eq!(
+            with_point("fn f(l: &L) { let L { a, b: _ } = l }"),
+            ["E0310"]
+        );
+        assert_eq!(with_point("fn f(p: P) -> int { (&p).sum() }"), ["E0310"]);
+        // Call arguments, scrutinees and match bindings may hold references.
+        assert_eq!(
+            with_point(
+                "fn g(p: &P) {}\nfn f(l: &L) { g(&l.a)\n match &l.a { q => g(q) }\n match l { L { a, .. } => g(a) }\n println(\"{}\", &l.a.x) }"
+            ),
+            Vec::<&str>::new()
+        );
+        // Copy fields bind by value through a reference, so `let` may
+        // destructure one.
+        assert_eq!(
+            with_point("fn f(p: &P) -> int { let P { x, y } = p\n x + y }"),
+            Vec::<&str>::new()
+        );
+    }
+
+    #[test]
+    fn mutation_through_references() {
+        assert_eq!(codes("fn f(r: &int) { *r = 1 }\nfn main() {}"), ["E0302"]);
+        assert_eq!(codes("fn f(r: &int) { *r += 1 }\nfn main() {}"), ["E0302"]);
+        assert_eq!(with_point("fn f(p: &P) { p.x = 1 }"), ["E0302"]);
+        assert_eq!(with_point("fn f(l: &L) { l.a.shift() }"), ["E0302"]);
+        assert_eq!(
+            with_point("fn g(r: &mut int) {}\nfn f(p: &P) { g(&mut p.x) }"),
+            ["E0302"]
+        );
+        assert_eq!(
+            codes("fn g(r: &mut int) {}\nfn main() { let x = 1\n g(&mut x) }"),
+            ["E0302"]
+        );
+        // The parameter itself isn't `var`, but what it points to is mutable.
+        assert_eq!(
+            codes(
+                "fn g(r: &mut int) {}\nfn f(r: &mut int) { *r = 2\n g(r)\n g(&mut *r) }\nfn main() {}"
+            ),
+            Vec::<&str>::new()
+        );
+        // A `&` anywhere on the way makes the place read-only.
+        assert_eq!(
+            with_point("fn f(l: &mut L) { match &l { m => m.a.x = 1 } }"),
+            ["E0302"]
+        );
+        // A temporary may always be borrowed mutably.
+        assert_eq!(
+            codes("fn g(r: &mut int) {}\nfn main() { g(&mut 5) }"),
+            Vec::<&str>::new()
+        );
+        // Plain assignment to a `let` is still E0208.
+        assert_eq!(body_codes("let x = 1\n x = 2"), ["E0208"]);
     }
 
     #[test]

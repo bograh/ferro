@@ -103,6 +103,8 @@ impl Dumper<'_> {
                     format!("({})", elems.join(", "))
                 }
             }
+            TypeExprKind::Ref(false, inner) => format!("&{}", self.ty(inner)),
+            TypeExprKind::Ref(true, inner) => format!("&mut {}", self.ty(inner)),
         }
     }
 
@@ -198,6 +200,9 @@ impl Dumper<'_> {
             ExprKind::Unit => "()".to_string(),
             ExprKind::Name(s) => self.name(*s).to_string(),
             ExprKind::Unary(op, a) => format!("({} {})", op.as_str(), self.expr(*a)),
+            ExprKind::Ref(false, a) => format!("(& {})", self.expr(*a)),
+            ExprKind::Ref(true, a) => format!("(&mut {})", self.expr(*a)),
+            ExprKind::Deref(a) => format!("(* {})", self.expr(*a)),
             ExprKind::Binary(op, a, b) => {
                 format!("({} {} {})", op.as_str(), self.expr(*a), self.expr(*b))
             }

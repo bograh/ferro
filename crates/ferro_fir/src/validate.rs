@@ -369,4 +369,48 @@ mod tests {
             )
         );
     }
+
+    #[test]
+    fn checks_references() {
+        // `_2: &mut i64`; `_2 = &mut _1` then `*_2 = 5` is fine.
+        let mut m = module(unit_fn(vec![], Terminator::Return));
+        let ref_ty = m.tcx.intern(TyKind::Ref(true, Ty::I64));
+        let f = &mut m.fns[0];
+        f.locals.push(LocalDecl {
+            ty: ref_ty,
+            name: None,
+        });
+        let deref = Place::local(Local(2)).project(Proj::Deref);
+        f.blocks[0].stmts = vec![
+            assign(2, Rvalue::Ref(true, Place::local(Local(1)))),
+            Statement {
+                kind: StatementKind::Assign(
+                    deref,
+                    Rvalue::Use(Operand::Const(Const::Int(5), Ty::I64)),
+                ),
+                span: Span::new(0, 0),
+            },
+        ];
+        assert_eq!(validate(&m), Ok(()));
+        // A shared reference doesn't fit a `&mut` local.
+        m.tcx.intern(TyKind::Ref(false, Ty::I64));
+        m.fns[0].blocks[0].stmts[0] = assign(2, Rvalue::Ref(false, Place::local(Local(1))));
+        assert_eq!(
+            validate(&m),
+            Err(
+                "invalid FIR in `main`: bb0: assigned value has type `&i64`, expected `&mut i64`"
+                    .into()
+            )
+        );
+        // Only references can be dereferenced.
+        let bad = Place::local(Local(1)).project(Proj::Deref);
+        m.fns[0].blocks[0].stmts = vec![assign(0, Rvalue::Use(Operand::Copy(bad)))];
+        assert_eq!(
+            validate(&m),
+            Err(
+                "invalid FIR in `main`: bb0: projection Deref does not apply to `i64` in `(*_1)`"
+                    .into()
+            )
+        );
+    }
 }

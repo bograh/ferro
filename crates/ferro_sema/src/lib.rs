@@ -5,6 +5,7 @@ mod check;
 mod exhaust;
 mod expr;
 pub mod format;
+mod own;
 mod pat;
 mod tables;
 mod ty;

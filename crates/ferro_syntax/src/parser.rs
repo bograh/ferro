@@ -403,6 +403,16 @@ impl Parser<'_> {
         matches!(tok, TokenKind::Ident(sym) if *sym == self.mut_sym)
     }
 
+    /// Consumes `mut` after `&`, if present.
+    fn eat_mut(&mut self) -> bool {
+        if self.is_mut(self.peek()) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
     fn parse_fn(&mut self) -> Option<FnDecl> {
         let start = self.expect(TokenKind::Fn)?;
         let name = self.expect_ident("a function name")?;
@@ -452,6 +462,26 @@ impl Parser<'_> {
 
     fn parse_type(&mut self) -> Option<TypeExpr> {
         match *self.peek() {
+            // `&&T` is `& &T`: the lexer reads `&&` as one token.
+            TokenKind::Amp | TokenKind::AndAnd => {
+                let double = self.at(&TokenKind::AndAnd);
+                let start = self.bump().span;
+                let mutable = self.eat_mut();
+                let inner = self.parse_type()?;
+                let span = start.to(inner.span);
+                let ty = TypeExpr {
+                    kind: TypeExprKind::Ref(mutable, Box::new(inner)),
+                    span: if double { second_amp(span) } else { span },
+                };
+                Some(if double {
+                    TypeExpr {
+                        kind: TypeExprKind::Ref(false, Box::new(ty)),
+                        span,
+                    }
+                } else {
+                    ty
+                })
+            }
             TokenKind::SelfType => {
                 let span = self.bump().span;
                 Some(TypeExpr {
@@ -921,12 +951,36 @@ impl Parser<'_> {
         let op = match self.peek() {
             TokenKind::Minus => UnOp::Neg,
             TokenKind::Not => UnOp::Not,
+            TokenKind::Star => {
+                let start = self.bump().span;
+                let operand = self.parse_unary()?;
+                let span = start.to(self.span_of(operand));
+                return Some(self.alloc(ExprKind::Deref(operand), span));
+            }
+            TokenKind::Amp | TokenKind::AndAnd => return self.parse_ref(),
             _ => return self.parse_postfix(),
         };
         let start = self.bump().span;
         let operand = self.parse_unary()?;
         let span = start.to(self.span_of(operand));
         Some(self.alloc(ExprKind::Unary(op, operand), span))
+    }
+
+    /// `&e` or `&mut e`; `&&e` is `& &e` (the lexer reads `&&` as one
+    /// token).
+    fn parse_ref(&mut self) -> Option<ExprId> {
+        let double = self.at(&TokenKind::AndAnd);
+        let start = self.bump().span;
+        let mutable = self.eat_mut();
+        let operand = self.parse_unary()?;
+        let span = start.to(self.span_of(operand));
+        let inner_span = if double { second_amp(span) } else { span };
+        let inner = self.alloc(ExprKind::Ref(mutable, operand), inner_span);
+        Some(if double {
+            self.alloc(ExprKind::Ref(false, inner), span)
+        } else {
+            inner
+        })
     }
 
     fn parse_postfix(&mut self) -> Option<ExprId> {
@@ -1149,6 +1203,12 @@ impl Parser<'_> {
     }
 }
 
+/// For `&&x` (or `&&T`), which starts with one `&&` token: the span of
+/// the inner `&x`, which starts at the second `&`.
+fn second_amp(span: Span) -> Span {
+    Span::new(span.lo + 1, span.hi)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1309,6 +1369,33 @@ mod tests {
         assert_eq!(codes, vec!["E0101"]);
         let (_, codes) = parse_str("fn f() { match x { 1 => 0 2 => 1 } }");
         assert_eq!(codes, vec!["E0101"]);
+    }
+
+    #[test]
+    fn references() {
+        assert_eq!(
+            ok("fn f(a: &int, b: &mut P, c: &&mut (int, bool)) {}"),
+            "(fn f (a: &int b: &mut P c: &&mut (int, bool)) (block))"
+        );
+        assert_eq!(
+            body("swap(&mut a, &b.x)"),
+            "(block => (call swap (&mut a) (& (. b x))))"
+        );
+        // Prefix operators bind tighter than binary ones and looser than
+        // postfix ones.
+        assert_eq!(body("*r + *s.x"), "(block => (+ (* r) (* (. s x))))");
+        assert_eq!(body("-*r * 2"), "(block => (* (- (* r)) 2))");
+        assert_eq!(body("*r = 1"), "(block => (= (* r) 1))");
+        assert_eq!(body("**r += 1"), "(block => (+= (* (* r)) 1))");
+        assert_eq!(body("&&x"), "(block => (& (& x)))");
+        assert_eq!(body("&&mut x"), "(block => (& (&mut x)))");
+        assert_eq!(body("a & &b"), "(block => (& a (& b)))");
+        assert_eq!(
+            body("match &mut x { _ => 1 }"),
+            "(block => (match (&mut x) (_ => 1)))"
+        );
+        // A `*` at the start of a line starts a new statement.
+        assert_eq!(body("f()\n*r = 2"), "(block (call f); => (= (* r) 2))");
     }
 
     #[test]

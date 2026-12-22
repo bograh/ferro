@@ -1,4 +1,4 @@
-# 11. Error reference
+# 13. Error reference
 
 Every compiler error and warning has a code. Errors print in this format:
 
@@ -54,7 +54,7 @@ Warnings (codes starting with `W`) print the same way, but with `warning[...]`. 
 | E0216 | A malformed format string (an unclosed `{`, or a stray `}`) |
 | E0217 | The number of placeholders doesn't match the number of arguments, or `panic` got more than one argument |
 | E0218 | Printing a type with `{}` that only supports `{:?}`, such as `()` |
-| E0219 | An operator applied to a type that doesn't support it, e.g. `true + true` or `-x` with `x: u8` |
+| E0219 | An operator applied to a type that doesn't support it, e.g. `true + true`, `-x` with `x: u8`, or `*x` where `x` isn't a reference |
 | E0221 | A struct literal, or a struct pattern without `..`, that leaves out some fields |
 | E0223 | A struct literal or struct pattern that gives the same field twice |
 | E0224 | A field that doesn't exist, in a field access, struct literal or struct pattern |
@@ -74,9 +74,10 @@ Warnings (codes starting with `W`) print the same way, but with `warning[...]`. 
 
 | Code | Meaning |
 |---|---|
-| E0302 | Calling a `&mut self` method on something you may not modify: a `let` variable, or `self` inside a `&self` method |
+| E0302 | Changing something you may not modify: `&mut x` or a `&mut self` method call on a `let` variable, or on something reached through a `&` reference; assigning through a `&` reference (`*r = 1`, `r.x = 1`, `self.x = 1` in a `&self` method) |
+| E0310 | A reference where references can't go: a `&` type anywhere but the whole type of a parameter (return types, fields, `let` annotations, tuples, `&&T`); `&x` anywhere but a call argument or a `match`/`if let`/`while let` scrutinee; a `let`/`var` variable or a tuple that would hold a reference |
 
-The other ownership errors arrive with Plan 3.
+The other ownership errors (moves and aliasing) arrive later in Plan 3.
 
 ## Patterns (E04xx)
 

@@ -117,7 +117,7 @@ The left side of `let` is a pattern too, but it must match **every** possible va
 
 ## Matching through references
 
-When a pattern like `Circle(r)` meets a reference (for example `self` in a `&self` method), it looks through the reference to the value. Variables bound below that point copy fields that are scalars or tuples of scalars. Other fields (structs and enums) are bound as references of the same kind:
+When a pattern like `Circle(r)` meets a reference (for example `self` in a `&self` method, a `&T` parameter, or a scrutinee written `&x` or `&mut x`), it looks through the reference to the value. Variables bound below that point copy fields that are scalars or tuples of scalars. Other fields (structs and enums) are bound as references of the same kind:
 
 ```ferro
 impl Event {
@@ -129,6 +129,8 @@ impl Event {
     }
 }
 ```
+
+Through `&mut`, the bindings can be used to change the matched value: after `match &mut ev { Click(at, _) => at.x = 0, _ => {} }`, `ev` holds the new `x`. See [chapter 10](10-ownership.md#matching-on-references).
 
 ## Exhaustiveness
 

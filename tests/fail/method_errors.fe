@@ -7,7 +7,7 @@ impl P {
     fn read(&self) -> int { self.x }
     fn poke(&mut self) { self.x += 1 }
     fn bad(&self) {
-        self.x = 2 // error: E0208 @ 10
+        self.x = 2 // error: E0302 @ 10
         self.poke() // error: E0302 @ 11
     }
 }

@@ -392,6 +392,80 @@ fn main() -> () {
     }
 
     #[test]
+    fn references_and_auto_deref() {
+        let src = "type P struct { x: int }
+impl P {
+    fn get(&self) -> int { self.x }
+}
+fn swap(a: &mut int, b: &mut int) {
+    let t = *a
+    *a = *b
+    *b = t
+}
+fn f(p: &mut P) -> int {
+    match &p {
+        q => q.x + q.get()
+    }
+}
+fn main() { var x = 1\n var y = 2\n swap(&mut x, &mut y) }";
+        let m = lower(src);
+        let expected = "\
+fn swap(_1: &mut i64, _2: &mut i64) -> () {
+    let _3: i64 // t
+    let _4: ()
+  bb0:
+    _3 = (*_1)
+    (*_1) = (*_2)
+    _4 = ()
+    (*_2) = _3
+    _0 = ()
+    return
+}
+";
+        assert_eq!(pretty_fn(&m, &m.fns[1]), expected);
+        let expected = "\
+fn f(_1: &mut P) -> i64 {
+    let _2: &&mut P
+    let _3: &&mut P // q
+    let _4: i64
+    let _5: i64
+    let _6: &P
+  bb0:
+    _2 = &_1
+    _3 = _2
+    _4 = (*(*_3)).0
+    _6 = &(*(*_3))
+    _5 = P.get(_6) -> bb3
+  bb1:
+    return
+  bb2:
+    unreachable
+  bb3:
+    _0 = _4 + _5
+    goto bb1
+}
+";
+        assert_eq!(pretty_fn(&m, &m.fns[2]), expected);
+        let expected = "\
+fn main() -> () {
+    let _1: i64 // x
+    let _2: i64 // y
+    let _3: &mut i64
+    let _4: &mut i64
+  bb0:
+    _1 = 1
+    _2 = 2
+    _3 = &mut _1
+    _4 = &mut _2
+    _0 = swap(_3, _4) -> bb1
+  bb1:
+    return
+}
+";
+        assert_eq!(pretty_fn(&m, &m.fns[3]), expected);
+    }
+
+    #[test]
     fn loop_with_break_value() {
         let got = pretty("fn f() -> int { loop { break 7 } }\nfn main() {}", 0);
         let expected = "\

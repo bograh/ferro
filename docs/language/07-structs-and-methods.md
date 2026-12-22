@@ -132,7 +132,7 @@ The first parameter decides what the method receives:
 | `&mut self` | a mutable reference to the value | yes, and the caller sees the change |
 | `self` | its own copy of the value | only its copy |
 
-You never write `&` at the call site: `c.bump()` borrows `c` automatically. Calling a `&mut self` method needs a value you're allowed to modify, so `c` must be a `var` (E0302 otherwise). Inside a method, `self.field` reads and writes go through the reference; assigning a field through `&self` is E0208, and calling a `&mut self` method from a `&self` method is E0302. A by-value `self`, like any parameter, is immutable and can't be declared with `var`; to change it, copy it into a variable first (`var s = self`), which is what the E0208 and E0302 hints suggest.
+You never write `&` at the call site: `c.bump()` borrows `c` automatically. Calling a `&mut self` method needs a value you're allowed to modify, so `c` must be a `var` (E0302 otherwise). Inside a method, `self.field` reads and writes go through the reference; assigning a field through `&self`, and calling a `&mut self` method from a `&self` method, are E0302. A by-value `self`, like any parameter, is immutable and can't be declared with `var`; to change it, copy it into a variable first (`var s = self`), which is what the E0208 and E0302 hints suggest. Functions can take references too; see [chapter 10](10-ownership.md).
 
 A method can be called on any expression of the right type, including a temporary: `Counter.new(2).get()`, or `Rect { w: 2.0, h: 0.25 }.area()`.
 
