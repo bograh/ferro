@@ -68,6 +68,8 @@ fn check(n: int) -> int {
 let x = if ok { 1 } else { return 0 }
 ```
 
+That includes function arguments: `add(1, return n)` evaluates `1`, then returns `n` without calling `add`. An expression that needs a value of type `!` to finish has type `!` itself, so `Box.new(return 3)` fits where a `Box[int]` is expected.
+
 `match`, `if let` and `while let` are described in [chapter 9](09-pattern-matching.md).
 
 *Planned:* `for` loops over ranges and collections (Plan 4).

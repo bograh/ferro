@@ -127,8 +127,10 @@ impl Validator<'_> {
         }
     }
 
+    /// A value of type `!` (`g(1, return n)`) is never made, so it may
+    /// stand wherever a value of another type is expected.
     fn expect_ty(&self, what: &str, found: Ty, expected: Ty) -> Result<(), String> {
-        if found == expected {
+        if found == expected || found == Ty::NEVER {
             Ok(())
         } else {
             Err(format!(

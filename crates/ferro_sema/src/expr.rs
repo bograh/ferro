@@ -1158,6 +1158,8 @@ impl Checker<'_> {
         }
         self.t.method.insert(e, res);
         match res {
+            // `Box.new(return 3)`: no box is made.
+            MethodRes::BoxNew if ty == Ty::NEVER => Ty::NEVER,
             MethodRes::BoxNew => self.t.tcx.intern(TyKind::Box(ty)),
             _ => match self.t.tcx.box_inner(ty) {
                 Some(inner) => inner,

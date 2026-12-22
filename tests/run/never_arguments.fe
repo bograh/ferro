@@ -1,0 +1,47 @@
+// An argument of type `!` (`return`, `break`, `panic`) ends the call
+// before it happens; the arguments before it are evaluated and dropped.
+type P struct {
+    b: Box[int]
+}
+
+fn g(a: int, b: int) -> int {
+    a + b
+}
+
+fn h(n: int) -> int {
+    g(1, return n)
+}
+
+fn replaced(n: int) -> int {
+    var x = Box.new(n)
+    let old = std.mem.replace(&mut x, return n + 1)
+    *old
+}
+
+fn boxed(n: int) -> int {
+    let b: Box[int] = Box.new(return n * 2)
+    *b
+}
+
+fn in_loop() -> int {
+    var i = 0
+    loop {
+        i += 1
+        let p = P { b: Box.new(if i < 3 { continue } else { break }) }
+        println("unreachable {}", *p.b)
+    }
+    i
+}
+
+fn main() {
+    println("{}", h(4))
+    println("{}", replaced(5))
+    println("{}", boxed(7))
+    println("{}", in_loop())
+}
+
+// expect:
+// 4
+// 6
+// 14
+// 3

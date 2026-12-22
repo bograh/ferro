@@ -571,6 +571,11 @@ impl<'a> FnLowerer<'a> {
                     self.assign(dest, Rvalue::Clone(place), span);
                 }
                 MethodRes::BoxNew => {
+                    if self.t.ty(args[0]) == Ty::NEVER {
+                        // `Box.new(return 3)`: nothing to box.
+                        self.temp_of(args[0]);
+                        return;
+                    }
                     let op = self.operand(args[0]);
                     self.assign(dest, Rvalue::BoxNew(op), span);
                 }

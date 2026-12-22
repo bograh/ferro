@@ -117,7 +117,13 @@ impl FnGen<'_> {
             }
             let _ = writeln!(self.out, "    {} _{i};", c_type(self.m, l.ty));
         }
+        // Code after a `!` value, as in `g(1, return n)`, is unreachable
+        // and may use the never-made value; it isn't emitted.
+        let reachable = self.reachable();
         for (i, bb) in self.f.blocks.iter().enumerate() {
+            if !reachable[i] {
+                continue;
+            }
             let _ = writeln!(self.out, "bb{i}:;");
             for s in &bb.stmts {
                 self.statement(s);
@@ -125,6 +131,19 @@ impl FnGen<'_> {
             self.terminator(&bb.term);
         }
         self.out.push_str("}\n\n");
+    }
+
+    /// Which blocks can be reached from the entry block.
+    fn reachable(&self) -> Vec<bool> {
+        let mut seen = vec![false; self.f.blocks.len()];
+        let mut work = vec![BlockId(0)];
+        while let Some(b) = work.pop() {
+            if std::mem::replace(&mut seen[b.0 as usize], true) {
+                continue;
+            }
+            work.extend(self.f.blocks[b.0 as usize].term.successors());
+        }
+        seen
     }
 
     fn loc(&self, span: Span) -> String {
