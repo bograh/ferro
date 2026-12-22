@@ -54,6 +54,22 @@ fn bump(n: &mut int) -> int {
 
 fn add_from(k: int, n: &mut int) { *n += k }
 
+fn pi(a: int, b: &Point) -> int { a + b.x }
+
+fn tree_x(a: int, t: &Tree) -> int {
+    match t {
+        Tree.Node(l, _) => a + l.x
+        Tree.Leaf => a
+    }
+}
+
+fn after(u: (), c: &Count) -> int {
+    match c {
+        Count.More(n) => n
+        Count.Done => 0
+    }
+}
+
 fn main() {
     // Disjoint fields can be borrowed `&mut` together.
     var p = Point { x: 1, y: 2 }
@@ -119,6 +135,17 @@ fn main() {
         c = if k > 4 { Count.Done } else { Count.More(k * 2) }
     }
     println("{:?}", c)
+
+    // A borrow made by the scrutinee of a `match` or `if let` inside an
+    // argument ends with it when its value holds no reference, and a
+    // `while let`'s always does.
+    println("{}", pi(match &mut p { Point { x, y } => 1 }, &p))
+    var w = Point { x: 1, y: 2 }
+    println("{}", pi(match &mut w { Point { x, y } => x + y }, &w))
+    var t2 = Tree.Node(Point { x: 3, y: 4 }, Point { x: 5, y: 6 })
+    println("{}", tree_x(if let Tree.Node(l, _) = &mut t2 { l.sum() } else { 0 }, &t2))
+    var c2 = Count.More(1)
+    println("{}", after(while let Count.More(k) = &mut c2 { c2 = Count.Done }, &c2))
 }
 
 // expect:
@@ -135,3 +162,7 @@ fn main() {
 // Leaf
 // 11 Node(Point { x: 5, y: 6 }, Point { x: 7, y: 8 }) 36
 // 1 2 4 8 Done
+// 4
+// 4
+// 10
+// 0

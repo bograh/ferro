@@ -346,6 +346,7 @@ This covers functions, methods, associated functions and built-ins:
 - **`&mut` parameters.** Passing the same `&mut` reference twice as `&mut` is E0303: `swap(r, r)`. Passing it twice as `&T` is fine.
 - **Printing.** `print`, `println` and `eprintln` borrow their arguments, so `println("{:?} {}", p, { p = q; 1 })` is E0303: `p` would be printed after it changed.
 - **Nested calls.** A borrow made inside a nested call ends when that call returns, because no function returns a reference. `add(bump(&mut n), &mut n)` is fine: `bump` is done with `n` before the second argument borrows it. Order matters the other way round: in `add(&mut n, bump(&mut n))`, the first borrow is still live when `bump` runs.
+- **Matches in arguments.** The borrow made by the value a `match` or `if let` looks at ends with the `match`, as long as no reference can come out of it: `show(match &mut p { Point { x, y } => x + y }, &p)` is fine. If the `match` gives a reference, as in `f(match r { x => x }, &**r)`, or passes one out of an enclosing `loop` with `break`, the borrow lasts for the whole call. The borrow of a `while let` always ends with the loop.
 
 To fix an E0303, copy the value you need into a variable before the call, borrow only the fields the call needs, or pass a `.clone()`.
 

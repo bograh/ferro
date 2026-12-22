@@ -1,0 +1,28 @@
+// E0303: a `match` inside a call argument whose value is a reference
+// passes on the borrow made by its scrutinee, so the borrow lasts until
+// the call returns. Otherwise `f` would get a `&mut` and a `&` to the same
+// box, and could free what the `&` points to. A borrow that can't leave
+// the `match` ends with it (see `tests/run/aliasing_ok.fe`).
+type P struct {
+    b: Box[int]
+}
+
+fn f(a: &mut Box[int], r: &int) {
+    *a = Box.new(5)
+    print("{}\n", *r)
+}
+
+fn g(r: &mut Box[int]) {
+    f(match r { x => x }, &**r) // error: E0303 @ 16
+}
+
+// The same when the reference leaves through a `break`.
+fn h(r: &mut Box[int]) {
+    f(loop { match r { x => break x } }, &**r) // error: E0303 @ 21
+}
+
+fn main() {
+    var p = P { b: Box.new(1) }
+    f(match &mut p { P { b } => b }, &*p.b) // error: E0303 @ 26
+    g(&mut p.b)
+}

@@ -308,6 +308,19 @@ impl<'c, 'a> Uses<'c, 'a> {
         }
     }
 
+    /// The scrutinee of `match` or `if let` expression `e`. Its borrow
+    /// ends with `e` unless a reference can leave `e`, which may be one
+    /// the bindings got from the scrutinee: as `e`'s value
+    /// (`match r { x => x }`), or through a `break` out of an enclosing
+    /// `loop` (`loop { match r { x => break x } }`).
+    fn match_scrutinee(&mut self, e: ExprId, scrut: ExprId, pats: &[PatId]) {
+        if self.cx.t.tcx.contains_ref(self.cx.t.ty(e)) || self.cx.breaks_with_ref(e) {
+            self.scrutinee(scrut, pats);
+        } else {
+            self.transient(|u| u.scrutinee(scrut, pats));
+        }
+    }
+
     /// A block: its statements are transient; its tail is its value.
     fn block(&mut self, b: &Block) {
         self.transient(|u| {
@@ -399,19 +412,22 @@ impl<'c, 'a> Uses<'c, 'a> {
                 }
             }
             ExprKind::IfLet(pat, scrut, then, els) => {
-                self.scrutinee(*scrut, &[*pat]);
+                self.match_scrutinee(e, *scrut, &[*pat]);
                 self.block(then);
                 if let Some(els) = els {
                     self.value(*els);
                 }
             }
             ExprKind::WhileLet(pat, scrut, body) => {
-                self.scrutinee(*scrut, &[*pat]);
-                self.transient(|u| u.block(body));
+                // The value is `()`, so the borrow ends with the loop.
+                self.transient(|u| {
+                    u.scrutinee(*scrut, &[*pat]);
+                    u.block(body);
+                });
             }
             ExprKind::Match(scrut, arms) => {
                 let pats: Vec<PatId> = arms.iter().map(|a| a.pat).collect();
-                self.scrutinee(*scrut, &pats);
+                self.match_scrutinee(e, *scrut, &pats);
                 for arm in arms {
                     if let Some(g) = arm.guard {
                         self.transient(|u| u.value(g));
@@ -460,6 +476,66 @@ impl<'c, 'a> Uses<'c, 'a> {
 }
 
 impl Checker<'_> {
+    /// Whether `e` contains a `break` with a value that holds a reference
+    /// and leaves `e`: one that isn't inside a loop body within `e`.
+    fn breaks_with_ref(&self, e: ExprId) -> bool {
+        let block = |b: &Block| {
+            b.stmts.iter().any(|s| match s {
+                Stmt::Let { init, .. } => self.breaks_with_ref(*init),
+                Stmt::Expr(e) => self.breaks_with_ref(*e),
+            }) || b.tail.is_some_and(|t| self.breaks_with_ref(t))
+        };
+        let any = |es: &[ExprId]| es.iter().any(|e| self.breaks_with_ref(*e));
+        match &self.m.expr(e).kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Char(_)
+            | ExprKind::Str(_)
+            | ExprKind::Unit
+            | ExprKind::Name(_)
+            | ExprKind::Continue
+            | ExprKind::Error => false,
+            ExprKind::Break(Some(v)) => {
+                self.t.tcx.contains_ref(self.t.ty(*v)) || self.breaks_with_ref(*v)
+            }
+            ExprKind::Break(None) => false,
+            ExprKind::Return(v) => v.is_some_and(|v| self.breaks_with_ref(v)),
+            ExprKind::Ref(_, a)
+            | ExprKind::Deref(a)
+            | ExprKind::Field(a, _)
+            | ExprKind::TupleField(a, _, _)
+            | ExprKind::Unary(_, a) => self.breaks_with_ref(*a),
+            ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) => any(&[*a, *b]),
+            ExprKind::Call(callee, args) => self.breaks_with_ref(*callee) || any(args),
+            ExprKind::MethodCall(recv, _, args) => self.breaks_with_ref(*recv) || any(args),
+            ExprKind::Tuple(elems) => any(elems),
+            ExprKind::StructLit(_, fields) => fields.iter().any(|f| self.breaks_with_ref(f.value)),
+            ExprKind::If(cond, then, els) => {
+                self.breaks_with_ref(*cond)
+                    || block(then)
+                    || els.is_some_and(|e| self.breaks_with_ref(e))
+            }
+            ExprKind::IfLet(_, scrut, then, els) => {
+                self.breaks_with_ref(*scrut)
+                    || block(then)
+                    || els.is_some_and(|e| self.breaks_with_ref(e))
+            }
+            ExprKind::Match(scrut, arms) => {
+                self.breaks_with_ref(*scrut)
+                    || arms.iter().any(|a| {
+                        a.guard.is_some_and(|g| self.breaks_with_ref(g))
+                            || self.breaks_with_ref(a.body)
+                    })
+            }
+            // A `break` in a loop body leaves that loop only.
+            ExprKind::While(cond, _) => self.breaks_with_ref(*cond),
+            ExprKind::WhileLet(_, scrut, _) => self.breaks_with_ref(*scrut),
+            ExprKind::Loop(_) => false,
+            ExprKind::Block(b) => block(b),
+        }
+    }
+
     /// Whether the call `e` (with callee `callee`) is to `print`,
     /// `println` or `eprintln`, whose arguments are only borrowed.
     fn prints(&self, e: ExprId, callee: ExprId) -> bool {
