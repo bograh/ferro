@@ -23,6 +23,21 @@ fn boxed(n: int) -> int {
     *b
 }
 
+fn swapped(n: int) -> int {
+    var x = 1
+    std.mem.swap(&mut x, return n)
+    x
+}
+
+fn replaced_first(n: int) -> int {
+    let v = std.mem.replace(return n, 5)
+    v
+}
+
+fn unboxed(n: int) -> int {
+    Box.into_inner(return n)
+}
+
 fn in_loop() -> int {
     var i = 0
     loop {
@@ -37,6 +52,7 @@ fn main() {
     println("{}", h(4))
     println("{}", replaced(5))
     println("{}", boxed(7))
+    println("{} {} {}", swapped(8), replaced_first(9), unboxed(10))
     println("{}", in_loop())
 }
 
@@ -44,4 +60,5 @@ fn main() {
 // 4
 // 6
 // 14
+// 8 9 10
 // 3

@@ -1299,7 +1299,12 @@ impl Checker<'_> {
         };
         if value_ty == Ty::ERROR {
             self.expr(args[1]);
-            return result(Ty::ERROR);
+            // `std.mem.replace(return 3, x)`: the call never happens.
+            return result(if first == Ty::NEVER {
+                Ty::NEVER
+            } else {
+                Ty::ERROR
+            });
         }
         if res == MethodRes::MemSwap {
             let param = self.t.tcx.intern(TyKind::Ref(true, value_ty));

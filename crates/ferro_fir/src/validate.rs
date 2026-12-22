@@ -362,6 +362,11 @@ impl Validator<'_> {
                             return Err(format!("`{name}` takes 2 arguments"));
                         };
                         let a_ty = self.operand_ty(a)?;
+                        if a_ty == Ty::NEVER {
+                            // `std.mem.replace(return 3, x)` is never called.
+                            self.operand_ty(b)?;
+                            return Ok(());
+                        }
                         let TyKind::Ref(true, value_ty) = *self.m.tcx.kind(a_ty) else {
                             return Err(format!(
                                 "first argument to `{name}` has type `{}`, expected a `&mut`",
