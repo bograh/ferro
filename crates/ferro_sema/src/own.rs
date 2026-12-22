@@ -403,6 +403,12 @@ impl MoveCheck<'_, '_> {
                     Diagnostic::error("E0306", msg)
                         .primary(span, format!("moves a `{ty}` out of a box"))
                         .hint(hint)
+                } else if !self.rooted_in_variable(e)
+                    && matches!(self.cx.m.expr(e).kind, ExprKind::Deref(_))
+                {
+                    Diagnostic::error("E0306", "cannot move a value out of a temporary box")
+                        .primary(span, format!("moves a `{ty}` out of a box"))
+                        .hint("take the value out with `Box.into_inner(...)` instead of `*`")
                 } else if !self.rooted_in_variable(e) {
                     Diagnostic::error("E0306", "cannot move a field out of a temporary value")
                         .primary(span, format!("moves a `{ty}` out of a field"))
@@ -600,7 +606,18 @@ impl MoveCheck<'_, '_> {
         let method = self.cx.name(method.sym).to_string();
         let label = format!("`{method}` takes `self` by value");
         let span = self.cx.span(recv);
-        let d = if behind_ref {
+        let temporary = !self.rooted_in_variable(recv);
+        let d = if temporary && behind_ref {
+            Diagnostic::error(
+                "E0305",
+                "cannot move a value out from behind a temporary reference",
+            )
+            .hint(format!("call it on a copy: `(...).clone().{method}(...)`"))
+        } else if temporary {
+            Diagnostic::error("E0306", "cannot move a value out of a temporary box").hint(format!(
+                "take the value out first: `Box.into_inner(...).{method}(...)`"
+            ))
+        } else if behind_ref {
             let msg = format!("cannot move out of `*{recv_text}`, which is behind a reference");
             Diagnostic::error("E0305", msg).hint(format!(
                 "call it on a copy: `{recv_text}.clone().{method}(...)`"

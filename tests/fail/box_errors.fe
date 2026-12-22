@@ -50,4 +50,6 @@ fn main() {
     let m = *n // error: E0219 @ 50
     let q = Box.into_inner(n) // error: E0202 @ 51
     let r = Box.make(1) // error: E0225 @ 52
+    take(*Box.new(Point { x: 1, y: 2 })) // error: E0306 @ 53
+    let z = Box.new(Point { x: 1, y: 2 }).into_x() // error: E0306 @ 54
 }

@@ -1,7 +1,7 @@
 //! Interned semantic types. A `Ty` is a small copyable id into a `TyCtx`;
 //! two types are equal exactly when their ids are equal.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ferro_diag::Span;
 use ferro_syntax::Symbol;
@@ -366,27 +366,28 @@ impl TyCtx {
     /// True if dropping a value of type `ty` must free memory: a box, or
     /// a tuple, struct or enum that holds one anywhere.
     pub fn needs_drop(&self, ty: Ty) -> bool {
-        self.needs_drop_inner(ty, &mut vec![])
+        self.needs_drop_inner(ty, &mut HashSet::new())
     }
 
-    fn needs_drop_inner(&self, ty: Ty, visiting: &mut Vec<AdtId>) -> bool {
+    /// `seen` holds the user types already looked at. Each is looked at
+    /// once, so this is linear in the number of types, not in the number
+    /// of paths through them (`T2 { a: T1, b: T1 }` looks at `T1` once).
+    fn needs_drop_inner(&self, ty: Ty, seen: &mut HashSet<AdtId>) -> bool {
         match self.kind(ty) {
             TyKind::Box(_) => true,
-            TyKind::Tuple(elems) => elems.iter().any(|t| self.needs_drop_inner(*t, visiting)),
+            TyKind::Tuple(elems) => elems.iter().any(|t| self.needs_drop_inner(*t, seen)),
             TyKind::Adt(id) => {
-                // A type that contains itself does so through a box, which
+                // A type seen before either needs no drop (otherwise the
+                // search would have stopped there) or is being looked at:
+                // a type that contains itself does so through a box, which
                 // answers the question on its own.
-                if visiting.contains(id) {
+                if !seen.insert(*id) {
                     return false;
                 }
-                visiting.push(*id);
-                let result = self
-                    .adt(*id)
+                self.adt(*id)
                     .all_field_tys()
                     .into_iter()
-                    .any(|t| self.needs_drop_inner(t, visiting));
-                visiting.pop();
-                result
+                    .any(|t| self.needs_drop_inner(t, seen))
             }
             _ => false,
         }
@@ -510,6 +511,31 @@ mod tests {
         assert!(!tcx.is_copy(b) && !tcx.is_copy(t));
         assert!(tcx.needs_drop(t) && tcx.needs_drop(bb) && !tcx.needs_drop(r));
         assert!(!tcx.needs_drop(Ty::I64));
+    }
+
+    /// `T{n} { a: T{n-1}, b: T{n-1} }` has 2^n paths to `T0`; whether it
+    /// needs a drop must not depend on that.
+    #[test]
+    fn needs_drop_is_linear_in_nesting() {
+        let mut tcx = TyCtx::new();
+        let field = |ty| FieldDef {
+            name: "f".into(),
+            sym: Symbol(0),
+            ty,
+        };
+        let def = |fields| AdtDef {
+            name: "T".into(),
+            span: Span::default(),
+            kind: AdtKind::Struct(fields),
+        };
+        let mut ty = tcx.add_adt(def(vec![field(Ty::I64)]));
+        for _ in 0..64 {
+            ty = tcx.add_adt(def(vec![field(ty), field(ty)]));
+        }
+        assert!(!tcx.needs_drop(ty));
+        let boxed = tcx.intern(TyKind::Box(Ty::I64));
+        let top = tcx.add_adt(def(vec![field(ty), field(boxed)]));
+        assert!(tcx.needs_drop(top));
     }
 
     #[test]

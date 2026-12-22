@@ -669,6 +669,42 @@ mod tests {
         diags.iter().map(|d| d.code).collect()
     }
 
+    /// Type-checks `src` and returns every message, label, note and hint
+    /// of its diagnostics, for checks on wording.
+    fn texts(src: &str) -> String {
+        let file = SourceFile::new("t.fe", src);
+        let mut interner = Interner::new();
+        let mut diags = Diagnostics::new();
+        let m = parse(&file, &mut interner, &mut diags);
+        check(&m, &interner, &mut diags);
+        let mut out = String::new();
+        for d in diags.iter() {
+            out.push_str(&d.message);
+            for l in &d.labels {
+                out.push_str(&format!("\n{}", l.message));
+            }
+            for n in d.notes.iter().chain(&d.hints) {
+                out.push_str(&format!("\n{n}"));
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn moves_out_of_temporary_boxes() {
+        let t = texts(
+            "type P struct { v: int }\nimpl P { fn eat(self) -> int { self.v } }\nfn take(p: P) -> int { p.v }\nfn main() { let a = take(*Box.new(P { v: 1 }))\n let b = Box.new(P { v: 2 }).eat() }",
+        );
+        assert!(!t.contains("field"), "{t}");
+        assert!(!t.contains("this value"), "{t}");
+        assert!(
+            t.contains("cannot move a value out of a temporary box"),
+            "{t}"
+        );
+        assert!(t.contains("Box.into_inner"), "{t}");
+    }
+
     fn ok(src: &str) {
         assert_eq!(codes(src), Vec::<&str>::new(), "in:\n{src}");
     }
