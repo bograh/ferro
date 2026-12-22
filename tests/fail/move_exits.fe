@@ -1,0 +1,60 @@
+// E0301 across early exits: a value moved by `break`, a move followed by
+// `continue`, a move in the `then` block of an `if let`, and a move in a
+// guard of an arm that may fail. (The run-time side is in
+// tests/run/move_exits.fe and tests/run/guard_exits.fe.)
+type S enum {
+    A(b: Box[int])
+    N
+}
+
+fn take(b: Box[int]) -> int {
+    *b
+}
+
+fn takes(s: S) -> int {
+    0
+}
+
+fn break_value() -> int {
+    let b = Box.new(1)
+    let c = loop {
+        break b
+    }
+    take(b) // error: E0301 @ 23
+}
+
+// The move happens again in a later iteration.
+fn after_continue(n: int) -> int {
+    let b = Box.new(1)
+    var i = 0
+    var s = 0
+    while i < n {
+        i += 1
+        if i == 1 {
+            s += take(b) // error: E0301 @ 34
+            continue
+        }
+        s += *b
+    }
+    s
+}
+
+fn after_if_let(s: S) -> int {
+    if let A(x) = s {
+        take(x)
+    } else {
+        0
+    }
+    takes(s) // error: E0301 @ 48
+}
+
+// The first arm's guard moves `b` and may fail; the second arm uses it.
+fn guard_moves_other(s: S) -> int {
+    let b = Box.new(1)
+    match s {
+        A(x) if take(b) > 0 => take(x)
+        _ => take(b) // error: E0301 @ 56
+    }
+}
+
+fn main() {}

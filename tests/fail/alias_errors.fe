@@ -146,4 +146,56 @@ fn shared_under_mut_match() {
     }
 }
 
+// E0304 in a guard: `&mut` bindings exclude even a shared borrow.
+fn shared_in_guard() {
+    var t = Tree.Node(Point { x: 1, y: 2 }, Point { x: 3, y: 4 })
+    match &mut t {
+        Tree.Node(l, _) if { println("{:?}", t); true } => l.x = 1 // error: E0304 @ 153
+        _ => {}
+    }
+}
+
+fn assign_in_if_let() {
+    var t = Tree.Node(Point { x: 1, y: 2 }, Point { x: 3, y: 4 })
+    if let Tree.Node(l, _) = &mut t {
+        t = Tree.Leaf // error: E0304 @ 161
+        l.x = 3
+    }
+}
+
+fn assign_in_or_pattern() {
+    var t = Tree.Node(Point { x: 1, y: 2 }, Point { x: 3, y: 4 })
+    match &mut t {
+        Tree.Node(l, _) | Tree.Node(_, l) => {
+            t = Tree.Leaf // error: E0304 @ 170
+            l.x = 3
+        }
+        _ => {}
+    }
+}
+
+// Inside nested arms that both borrow `t`, the move is reported once.
+fn nested_arms() {
+    let t = Tree.Node(Point { x: 1, y: 2 }, Point { x: 3, y: 4 })
+    match &t {
+        Tree.Node(a, _) => match &t {
+            Tree.Node(b, _) => take(t) // error: E0304 @ 182
+            Tree.Leaf => {}
+        }
+        Tree.Leaf => {}
+    }
+}
+
+fn bump(p: &mut Point) -> int {
+    p.x += 1
+    p.x
+}
+
+// The receiver of a `&mut self` method is reserved while the arguments
+// are evaluated: they may read it, but not borrow it `&mut`.
+fn receiver_then_mut_argument() {
+    var a = Point { x: 1, y: 2 }
+    a.shift(bump(&mut a)) // error: E0303 @ 198
+}
+
 fn main() {}
