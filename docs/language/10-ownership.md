@@ -2,14 +2,14 @@
 
 Ferro manages memory without a garbage collector, the way Rust does: every value has one owner, and other code can *borrow* it through a reference. Unlike Rust, Ferro has no lifetimes. References can't be stored or returned, so a reference never outlives the call or `match` that made it.
 
-This chapter is being written together with the feature. Moves, `.clone()`, references and the aliasing rules work today. `Box` and drops are *planned* (Plan 3; see [below](#still-to-come-planned)).
+This chapter covers moves, `.clone()`, references, the aliasing rules, and drops, which free memory when its owner goes away. Boxes, the values that own heap memory, have [their own chapter](11-boxes.md).
 
 ## Moves
 
 Some values are *copied* when you assign or pass them, and the rest are *moved*:
 
 - **Copied:** integers, floats, `bool`, `char`, `()`, references, and tuples made only of these.
-- **Moved:** structs, enums (even ones with no data), and tuples that hold a struct or an enum.
+- **Moved:** structs, enums (even ones with no data), boxes, and tuples that hold any of these.
 
 After a value has moved, the variable it came from can't be used any more. Using it is E0301:
 
@@ -72,7 +72,7 @@ Assigning to a field of a moved variable (`v.x = 1`) is still E0301: there is no
 
 ### Only whole variables move
 
-A move takes a whole variable. You can't move a struct or enum out of a field (`p.at`, `t.0`, E0306) or out of something you only borrowed (`*r`, `r.at` with `r: &T`, `self.at` in a `&self` method, E0305). Reading Copy fields is always fine, and so is borrowing:
+A move takes a whole variable. You can't move a struct or enum out of a field (`p.at`, `t.0`, E0306), out of a box (`*b`, E0306; use `Box.into_inner(b)`), or out of something you only borrowed (`*r`, `r.at` with `r: &T`, `self.at` in a `&self` method, E0305). Reading Copy fields is always fine, and so is borrowing:
 
 ```ferro
 fn first(l: &Line) -> Point {
@@ -137,9 +137,9 @@ show(a)
 show(b)
 ```
 
-`.clone()` works on structs, enums, tuples and scalars, and looks through references: on a `r: &Point`, `r.clone()` is a `Point`. A type that defines its own `clone` method uses that one instead.
+`.clone()` works on structs, enums, tuples, boxes and scalars, and looks through references: on a `r: &Point`, `r.clone()` is a `Point`. A type that defines its own `clone` method uses that one instead.
 
-Today every value is stored inline, so a clone is a plain copy of the bytes. Once `Box` arrives (Plan 3), cloning a value that holds boxes copies what they point to, too.
+A clone is deep: cloning a value that holds boxes copies what they point to, too, so the clone and the original can change independently. Cloning a box gives a new box; see [Cloning](11-boxes.md#cloning).
 
 ## References
 
@@ -162,11 +162,11 @@ fn main() {
 
 Through a `&mut` reference you can assign (`*r = v`) and use compound assignment (`*r += 1`). Through a `&` reference you can only read.
 
-`&`, `&mut` and `*` are prefix operators, like `-` and `!`, so `*a + *b` adds the two values pointed to. Other operators don't look through references: write `*a == *b`, not `a == b` (E0219). Applying `*` to something that isn't a reference is E0219 as well.
+`&`, `&mut` and `*` are prefix operators, like `-` and `!`, so `*a + *b` adds the two values pointed to. Other operators don't look through references: write `*a == *b`, not `a == b` (E0219). Applying `*` to something that isn't a reference or a [box](11-boxes.md) is E0219 as well.
 
 ### Automatic dereferencing
 
-Field access and method calls go through references automatically, however many there are:
+Field access and method calls go through references automatically, however many there are, and through [boxes](11-boxes.md#fields-and-methods-through-boxes) too:
 
 ```ferro
 type Point struct {
@@ -325,8 +325,42 @@ t = Tree.Leaf                  // fine: the arm is over
 
 The check is conservative: the whole matched place is borrowed, not just the part a binding points to. Arms whose bindings are all copies (scalar fields) don't borrow anything, so they may change the matched place. With `&` bindings, reading the matched place, borrowing it `&` again and printing it are all fine.
 
-## Still to come (*planned*)
+## Drops
 
-The rest of Plan 3 adds:
+When the owner of a value goes away, the value is *dropped*: every box it holds is freed, along with what the box holds. There is no garbage collector and no manual freeing; the compiler inserts the drops. Only boxes own memory today; `String` and `Vec` will too (Plan 4).
 
-- **`Box[T]`** for heap allocation and recursive types, with deterministic **drops** that free memory at the end of a scope.
+A value is dropped exactly once, when its owner goes away:
+
+- **Variables** are dropped at the end of the block that declares them, in reverse order of declaration. Parameters are dropped when the function returns.
+- **`break`, `continue` and `return`** drop the variables of every block they leave.
+- **Assignment** drops the old value: after `b = Box.new(2)`, the box `b` held before is freed. This also works for fields (`p.b = ...`), for `*b = ...`, and through `&mut` references.
+- **Temporaries**, the values of expressions that aren't stored anywhere, are dropped at the end of their statement: `make()` on a line of its own, `let _ = make()`, the pair in `make_pair().1`, or the box in `*Box.new(5) + 1`. Temporaries in an `if` or `while` condition, a match guard, a block's last expression, or a match arm are dropped at the end of that condition, guard, expression or arm.
+- **A value matched by `match` or `if let`** that is a temporary lives until the end of the statement; for `while let`, until the end of each iteration.
+
+A value that has moved is not dropped where it was: its new owner drops it. When a value may or may not have moved, depending on the path the program took, the compiler keeps track at run time:
+
+```ferro
+fn take(b: Box[int]) {}
+
+fn main() {
+    let a = Box.new(1)
+    if cond() {
+        take(a)       // `take` drops the box when it returns
+    }
+}                     // `a` is dropped here only if it didn't move
+```
+
+When a pattern takes a value apart, the parts that its bindings took are dropped with the bindings. The parts it matched with `_` or left out with `..` are dropped when the arm starts:
+
+```ferro
+match shape {
+    Rect(w, _) => use(w)  // the second box is dropped as the arm starts
+    Circle(r) => use(r)
+    Empty => {}
+}
+```
+
+When a match guard fails, nothing is dropped: the next arm gets the value whole.
+
+A `panic` ends the program at once, without dropping anything. The operating system reclaims the memory.
+

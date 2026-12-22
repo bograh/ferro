@@ -58,6 +58,8 @@ fn rvalue(m: &FirModule, rv: &Rvalue) -> String {
         }
         Rvalue::Discriminant(p) => format!("discriminant({})", place(p)),
         Rvalue::Clone(p) => format!("clone({})", place(p)),
+        Rvalue::BoxNew(op) => format!("box_new({})", operand(op)),
+        Rvalue::BoxInner(op) => format!("box_inner({})", operand(op)),
         Rvalue::Use(op) => operand(op),
         Rvalue::Binary(op, a, b) => format!("{} {} {}", operand(a), op.as_str(), operand(b)),
         Rvalue::Unary(op, a) => format!("{}{}", op.as_str(), operand(a)),
@@ -92,6 +94,10 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
                     writeln!(out, "    {} = {}", place(p), rvalue(m, rv))
                 }
                 StatementKind::Consume(p) => writeln!(out, "    consume {}", place(p)),
+                StatementKind::Drop { place: p, flag } => match flag {
+                    None => writeln!(out, "    drop {}", place(p)),
+                    Some(f) => writeln!(out, "    drop {} if _{}", place(p), f.0),
+                },
             };
         }
         let term = match &bb.term {
@@ -516,6 +522,55 @@ fn f(_1: P, _2: (P, i64)) -> P {
 }
 ";
         assert_eq!(pretty_fn(&m, &m.fns[1]), expected);
+    }
+
+    #[test]
+    fn boxes_and_drops() {
+        let src = "fn f(b: Box[int], t: (Box[int], Box[int])) -> int {
+    var c = Box.new(*b + 1)
+    *c = 5
+    c = Box.new(6)
+    let (x, _) = t
+    Box.into_inner(x)
+}
+fn main() {}";
+        // Lowering drops every local that needs it at the end of its
+        // scope, and the old value before an assignment; the residue `t.1`
+        // is dropped before `t` is consumed. Drop elaboration (in
+        // `ferro_borrowck`) later removes the drops of moved values.
+        let m = lower(src);
+        let expected = "\
+fn f(_1: Box[i64], _2: (Box[i64], Box[i64])) -> i64 {
+    let _3: Box[i64] // c
+    let _4: i64
+    let _5: i64
+    let _6: ()
+    let _7: ()
+    let _8: Box[i64]
+    let _9: Box[i64] // x
+  bb0:
+    _5 = (*_1)
+    _4 = _5 + 1
+    _3 = box_new(_4)
+    (*_3) = 5
+    _6 = ()
+    _8 = box_new(6)
+    drop _3
+    _3 = move _8
+    _7 = ()
+    drop _8
+    _9 = _2.0
+    drop _2.1
+    consume _2
+    _0 = box_inner(move _9)
+    drop _9
+    drop _3
+    drop _2
+    drop _1
+    return
+}
+";
+        assert_eq!(pretty_fn(&m, &m.fns[0]), expected);
     }
 
     #[test]

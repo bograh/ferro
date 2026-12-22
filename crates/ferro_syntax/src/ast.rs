@@ -139,6 +139,8 @@ pub enum TypeExprKind {
     Tuple(Vec<TypeExpr>),
     /// `&T` (`false`) or `&mut T` (`true`).
     Ref(bool, Box<TypeExpr>),
+    /// `Name[A, B]`: a type with type arguments, such as `Box[Node]`.
+    Generic(Ident, Vec<TypeExpr>),
 }
 
 #[derive(Debug)]

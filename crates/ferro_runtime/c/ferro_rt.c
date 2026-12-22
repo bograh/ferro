@@ -7,8 +7,23 @@
 void ferro_panic(const char *msg, const char *loc) {
     fflush(stdout);
     fprintf(stderr, "panic at %s: %s\n", loc, msg);
-    exit(101);
+    fflush(stderr);
+    _Exit(101);
 }
+
+void *ferro_alloc(size_t size) {
+    /* malloc(0) may return NULL; every allocation gets at least a byte. */
+    void *p = malloc(size == 0 ? 1 : size);
+    if (p == NULL) {
+        fflush(stdout);
+        fputs("panic: out of memory\n", stderr);
+        fflush(stderr);
+        _Exit(101);
+    }
+    return p;
+}
+
+void ferro_free(void *p) { free(p); }
 
 void ferro_write_str(FILE *f, const char *s, size_t len) { fwrite(s, 1, len, f); }
 

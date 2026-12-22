@@ -20,6 +20,10 @@ pub enum Effect {
     Move(Local),
     /// The whole local is assigned.
     Init(Local),
+    /// The whole local is dropped: it holds no value afterwards. Dropping
+    /// a value that was moved away is not a use (elaboration removes such
+    /// drops).
+    Drop(Local),
 }
 
 /// The effects of `s`, in order.
@@ -31,6 +35,11 @@ pub fn statement_effects(s: &Statement) -> Vec<Effect> {
             out.push(write_effect(place));
         }
         StatementKind::Consume(place) => out.push(Effect::Move(place.local)),
+        StatementKind::Drop { place, .. } => out.push(if place.proj.is_empty() {
+            Effect::Drop(place.local)
+        } else {
+            Effect::Use(place.local)
+        }),
     }
     out
 }
@@ -72,7 +81,11 @@ fn operand_effect(op: &Operand, out: &mut Vec<Effect>) {
 
 fn rvalue_effects(rv: &Rvalue, out: &mut Vec<Effect>) {
     match rv {
-        Rvalue::Use(a) | Rvalue::Unary(_, a) | Rvalue::Cast(a, _) => operand_effect(a, out),
+        Rvalue::Use(a)
+        | Rvalue::Unary(_, a)
+        | Rvalue::Cast(a, _)
+        | Rvalue::BoxNew(a)
+        | Rvalue::BoxInner(a) => operand_effect(a, out),
         Rvalue::Binary(_, a, b) => {
             operand_effect(a, out);
             operand_effect(b, out);
@@ -156,6 +169,11 @@ impl InitState {
                     maybe_uninit: false,
                     moved_at: None,
                 }
+            }
+            Effect::Drop(l) => {
+                let local = &mut self.locals[l.0 as usize];
+                local.maybe_init = false;
+                local.maybe_uninit = true;
             }
         }
     }

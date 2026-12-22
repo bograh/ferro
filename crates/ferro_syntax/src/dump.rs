@@ -105,6 +105,10 @@ impl Dumper<'_> {
             }
             TypeExprKind::Ref(false, inner) => format!("&{}", self.ty(inner)),
             TypeExprKind::Ref(true, inner) => format!("&mut {}", self.ty(inner)),
+            TypeExprKind::Generic(name, args) => {
+                let args: Vec<String> = args.iter().map(|t| self.ty(t)).collect();
+                format!("{}[{}]", self.name(name.sym), args.join(", "))
+            }
         }
     }
 

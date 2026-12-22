@@ -11,7 +11,7 @@ type Point struct {
 }
 ```
 
-Write one field per line, or separate fields with commas: `type Point struct { x: int, y: int }`. A field can have any type, including tuples and other structs, and a struct may use types declared later in the file. A struct can't contain itself, directly or through other structs or tuples (E0229): its size would be infinite. Recursive data will be possible with `Box[T]`, which comes with ownership.
+Write one field per line, or separate fields with commas: `type Point struct { x: int, y: int }`. A field can have any type, including tuples and other structs, and a struct may use types declared later in the file. A struct can't contain itself, directly or through other structs or tuples (E0229): its size would be infinite. A struct can hold itself through a box, though: `next: Box[Node]` (see [Boxes](11-boxes.md#recursive-types)).
 
 A struct with no fields is written `type Empty struct {}`.
 

@@ -128,19 +128,67 @@ impl Checker<'_> {
                     Ty::ERROR
                 }
             },
-            &TypeExprKind::Named(sym) => match self
-                .type_by_name
-                .get(&sym)
-                .copied()
-                .or_else(|| primitive_type(self.name(sym)))
-            {
-                Some(ty) => ty,
-                None => {
-                    let msg = format!("cannot find type `{}` in this scope", self.name(sym));
-                    self.err(Diagnostic::error("E0204", msg).primary(t.span, "not found"));
-                    Ty::ERROR
+            &TypeExprKind::Named(sym) if self.name(sym) == "Box" => {
+                self.err(
+                    Diagnostic::error("E0236", "missing type argument for `Box`")
+                        .primary(t.span, "expected 1 type argument")
+                        .hint("say what the box holds, e.g. `Box[int]`"),
+                );
+                Ty::ERROR
+            }
+            &TypeExprKind::Named(sym) => self.resolve_type_name(sym, t.span),
+            TypeExprKind::Generic(name, args) if self.name(name.sym) == "Box" => {
+                if args.len() != 1 {
+                    let msg = format!(
+                        "`Box` takes 1 type argument but {} were supplied",
+                        args.len()
+                    );
+                    self.err(
+                        Diagnostic::error("E0236", msg)
+                            .primary(t.span, "expected 1 type argument")
+                            .hint("say what the box holds, e.g. `Box[int]`"),
+                    );
+                    return Ty::ERROR;
                 }
-            },
+                let inner = self.resolve_type(&args[0]);
+                if inner == Ty::ERROR {
+                    return Ty::ERROR;
+                }
+                self.t.tcx.intern(TyKind::Box(inner))
+            }
+            TypeExprKind::Generic(name, args) => {
+                let ty = self.resolve_type_name(name.sym, name.span);
+                for a in args {
+                    self.resolve_type(a);
+                }
+                if ty != Ty::ERROR {
+                    let msg = format!("type `{}` takes no type arguments", self.ty_name(ty));
+                    self.err(
+                        Diagnostic::error("E0236", msg)
+                            .primary(t.span, "unexpected type arguments")
+                            .hint(format!("write just `{}`", self.ty_name(ty))),
+                    );
+                }
+                Ty::ERROR
+            }
+        }
+    }
+
+    /// The type named `sym`, a user-defined or built-in scalar type
+    /// (E0204 if there is none).
+    fn resolve_type_name(&mut self, sym: Symbol, span: Span) -> Ty {
+        match self
+            .type_by_name
+            .get(&sym)
+            .copied()
+            .or_else(|| primitive_type(self.name(sym)))
+        {
+            Some(ty) => ty,
+            None => {
+                let msg = format!("cannot find type `{}` in this scope", self.name(sym));
+                self.err(Diagnostic::error("E0204", msg).primary(span, "not found"));
+                Ty::ERROR
+            }
         }
     }
 
@@ -166,7 +214,7 @@ impl Checker<'_> {
                 Item::Enum(en) => (en.name, AdtKind::Enum(vec![])),
                 Item::Fn(_) | Item::Impl(_) => continue,
             };
-            if primitive_type(self.name(name.sym)).is_some() {
+            if is_builtin_type_name(self.name(name.sym)) {
                 let msg = format!("the name `{}` is a built-in type", self.name(name.sym));
                 self.err(
                     Diagnostic::error("E0212", msg)
@@ -209,11 +257,15 @@ impl Checker<'_> {
             let (id, def) = self.t.tcx.adt_of(*ty).unwrap();
             if self.contains_adt(*ty, id, &mut vec![]) {
                 let msg = format!("recursive type `{}` has infinite size", def.name);
+                let hint = format!(
+                    "a type can't contain itself directly; hold the inner value in a box: `Box[{}]`",
+                    def.name
+                );
                 let span = def.span;
                 self.err(
                     Diagnostic::error("E0229", msg)
                         .primary(span, "recursive without indirection")
-                        .hint("a type can't contain itself directly; `Box[T]` (coming with ownership) will allow this"),
+                        .hint(hint),
                 );
             }
         }
@@ -320,7 +372,7 @@ impl Checker<'_> {
             Some(&ty) => ty,
             None => {
                 let name = self.name(imp.ty.sym).to_string();
-                let (code, msg) = if primitive_type(&name).is_some() {
+                let (code, msg) = if is_builtin_type_name(&name) {
                     (
                         "E0230",
                         format!("cannot define methods for the built-in type `{name}`"),
@@ -572,6 +624,11 @@ impl Checker<'_> {
         self.scopes.pop();
         ty
     }
+}
+
+/// True for the names of built-in types: the scalars and `Box`.
+pub(crate) fn is_builtin_type_name(name: &str) -> bool {
+    primitive_type(name).is_some() || name == "Box"
 }
 
 /// The built-in scalar types by name. `int` and `uint` are other names for
@@ -1231,6 +1288,59 @@ type L struct { a: P, b: P }
         ok(
             "type P struct { x: int }\nimpl P {\n fn clone(&self) -> int { self.x }\n}\nfn main() { let n: int = P { x: 1 }.clone() }",
         );
+    }
+
+    #[test]
+    fn boxes() {
+        // Recursive types through a box, auto-deref, `*b`, the expected
+        // type flowing into `Box.new`, and deep `.clone()`.
+        ok("type L enum { Cons(v: int, next: Box[L]), Nil }
+type P struct { x: int }
+impl P {
+ fn get(&self) -> int { self.x }
+ fn bump(&mut self) { self.x += 1 }
+}
+fn f(r: &mut Box[P], l: L) -> Box[L] {
+ var b: Box[u8] = Box.new(1)
+ *b += 1
+ r.x = r.get() + 1
+ r.bump()
+ let c: Box[P] = r.clone()
+ let n: u8 = Box.into_inner(b)
+ Box.new(L.Cons(c.x + n.as_int(), Box.new(l)))
+}
+fn main() {}");
+        assert_eq!(body_codes("let b: Box = Box.new(1)"), ["E0236"]);
+        assert_eq!(body_codes("let b: Box[int, int] = Box.new(1)"), ["E0236"]);
+        assert_eq!(body_codes("let b: bool[int] = true"), ["E0236"]);
+        assert_eq!(body_codes("let b: Nope[int] = true"), ["E0204"]);
+        assert_eq!(body_codes("let b: Box[&int] = Box.new(1)"), ["E0310"]);
+        assert_eq!(body_codes("let b = Box.new(&1)"), ["E0310"]);
+        assert_eq!(body_codes("let b = Box.new(1)\n*b = 2"), ["E0208"]);
+        assert_eq!(body_codes("let n = Box.into_inner(1)"), ["E0202"]);
+        assert_eq!(body_codes("let n = Box.new()"), ["E0203"]);
+        assert_eq!(body_codes("let n = Box.open(1)"), ["E0225"]);
+        assert_eq!(codes("type Box struct {}\nfn main() {}"), ["E0212"]);
+        assert_eq!(codes("impl Box {}\nfn main() {}"), ["E0230"]);
+        // Patterns don't look into boxes.
+        assert_eq!(
+            codes("type E enum { A, B }\nfn f(b: Box[E]) { match b { E.A => {} } }\nfn main() {}"),
+            ["E0202"]
+        );
+        // Copy contents are copied out; anything else would be moved out
+        // of the box.
+        let with_p = |body: &str| {
+            codes(&format!(
+                "type P struct {{ x: int, b: Box[int] }}\nfn f(p: Box[P]) {{\n{body}\n}}\nfn main() {{}}"
+            ))
+        };
+        assert_eq!(
+            with_p("let x = p.x + *p.b\nlet y = (*p).x"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(with_p("let q = *p"), ["E0306"]);
+        assert_eq!(with_p("let b = p.b"), ["E0306"]);
+        assert_eq!(with_p("let b = Box.into_inner(p)"), Vec::<&str>::new());
     }
 
     #[test]

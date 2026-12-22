@@ -1,0 +1,319 @@
+// Drops: every box is freed exactly once, whatever path the program
+// takes. The sanitized test pass checks this with LeakSanitizer (no leaks)
+// and AddressSanitizer (no double frees or uses after free).
+type Pair struct {
+    a: Box[int]
+    b: Box[int]
+}
+
+type Shape enum {
+    Circle(r: Box[int])
+    Rect(w: Box[int], h: Box[int])
+    Empty
+}
+
+type List enum {
+    Cons(head: int, tail: Box[List])
+    Nil
+}
+
+fn make(n: int) -> Box[int] {
+    Box.new(n)
+}
+
+fn make_pair(n: int) -> (Box[int], int) {
+    (Box.new(n), n * 2)
+}
+
+fn take(b: Box[int]) -> int {
+    *b
+}
+
+fn list(n: int) -> List {
+    var l = List.Nil
+    var i = n
+    while i > 0 {
+        l = Cons(i, Box.new(l))
+        i -= 1
+    }
+    l
+}
+
+// A value moved on one path only: its drop needs a flag.
+fn conditional(c: bool) -> int {
+    let a = make(1)
+    let b = make(2)
+    if c {
+        take(a)
+    } else {
+        take(b) + 10
+    }
+}
+
+// Moved in each iteration, then assigned again.
+fn loop_reinit() -> int {
+    var b = make(0)
+    var i = 0
+    var sum = 0
+    while i < 5 {
+        sum += take(b)
+        b = make(i + 1)
+        i += 1
+    }
+    sum + *b
+}
+
+// Moved and assigned again in some iterations only.
+fn sometimes_moved() -> int {
+    var b = make(100)
+    var i = 0
+    var sum = 0
+    while i < 6 {
+        if i % 3 == 0 {
+            sum += take(b)
+            b = make(i)
+        } else {
+            *b += 1
+        }
+        i += 1
+    }
+    sum + *b
+}
+
+// `continue`, `break` and `return` drop what their scopes hold.
+fn early_exits(stop: int) -> int {
+    let outer = make(1000)
+    var i = 0
+    var sum = 0
+    loop {
+        let inner = make(i)
+        i += 1
+        if i == 2 {
+            continue
+        }
+        if i == stop {
+            return *inner + *outer
+        }
+        if i > 4 {
+            break
+        }
+        sum += *inner
+    }
+    sum
+}
+
+// `break` with a box: the box leaves the loop; the others are dropped.
+fn find_big() -> Box[int] {
+    var i = 0
+    loop {
+        let b = make(i * i)
+        let spare = make(-1)
+        if *b > 10 {
+            break b
+        }
+        i += 1
+    }
+}
+
+// Assigning a new value frees the old one, also through fields, boxes
+// and references.
+fn reassign() -> int {
+    var b = make(1)
+    b = make(2)
+    b = b
+    var p = Pair { a: make(3), b: make(4) }
+    p.a = make(5)
+    p = Pair { a: make(6), b: b }
+    var bb = Box.new(make(7))
+    *bb = make(8)
+    set(&mut p.b, 9)
+    *p.a + *p.b + **bb
+}
+
+fn set(slot: &mut Box[int], n: int) {
+    *slot = make(n)
+}
+
+// Values that statements discard, and fields read from temporaries.
+fn temporaries() -> int {
+    make(1)
+    let _ = make(2)
+    let _ = make_pair(3)
+    let x = make_pair(4).1
+    let y = *make(5) + make_pair(6).1
+    if *make(7) > 6 && *make(8) > 0 {
+        x + y
+    } else {
+        0
+    }
+}
+
+// Arms that move take the scrutinee apart; what `_` and `..` matched is
+// dropped, and arms that don't move leave it to be dropped later.
+fn arms(s: Shape) -> int {
+    match s {
+        Circle(r) => take(r)
+        Rect(w, _) => take(w)
+        Empty => 0
+    }
+}
+
+fn arms_without_moves(s: Shape) -> int {
+    match s {
+        Empty => 0
+        _ => 1
+    }
+}
+
+fn alternatives(s: Shape) -> int {
+    match s {
+        Rect(_, x) | Circle(x) => take(x)
+        Empty => 0
+    }
+}
+
+fn rest_pattern(p: Pair, t: (Box[int], Box[int], int)) -> int {
+    let Pair { a, .. } = p
+    let (_, second, n) = t
+    take(a) + take(second) + n
+}
+
+fn temporary_scrutinee(n: int) -> int {
+    match make_pair(n) {
+        (b, 8) => take(b)
+        _ => 0
+    }
+}
+
+// A guard that fails leaves the scrutinee whole: its bindings were only
+// copies.
+fn guarded(s: Shape) -> int {
+    match s {
+        Circle(r) if *r > 10 => take(r)
+        Circle(r) => take(r) + 1000
+        Rect(w, h) if *w == *h => take(w) + take(h)
+        _ => -1
+    }
+}
+
+// `while let` takes the list apart node by node.
+fn drain(l: List) -> int {
+    var cur = l
+    var sum = 0
+    while let Cons(v, rest) = cur {
+        sum += v
+        cur = Box.into_inner(rest)
+    }
+    sum
+}
+
+// A temporary scrutinee lives for one iteration: it is dropped when the
+// pattern stops matching, and `break` drops the arm's binding.
+fn countdown() -> int {
+    var i = 3
+    var sum = 0
+    while let (b, 1..=100) = make_pair(i) {
+        sum += take(b)
+        i -= 1
+    }
+    i = 5
+    while let (b, 2..=100) = make_pair(i) {
+        if *b == 2 {
+            break
+        }
+        sum += take(b) * 10
+        i -= 1
+    }
+    sum
+}
+
+fn if_lets(s: Shape) -> int {
+    if let Rect(w, h) = s {
+        return take(w) * take(h)
+    }
+    if let Circle(r) = s {
+        take(r)
+    } else {
+        0
+    }
+}
+
+// Nested blocks: a block's value leaves it; its other locals are dropped.
+fn nested() -> int {
+    let x = {
+        let a = make(1)
+        let b = {
+            let c = make(2)
+            let d = make(3)
+            d
+        }
+        *a + *b
+    }
+    let y = {
+        let e = make(10)
+        e
+    }
+    x + *y
+}
+
+fn main() {
+    println("{} {}", conditional(true), conditional(false))
+    println("{} {}", loop_reinit(), sometimes_moved())
+    println("{} {} {}", early_exits(3), early_exits(1), early_exits(100))
+    println("{}", find_big())
+    println("{}", reassign())
+    println("{}", temporaries())
+    println(
+        "{} {} {}",
+        arms(Circle(make(1))),
+        arms(Rect(make(2), make(3))),
+        arms(Shape.Empty)
+    )
+    println("{}", arms_without_moves(Rect(make(1), make(2))))
+    println(
+        "{} {}",
+        alternatives(Rect(make(1), make(2))),
+        alternatives(Circle(make(3)))
+    )
+    println(
+        "{}",
+        rest_pattern(Pair { a: make(1), b: make(2) }, (make(3), make(4), 5))
+    )
+    println("{} {}", temporary_scrutinee(4), temporary_scrutinee(5))
+    println(
+        "{} {} {} {}",
+        guarded(Circle(make(20))),
+        guarded(Circle(make(5))),
+        guarded(Rect(make(2), make(2))),
+        guarded(Rect(make(2), make(3)))
+    )
+    println("{} {}", drain(list(4)), countdown())
+    println(
+        "{} {} {}",
+        if_lets(Rect(make(2), make(3))),
+        if_lets(Circle(make(4))),
+        if_lets(Shape.Empty)
+    )
+    println("{}", nested())
+    var l = list(3)
+    l = list(2)
+    println("{:?}", l)
+}
+
+// expect:
+// 1 12
+// 15 107
+// 1002 1000 5
+// 16
+// 23
+// 25
+// 1 2 0
+// 1
+// 2 3
+// 10
+// 4 0
+// 20 1005 4 -1
+// 10 126
+// 6 4 0
+// 14
+// Cons(1, Cons(2, Nil))

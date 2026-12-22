@@ -65,8 +65,14 @@ pub enum MethodRes {
     /// `Type.f(args)`: an associated function (no receiver).
     Assoc(FnId),
     /// `x.clone()` on a type without its own `clone` method: a copy of
-    /// the receiver, which is borrowed (through any references).
+    /// the receiver, which is borrowed (through any references). A box is
+    /// cloned with its contents.
     Clone,
+    /// `Box.new(x)`: moves `x` into a new box.
+    BoxNew,
+    /// `Box.into_inner(b)`: moves the contents out of box `b` and frees
+    /// the box.
+    BoxInner,
 }
 
 #[derive(Clone, Debug)]

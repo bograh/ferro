@@ -83,7 +83,7 @@ pub fn check(file: &SourceFile, timings: &mut Timings) -> Result<Frontend, Vec<D
     if diags.has_errors() {
         return Err(diags.into_vec());
     }
-    let fir = stage("lower", timings, || {
+    let mut fir = stage("lower", timings, || {
         ferro_fir::lower_module(&module, &tables, &interner)
     });
     stage("borrowck", timings, || {
@@ -92,6 +92,9 @@ pub fn check(file: &SourceFile, timings: &mut Timings) -> Result<Frontend, Vec<D
     if diags.has_errors() {
         return Err(diags.into_vec());
     }
+    stage("drops", timings, || {
+        ferro_borrowck::elaborate_drops(&mut fir)
+    });
     Ok(Frontend {
         module,
         interner,

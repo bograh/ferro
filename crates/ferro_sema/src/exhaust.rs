@@ -142,7 +142,10 @@ impl Cx<'_> {
             }
             TyKind::Adt(_) | TyKind::Tuple(_) | TyKind::Unit => vec![Ctor::Single],
             TyKind::Never => vec![],
-            TyKind::Float(_) | TyKind::Ref(..) | TyKind::Error => vec![Ctor::Opaque],
+            // Patterns don't look into boxes: only `_` and bindings match one.
+            TyKind::Float(_) | TyKind::Ref(..) | TyKind::Box(_) | TyKind::Error => {
+                vec![Ctor::Opaque]
+            }
         }
     }
 

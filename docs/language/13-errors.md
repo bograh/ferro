@@ -47,27 +47,28 @@ Warnings (codes starting with `W`) print the same way, but with `warning[...]`. 
 | E0209 | `break` or `continue` outside a loop |
 | E0210 | `break` with a value inside `while` (only `loop` can produce a value) |
 | E0211 | No `fn main()`, or `main` has parameters or a return type |
-| E0212 | Two functions, or two types, with the same name, or a type named after a built-in type (`type int struct`) |
+| E0212 | Two functions, or two types, with the same name, or a type named after a built-in type (`type int struct`, `type Box struct`) |
 | E0213 | The left side of `=` is not a variable or a field of one |
 | E0214 | Calling something that isn't a function |
 | E0215 | `print`/`println`/`eprintln`/`panic` whose first argument isn't a string literal |
 | E0216 | A malformed format string (an unclosed `{`, or a stray `}`) |
 | E0217 | The number of placeholders doesn't match the number of arguments, or `panic` got more than one argument |
 | E0218 | Printing a type with `{}` that only supports `{:?}`, such as `()` |
-| E0219 | An operator applied to a type that doesn't support it, e.g. `true + true`, `-x` with `x: u8`, or `*x` where `x` isn't a reference |
+| E0219 | An operator applied to a type that doesn't support it, e.g. `true + true`, `-x` with `x: u8`, or `*x` where `x` isn't a reference or a box |
 | E0221 | A struct literal, or a struct pattern without `..`, that leaves out some fields |
 | E0223 | A struct literal or struct pattern that gives the same field twice |
 | E0224 | A field that doesn't exist, in a field access, struct literal or struct pattern |
 | E0225 | Calling a method or associated function that doesn't exist |
 | E0226 | An `as_` conversion that isn't allowed, e.g. `true.as_f64()` |
 | E0228 | A struct, or an enum variant, that declares the same field twice |
-| E0229 | A struct or enum that contains itself, so its size would be infinite |
-| E0230 | An `impl` block for a built-in type such as `int` |
+| E0229 | A struct or enum that contains itself directly, so its size would be infinite. Hold the inner value in a box: `next: Box[Node]` |
+| E0230 | An `impl` block for a built-in type such as `int` or `Box` |
 | E0231 | A `self` parameter in a function outside an `impl` block |
 | E0232 | A method called on the type (`Counter.get()`), or an associated function called on a value (`c.new()`) |
 | E0233 | An enum that declares the same variant twice |
 | E0234 | A variant that doesn't exist, e.g. `Shape.Triangle`, in an expression or a pattern |
 | E0235 | A variant used in the wrong form: `Shape.Circle` without its fields, `Shape.Empty()` with parentheses, or a struct literal for an enum |
+| E0236 | Wrong type arguments: `Box` without one (`Box`), with more than one (`Box[int, int]`), or type arguments on a type that takes none (`Point[int]`) |
 | E0299 | A feature that isn't supported yet (e.g. string values) |
 
 ## Ownership (E03xx)
@@ -79,9 +80,9 @@ Warnings (codes starting with `W`) print the same way, but with `warning[...]`. 
 | E0303 | Arguments of one call that borrow overlapping places in conflicting ways: a place borrowed `&mut` and also borrowed, read, moved or assigned by another argument (`swap(&mut a, &mut a)`, `grow(&mut p, p.x)`, `a.absorb(&mut a)`, the same `&mut` parameter passed twice), or a place borrowed `&` and also borrowed `&mut`, moved or assigned (`show(&p, p)`, `println("{} {}", n, { n = 2; 1 })`). Different fields don't overlap |
 | E0304 | Changing a place while the bindings of a `match`, `if let` or `while let` arm borrow from it: moving it, assigning to it, borrowing it `&mut` (also through a `&mut self` method or by passing the matched `&mut` reference on), or, when the bindings are `&mut`, borrowing or printing it. Change it through the bindings, or after the arm |
 | E0305 | Moving a struct or enum out of a reference: `*r`, `r.field` with `r: &T`, `self.field` in a `&self` method, calling a by-value `self` method through a reference, or a `match`/`if let`/`while let` on `*r` whose pattern binds a struct or enum by value |
-| E0306 | Moving a struct or enum out of a field of a value (`p.name`, `t.0`, `f().0`), including a `match`, `if let`, `while let` or `let` pattern on a field that binds a struct or enum by value. Copy the field with `.clone()`, take the whole value apart with a pattern, or match on `&p.name` |
+| E0306 | Moving a struct, enum or box out of a field of a value (`p.name`, `t.0`, `f().0`) or out of a box (`*b`, or calling a by-value `self` method on a box), including a `match`, `if let`, `while let` or `let` pattern on a field or on `*b` that binds a struct or enum by value. Copy the field with `.clone()`, take the whole value apart with a pattern, match on `&p.name`, or take a box's value out with `Box.into_inner(b)` |
 | E0307 | A `match` guard that moves a variable bound by its own arm, e.g. `Some(p) if consume(p)`. Borrow it in the guard instead |
-| E0310 | A reference where references can't go: a `&` type anywhere but the whole type of a parameter (return types, fields, `let` annotations, tuples, `&&T`); `&x` anywhere but a call argument or a `match`/`if let`/`while let` scrutinee; a `let`/`var` variable or a tuple that would hold a reference |
+| E0310 | A reference where references can't go: a `&` type anywhere but the whole type of a parameter (return types, fields, `let` annotations, tuples, `&&T`, `Box[&T]`); `&x` anywhere but a call argument or a `match`/`if let`/`while let` scrutinee; a `let`/`var` variable or a tuple that would hold a reference |
 
 E0301 is reported by the borrow checker, which runs after type checking: it only appears once a program has no other errors.
 

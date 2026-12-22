@@ -19,7 +19,13 @@
 
 typedef uint8_t ferro_unit;
 
+/* Prints the panic message and exits with status 101. It skips atexit
+ * handlers (_Exit), so leak checkers don't report the values a panic
+ * abandons. */
 _Noreturn void ferro_panic(const char *msg, const char *loc);
+/* Memory for boxes. ferro_alloc panics when memory runs out. */
+void *ferro_alloc(size_t size);
+void ferro_free(void *p);
 void ferro_write_str(FILE *f, const char *s, size_t len);
 void ferro_write_i64(FILE *f, int64_t v);
 void ferro_write_u64(FILE *f, uint64_t v);

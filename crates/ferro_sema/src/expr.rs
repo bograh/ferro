@@ -87,7 +87,9 @@ impl Checker<'_> {
             ExprKind::Binary(op, a, b) => self.binary(e, *op, *a, *b, expected),
             ExprKind::Assign(op, lhs, rhs) => self.assign(*op, *lhs, *rhs),
             ExprKind::Call(callee, args) => self.call(e, *callee, args, expected),
-            ExprKind::MethodCall(recv, name, args) => self.method_call(e, *recv, *name, args),
+            ExprKind::MethodCall(recv, name, args) => {
+                self.method_call(e, *recv, *name, args, expected)
+            }
             ExprKind::Tuple(elems) => {
                 let hints: Vec<Option<Ty>> = match expected.and_then(|t| self.t.tcx.tuple_elems(t))
                 {
@@ -427,6 +429,10 @@ impl Checker<'_> {
             }
             ExprKind::Deref(base) => match self.t.tcx.pointee(self.t.ty(*base)) {
                 Some((_, mutable)) => PlaceMut::BehindRef(mutable),
+                // A box's contents belong to the box.
+                None if self.t.tcx.box_inner(self.t.ty(*base)).is_some() => {
+                    self.place_mutability(*base)
+                }
                 None => PlaceMut::NotPlace,
             },
             _ => PlaceMut::NotPlace,
@@ -504,21 +510,22 @@ impl Checker<'_> {
         self.t.tcx.intern(TyKind::Ref(mutable, ty))
     }
 
-    /// `*a`: the value `a` points to (E0219 if `a` isn't a reference).
+    /// `*a`: the value `a` points to, or the contents of box `a` (E0219
+    /// for other types).
     fn deref_expr(&mut self, e: ExprId, a: ExprId) -> Ty {
         let ty = self.expr(a);
         if matches!(ty, Ty::ERROR | Ty::NEVER) {
             return ty;
         }
-        match self.t.tcx.pointee(ty) {
-            Some((inner, _)) => inner,
+        match self.t.tcx.deref_target(ty) {
+            Some(inner) => inner,
             None => {
                 let span = self.span(e);
                 let msg = format!("type `{}` cannot be dereferenced", self.ty_name(ty));
                 self.err(
                     Diagnostic::error("E0219", msg)
-                        .primary(span, "`*` needs a reference")
-                        .hint("only `&T` and `&mut T` values can be dereferenced"),
+                        .primary(span, "`*` needs a reference or a box")
+                        .hint("only `&T`, `&mut T` and `Box[T]` values can be dereferenced"),
                 );
                 Ty::ERROR
             }
@@ -937,7 +944,18 @@ impl Checker<'_> {
         self.type_by_name.get(&sym).copied()
     }
 
-    fn method_call(&mut self, e: ExprId, recv: ExprId, name: Ident, args: &[ExprId]) -> Ty {
+    fn method_call(
+        &mut self,
+        e: ExprId,
+        recv: ExprId,
+        name: Ident,
+        args: &[ExprId],
+        expected: Option<Ty>,
+    ) -> Ty {
+        if self.is_box_name(recv) {
+            self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
+            return self.box_call(e, name, args, expected);
+        }
         if let Some(owner) = self.type_name_expr(recv) {
             // On an enum, a name that isn't an associated function is a
             // variant (and E0234 if it doesn't exist either).
@@ -957,7 +975,10 @@ impl Checker<'_> {
         }
         let method = self.name(name.sym).to_string();
         let self_ty = self.t.tcx.auto_deref(recv_ty);
-        if let Some(&id) = self.methods.get(&(self_ty, name.sym)) {
+        // A box is cloned as a whole, with its contents, as in Rust.
+        let clone_ty = self.t.tcx.strip_refs(recv_ty);
+        let clones_box = method == "clone" && self.t.tcx.box_inner(clone_ty).is_some();
+        if !clones_box && let Some(&id) = self.methods.get(&(self_ty, name.sym)) {
             let info = self.t.fn_info(id).clone();
             let Some(receiver) = info.receiver else {
                 self.check_args_only(args);
@@ -981,7 +1002,7 @@ impl Checker<'_> {
         if method == "clone" {
             self.check_call_args(e, "method `clone`", &[], args);
             self.t.method.insert(e, MethodRes::Clone);
-            return self_ty;
+            return clone_ty;
         }
         if let Some(target) = method
             .strip_prefix("as_")
@@ -1007,6 +1028,71 @@ impl Checker<'_> {
         );
         self.err(Diagnostic::error("E0225", msg).primary(name.span, "method not found"));
         Ty::ERROR
+    }
+
+    /// True if `e` is the name `Box` (and not a variable called `Box`).
+    fn is_box_name(&self, e: ExprId) -> bool {
+        let ExprKind::Name(sym) = self.m.expr(e).kind else {
+            return false;
+        };
+        self.name(sym) == "Box" && !self.scopes.iter().any(|s| s.contains_key(&sym))
+    }
+
+    /// `Box.new(x)` or `Box.into_inner(b)`. The expected type flows into
+    /// the argument: `let b: Box[u8] = Box.new(1)` boxes a `u8`.
+    fn box_call(&mut self, e: ExprId, name: Ident, args: &[ExprId], expected: Option<Ty>) -> Ty {
+        let method = self.name(name.sym).to_string();
+        let (res, hint) = match method.as_str() {
+            "new" => (
+                MethodRes::BoxNew,
+                expected.and_then(|t| self.t.tcx.box_inner(t)),
+            ),
+            "into_inner" => (
+                MethodRes::BoxInner,
+                expected
+                    .filter(|t| !matches!(*t, Ty::ERROR | Ty::NEVER))
+                    .map(|t| self.t.tcx.intern(TyKind::Box(t))),
+            ),
+            _ => {
+                self.check_args_only(args);
+                let msg = format!("no associated function named `{method}` found for type `Box`");
+                self.err(
+                    Diagnostic::error("E0225", msg)
+                        .primary(name.span, "not found")
+                        .hint("`Box` has `Box.new(value)` and `Box.into_inner(box)`"),
+                );
+                return Ty::ERROR;
+            }
+        };
+        if args.len() != 1 {
+            self.check_args_only(args);
+            let msg = format!(
+                "function `Box.{method}` takes 1 argument(s) but {} were supplied",
+                args.len()
+            );
+            let span = self.span(e);
+            self.err(Diagnostic::error("E0203", msg).primary(span, ""));
+            return Ty::ERROR;
+        }
+        let ty = self.expr_with(args[0], hint);
+        if ty == Ty::ERROR {
+            return Ty::ERROR;
+        }
+        self.t.method.insert(e, res);
+        match res {
+            MethodRes::BoxNew => self.t.tcx.intern(TyKind::Box(ty)),
+            _ => match self.t.tcx.box_inner(ty) {
+                Some(inner) => inner,
+                None if ty == Ty::NEVER => Ty::NEVER,
+                None => {
+                    self.t.method.remove(&e);
+                    let span = self.span(args[0]);
+                    let msg = format!("expected `Box[_]`, found `{}`", self.ty_name(ty));
+                    self.err(Diagnostic::error("E0202", "mismatched types").primary(span, msg));
+                    Ty::ERROR
+                }
+            },
+        }
     }
 
     /// `Type.f(args)`: an associated function call.

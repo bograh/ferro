@@ -8,17 +8,21 @@
 //! Bindings are assigned bitwise (`Operand::Copy` of the matched part),
 //! even for values that aren't Copy. If a pattern binds such a value, the
 //! arm takes the scrutinee apart: once the arm is definitely taken (after
-//! its guard), a `Consume` of the scrutinee marks it as moved.
+//! its guard), the parts of the scrutinee that no binding took (its
+//! *residue*: what `_` and `..` matched) are dropped, and a `Consume` of
+//! the scrutinee marks it as moved.
 
+use ferro_diag::Span;
 use ferro_sema::LocalId;
 use ferro_syntax::ast::{self, Arm, ExprId, PatId, PatKind, PatLit};
 
-use super::FnLowerer;
+use super::{FnLowerer, ScopeKind};
 use crate::fir::*;
 
-/// Called once a guarded arm's pattern has matched, in the matched block,
-/// with the block to go to if the guard fails. It must end the block.
-type OnMatch<'k, 'a> = dyn FnMut(&mut FnLowerer<'a>, BlockId) + 'k;
+/// Called once a pattern has matched, in the matched block, with the
+/// block to go to if a guard fails and the residue of the scrutinee. It
+/// must end the block.
+type OnMatch<'k, 'a> = dyn FnMut(&mut FnLowerer<'a>, Option<BlockId>, &[Place]) + 'k;
 
 impl<'a> FnLowerer<'a> {
     pub(super) fn lower_let(&mut self, pat: PatId, init: ExprId) {
@@ -33,21 +37,60 @@ impl<'a> FnLowerer<'a> {
         // Like a one-arm `match`: a place is matched where it is.
         let place = self.place_of(init);
         // The pattern is irrefutable, so it needs no tests.
-        self.match_pat(pat, place.clone(), None);
-        self.consume_if_moving(pat, &place);
+        self.match_and_take(pat, place, None);
     }
 
-    /// Emits `Consume(place)` if `pat`, which has just matched the
-    /// scrutinee `place`, moved parts of it into bindings.
-    fn consume_if_moving(&mut self, pat: PatId, place: &Place) {
-        if self.t.moving_binding(self.m, pat).is_none() {
+    /// Whether `pat` moves parts of the scrutinee into its bindings.
+    fn is_moving(&self, pat: PatId) -> bool {
+        self.t.moving_binding(self.m, pat).is_some()
+    }
+
+    /// Tests `pat` against `place`, jumping to `fail` on mismatch, and
+    /// assigns its bindings. If the pattern moves, the scrutinee is then
+    /// taken: its residue is dropped and it is consumed. Continues in the
+    /// block where it matched.
+    fn match_and_take(&mut self, pat: PatId, place: Place, fail: Option<BlockId>) {
+        if !self.is_moving(pat) {
+            self.match_pat(pat, place, fail);
             return;
         }
+        // Each alternative of an or-pattern may leave a different residue,
+        // so each takes the scrutinee on its own path, then they join.
+        let join = self.has_or(pat).then(|| self.new_block());
+        let span = self.m.pat(pat).span;
+        let scrut = place.clone();
+        self.match_pats_then(vec![(pat, place)], fail, &mut |s, _, residue| {
+            s.take(&scrut, residue, span);
+            if let Some(join) = join {
+                s.goto(join);
+            }
+        });
+        if let Some(join) = join {
+            self.switch_to(join);
+        }
+    }
+
+    /// Whether `pat` contains an or-pattern.
+    fn has_or(&self, pat: PatId) -> bool {
+        match &self.m.pat(pat).kind {
+            PatKind::Or(_) => true,
+            PatKind::Tuple(subs) => subs.iter().any(|&p| self.has_or(p)),
+            PatKind::Variant { args, .. } => args.iter().flatten().any(|&p| self.has_or(p)),
+            PatKind::Struct { fields, .. } => fields.iter().any(|f| self.has_or(f.pat)),
+            PatKind::Wild | PatKind::Binding(_) | PatKind::Lit(_) | PatKind::Range(..) => false,
+        }
+    }
+
+    /// Takes the scrutinee `place` apart after a moving pattern matched:
+    /// drops its `residue`, then consumes it.
+    fn take(&mut self, place: &Place, residue: &[Place], span: Span) {
         assert!(
             place.proj.is_empty(),
             "sema allows moving patterns only on whole variables"
         );
-        let span = self.m.pat(pat).span;
+        for r in residue {
+            self.drop_place(r.clone(), span);
+        }
         self.push(StatementKind::Consume(place.clone()), span);
     }
 
@@ -56,26 +99,39 @@ impl<'a> FnLowerer<'a> {
         let join = self.new_block();
         for arm in arms {
             let next = self.new_block();
+            // The arm's bindings and its body's temporaries.
+            self.push_scope(ScopeKind::Vars);
             match arm.guard {
-                None => self.match_pat(arm.pat, place.clone(), Some(next)),
+                None => self.match_and_take(arm.pat, place.clone(), Some(next)),
                 Some(guard) => {
                     // The guard runs once per alternative of an or-pattern
                     // that matches; if it fails, the next alternative is
                     // tried, as in Rust. The body is lowered once.
                     let body_bb = self.new_block();
-                    self.match_pats_then(vec![(arm.pat, place.clone())], next, &mut |s, fail| {
-                        let cond = s.operand(guard);
+                    let moving = self.is_moving(arm.pat);
+                    let span = self.m.pat(arm.pat).span;
+                    let todo = vec![(arm.pat, place.clone())];
+                    self.match_pats_then(todo, Some(next), &mut |s, fail, residue| {
+                        s.scopes.last_mut().unwrap().suspended = true;
+                        let cond = s.scoped_operand(guard);
+                        s.scopes.last_mut().unwrap().suspended = false;
+                        let then_bb = if moving { s.new_block() } else { body_bb };
                         s.terminate(Terminator::Branch {
                             cond,
-                            then_bb: body_bb,
-                            else_bb: fail,
+                            then_bb,
+                            else_bb: fail.expect("a match arm can fail"),
                         });
+                        if moving {
+                            s.switch_to(then_bb);
+                            s.take(&place, residue, span);
+                            s.goto(body_bb);
+                        }
                     });
                     self.switch_to(body_bb);
                 }
             }
-            self.consume_if_moving(arm.pat, &place);
             self.lower_into(dest, arm.body);
+            self.pop_scope(self.m.expr(arm.body).span);
             self.goto(join);
             self.switch_to(next);
         }
@@ -96,9 +152,10 @@ impl<'a> FnLowerer<'a> {
         let place = self.place_of(scrut);
         let else_bb = self.new_block();
         let join = self.new_block();
-        self.match_pat(pat, place.clone(), Some(else_bb));
-        self.consume_if_moving(pat, &place);
+        self.push_scope(ScopeKind::Vars);
+        self.match_and_take(pat, place, Some(else_bb));
         self.lower_block_into(dest, then);
+        self.pop_scope(then.span);
         self.goto(join);
         self.switch_to(else_bb);
         match els {
@@ -121,24 +178,44 @@ impl<'a> FnLowerer<'a> {
         let exit = self.new_block();
         self.goto(head);
         self.switch_to(head);
+        // Each iteration has its own scrutinee temporaries and bindings,
+        // dropped at its end or when the pattern stops matching.
+        let scope_depth = self.scopes.len();
+        self.push_scope(ScopeKind::Vars);
         let place = self.place_of(scrut);
-        self.match_pat(pat, place.clone(), Some(exit));
-        self.consume_if_moving(pat, &place);
+        // When the pattern fails, only these are set.
+        let temps = self.scopes.last().unwrap().locals.clone();
+        let fail = if temps.is_empty() {
+            exit
+        } else {
+            self.new_block()
+        };
+        self.match_and_take(pat, place, Some(fail));
         self.loops.push(super::LoopFrame {
             break_bb: exit,
             continue_bb: head,
             dest: None,
+            scope_depth,
         });
         let tmp = self.temp(Ty::UNIT);
         self.lower_block_into(&tmp, body);
         self.loops.pop();
+        self.pop_scope(body.span);
         self.goto(head);
+        if !temps.is_empty() {
+            self.switch_to(fail);
+            for t in temps.into_iter().rev() {
+                self.drop_place(Place::local(t), span);
+            }
+            self.goto(exit);
+        }
         self.switch_to(exit);
         self.assign_unit(dest, span);
     }
 
-    /// The FIR local for a sema local, created on first use. The
-    /// alternatives of an or-pattern share their locals.
+    /// The FIR local for a sema local, created on first use and dropped
+    /// at the end of the innermost variable scope. The alternatives of an
+    /// or-pattern share their locals.
     fn local_for(&mut self, id: LocalId) -> Place {
         if let Some(&local) = self.local_map.get(&id) {
             return Place::local(local);
@@ -147,6 +224,7 @@ impl<'a> FnLowerer<'a> {
         let name = self.interner.get(info.name).to_string();
         let local = self.new_local(info.ty, Some(name));
         self.local_map.insert(id, local);
+        self.register(local, ScopeKind::Vars);
         Place::local(local)
     }
 
@@ -211,10 +289,22 @@ impl<'a> FnLowerer<'a> {
     /// Unlike `match_pat`, the alternatives of an or-pattern don't join:
     /// each one continues with the rest of the patterns and its own call
     /// to `on_match`, whose `fail` block tries the next alternative.
+    /// `residue` collects the parts of the scrutinee that `_` and `..`
+    /// matched, for `on_match`.
     fn match_pats_then(
         &mut self,
+        todo: Vec<(PatId, Place)>,
+        fail: Option<BlockId>,
+        on_match: &mut OnMatch<'_, 'a>,
+    ) {
+        self.match_pats_then_with(todo, vec![], fail, on_match);
+    }
+
+    fn match_pats_then_with(
+        &mut self,
         mut todo: Vec<(PatId, Place)>,
-        fail: BlockId,
+        mut residue: Vec<Place>,
+        fail: Option<BlockId>,
         on_match: &mut OnMatch<'_, 'a>,
     ) {
         while let Some((pat, place)) = todo.pop() {
@@ -225,16 +315,39 @@ impl<'a> FnLowerer<'a> {
                     let next = self.new_block();
                     let mut alt_todo = todo.clone();
                     alt_todo.push((*alt, place.clone()));
-                    self.match_pats_then(alt_todo, next, on_match);
+                    self.match_pats_then_with(alt_todo, residue.clone(), Some(next), on_match);
                     self.switch_to(next);
                 }
                 todo.push((*last, place));
                 continue;
             }
-            let subs = self.match_head(pat, place, Some(fail));
+            self.residue(pat, &place, &mut residue);
+            let subs = self.match_head(pat, place, fail);
             todo.extend(subs.into_iter().rev());
         }
-        on_match(self, fail);
+        on_match(self, fail, &residue);
+    }
+
+    /// Adds the parts of `place` that the head of `pat` matches without
+    /// binding and that need dropping: all of it for `_`, the fields left
+    /// out by `..`.
+    fn residue(&self, pat: PatId, place: &Place, out: &mut Vec<Place>) {
+        let ty = self.place_ty(place);
+        match &self.m.pat(pat).kind {
+            PatKind::Wild if self.t.tcx.needs_drop(ty) => out.push(place.clone()),
+            PatKind::Struct {
+                fields, rest: true, ..
+            } => {
+                let (_, def) = self.t.tcx.adt_of(ty).expect("struct pattern on a struct");
+                for (i, fd) in def.fields().iter().enumerate() {
+                    if self.t.tcx.needs_drop(fd.ty) && !fields.iter().any(|f| f.name.sym == fd.sym)
+                    {
+                        out.push(place.project(Proj::Field(i as u32)));
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// `place`, dereferenced as far as `pat` matches through references,

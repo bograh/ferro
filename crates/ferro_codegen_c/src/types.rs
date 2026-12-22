@@ -1,6 +1,10 @@
 //! C representations of Ferro types: type names, type definitions for
-//! compound types, and the generated `{:?}` printers and `.clone()`
-//! functions.
+//! compound types, and the generated functions for them: `{:?}`
+//! printers, `.clone()`, drop glue, and allocating and unboxing boxes.
+//!
+//! A `Box[T]` is a `T *` to memory from `ferro_alloc`. Every compound
+//! type gets a forward `typedef` first, so a type can hold a box of
+//! itself.
 
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -18,7 +22,16 @@ pub(crate) fn c_type(m: &FirModule, ty: Ty) -> String {
         TyKind::Unit | TyKind::Never | TyKind::Error => "ferro_unit".to_string(),
         TyKind::Tuple(_) => format!("ferro_tup{}", ty.0),
         TyKind::Adt(id) => format!("ferro_adt{}_{}", id.0, m.tcx.adt(*id).name),
-        TyKind::Ref(_, inner) => format!("{} *", c_type(m, *inner)),
+        TyKind::Ref(_, inner) | TyKind::Box(inner) => format!("{} *", c_type(m, *inner)),
+    }
+}
+
+/// A C identifier for a type with generated functions: its C type name
+/// for a compound type, `ferro_box<id>` for a box.
+fn type_ident(m: &FirModule, ty: Ty) -> String {
+    match m.tcx.kind(ty) {
+        TyKind::Box(_) => format!("ferro_box{}", ty.0),
+        _ => c_type(m, ty),
     }
 }
 
@@ -74,7 +87,14 @@ fn is_compound(m: &FirModule, ty: Ty) -> bool {
     matches!(m.tcx.kind(ty), TyKind::Tuple(_) | TyKind::Adt(_))
 }
 
-/// Every compound type in the program, each after the types it contains.
+/// Types whose clones are made by a generated function: compound types
+/// and boxes.
+fn has_clone_fn(m: &FirModule, ty: Ty) -> bool {
+    is_compound(m, ty) || matches!(m.tcx.kind(ty), TyKind::Box(_))
+}
+
+/// Every compound type in the program, each after the types it contains
+/// (a box only points to its contents, so they can come later).
 fn compound_types_in_order(m: &FirModule) -> Vec<Ty> {
     fn visit(m: &FirModule, ty: Ty, seen: &mut HashSet<Ty>, order: &mut Vec<Ty>) {
         if !is_compound(m, ty) || !seen.insert(ty) {
@@ -98,30 +118,63 @@ fn debug_fn(m: &FirModule, ty: Ty) -> String {
     format!("ferro_dbg_{}", c_type(m, ty))
 }
 
-/// The name of the generated `.clone()` function for a compound type.
+/// The name of the generated `.clone()` function for a compound type or
+/// a box.
 fn clone_fn(m: &FirModule, ty: Ty) -> String {
-    format!("ferro_clone_{}", c_type(m, ty))
+    format!("ferro_clone_{}", type_ident(m, ty))
+}
+
+/// The name of the generated function that drops a value of a type that
+/// needs dropping, given a pointer to it.
+pub(crate) fn drop_fn(m: &FirModule, ty: Ty) -> String {
+    format!("ferro_drop_{}", type_ident(m, ty))
+}
+
+/// The name of the generated function that allocates a box of type `ty`
+/// holding a given value.
+pub(crate) fn box_new_fn(m: &FirModule, ty: Ty) -> String {
+    format!("ferro_new_{}", type_ident(m, ty))
+}
+
+/// The name of the generated function that takes the value out of a box
+/// of type `ty` and frees it.
+pub(crate) fn box_inner_fn(m: &FirModule, ty: Ty) -> String {
+    format!("ferro_unbox_{}", type_ident(m, ty))
 }
 
 /// A C expression for a clone of the lvalue `v` of type `ty`.
 pub(crate) fn clone_value(m: &FirModule, v: &str, ty: Ty) -> String {
-    if is_compound(m, ty) {
+    if has_clone_fn(m, ty) {
         format!("{}(&{v})", clone_fn(m, ty))
     } else {
         v.to_string()
     }
 }
 
-/// Emits the C definitions of all compound types, their `{:?}` printers
-/// and their `.clone()` functions.
+/// The parameter declaration `p` of a function that reads a value of type
+/// `ty` through a pointer, without changing it.
+fn const_ptr_param(m: &FirModule, ty: Ty) -> String {
+    match m.tcx.kind(ty) {
+        // `const T **` would make the pointee const, not the pointer.
+        TyKind::Box(_) => format!("{} const *p", c_type(m, ty)),
+        _ => format!("const {} *p", c_type(m, ty)),
+    }
+}
+
+/// Emits the C definitions of all compound types and the generated
+/// functions of all types.
 pub(crate) fn emit_types(m: &FirModule, out: &mut String) {
     let order = compound_types_in_order(m);
     for &ty in &order {
         let name = c_type(m, ty);
-        let _ = writeln!(out, "typedef struct {name} {{");
+        let _ = writeln!(out, "typedef struct {name} {name};");
+    }
+    for &ty in &order {
+        let name = c_type(m, ty);
+        let _ = writeln!(out, "struct {name} {{");
         if let Some(def) = enum_def(m, ty) {
             emit_enum_body(m, def, out);
-            let _ = writeln!(out, "}} {name};");
+            let _ = writeln!(out, "}};");
             continue;
         }
         let fields = components(m, ty);
@@ -132,8 +185,23 @@ pub(crate) fn emit_types(m: &FirModule, out: &mut String) {
         for (i, c) in fields.into_iter().enumerate() {
             let _ = writeln!(out, "    {} {};", c_type(m, c), field_name(m, ty, i as u32));
         }
-        let _ = writeln!(out, "}} {name};");
+        let _ = writeln!(out, "}};");
     }
+    let boxes: Vec<Ty> = m
+        .tcx
+        .all()
+        .filter(|&ty| matches!(m.tcx.kind(ty), TyKind::Box(_)))
+        .collect();
+    for &ty in &boxes {
+        emit_box_fns(m, ty, out);
+    }
+    let cloned: Vec<Ty> = order.iter().chain(&boxes).copied().collect();
+    let dropped: Vec<Ty> = cloned
+        .iter()
+        .copied()
+        .filter(|&ty| m.tcx.needs_drop(ty))
+        .collect();
+    // Prototypes first: the functions of recursive types call each other.
     for &ty in &order {
         let _ = writeln!(
             out,
@@ -142,21 +210,164 @@ pub(crate) fn emit_types(m: &FirModule, out: &mut String) {
             c_type(m, ty)
         );
     }
+    for &ty in &cloned {
+        let _ = writeln!(
+            out,
+            "static {} {}({});",
+            c_type(m, ty),
+            clone_fn(m, ty),
+            const_ptr_param(m, ty)
+        );
+    }
+    for &ty in &dropped {
+        let _ = writeln!(out, "static void {}({} *p);", drop_fn(m, ty), c_type(m, ty));
+    }
     for &ty in &order {
         emit_debug_fn(m, ty, out);
     }
-    for &ty in &order {
-        // No compound type owns memory yet, so a clone is a bitwise copy.
-        let name = c_type(m, ty);
-        let _ = writeln!(
-            out,
-            "static {name} {}(const {name} *p) {{\n    return *p;\n}}",
-            clone_fn(m, ty)
-        );
+    for &ty in &cloned {
+        emit_clone_fn(m, ty, out);
     }
-    if !order.is_empty() {
+    for &ty in &dropped {
+        emit_drop_fn(m, ty, out);
+    }
+    if !order.is_empty() || !boxes.is_empty() {
         out.push('\n');
     }
+}
+
+/// `ferro_new_<box>` and `ferro_unbox_<box>` for the box type `ty`.
+fn emit_box_fns(m: &FirModule, ty: Ty, out: &mut String) {
+    let TyKind::Box(inner) = *m.tcx.kind(ty) else {
+        unreachable!("not a box");
+    };
+    let t = c_type(m, inner);
+    let _ = writeln!(
+        out,
+        "static {t} *{}({t} v) {{\n    {t} *p = ferro_alloc(sizeof({t}));\n    *p = v;\n    return p;\n}}",
+        box_new_fn(m, ty)
+    );
+    let _ = writeln!(
+        out,
+        "static {t} {}({t} *p) {{\n    {t} v = *p;\n    ferro_free(p);\n    return v;\n}}",
+        box_inner_fn(m, ty)
+    );
+}
+
+/// The fields of a value of type `ty` (a struct, tuple or enum) that need
+/// dropping, so also more than a bitwise clone. Each is the enum variant
+/// it belongs to (`None` for a struct or tuple), its C lvalue through the
+/// pointer `p`, and its type.
+fn owned_parts(m: &FirModule, ty: Ty) -> Vec<(Option<u32>, String, Ty)> {
+    let tcx = &m.tcx;
+    let mut parts = vec![];
+    match tcx.kind(ty) {
+        TyKind::Adt(id) if tcx.adt(*id).is_enum() => {
+            for (vi, v) in tcx.adt(*id).variants().iter().enumerate() {
+                for fd in &v.fields {
+                    let lvalue = format!("p->u.v{vi}.f_{}", fd.name);
+                    parts.push((Some(vi as u32), lvalue, fd.ty));
+                }
+            }
+        }
+        _ => {
+            for (i, c) in components(m, ty).into_iter().enumerate() {
+                parts.push((None, format!("p->{}", field_name(m, ty, i as u32)), c));
+            }
+        }
+    }
+    parts.retain(|(_, _, t)| tcx.needs_drop(*t));
+    parts
+}
+
+/// Adds `line(lvalue, type)` to `body` for each owned field of `ty`,
+/// inside a `switch` on the tag for an enum.
+fn per_part(
+    m: &FirModule,
+    ty: Ty,
+    body: &mut Vec<String>,
+    mut line: impl FnMut(&str, Ty) -> String,
+) {
+    let parts = owned_parts(m, ty);
+    if enum_def(m, ty).is_none() {
+        for (_, lvalue, t) in &parts {
+            body.push(line(lvalue, *t));
+        }
+        return;
+    }
+    if parts.is_empty() {
+        return;
+    }
+    body.push("switch (p->tag) {".to_string());
+    let mut current = None;
+    for (vi, lvalue, t) in &parts {
+        if *vi != current {
+            if current.is_some() {
+                body.push("    break;".to_string());
+            }
+            body.push(format!("case {}:", vi.unwrap()));
+            current = *vi;
+        }
+        body.push(format!("    {}", line(lvalue, *t)));
+    }
+    body.push("    break;".to_string());
+    body.push("}".to_string());
+}
+
+/// `ferro_clone_<ty>`: a deep copy. Boxes are copied with their contents;
+/// everything else is copied bitwise.
+fn emit_clone_fn(m: &FirModule, ty: Ty, out: &mut String) {
+    let name = c_type(m, ty);
+    let _ = writeln!(
+        out,
+        "static {name} {}({}) {{",
+        clone_fn(m, ty),
+        const_ptr_param(m, ty)
+    );
+    let mut body = vec![];
+    if let TyKind::Box(inner) = *m.tcx.kind(ty) {
+        let t = c_type(m, inner);
+        body.push(format!("{t} *r = ferro_alloc(sizeof({t}));"));
+        body.push(format!("*r = {};", clone_value(m, "(**p)", inner)));
+    } else {
+        body.push(format!("{name} r = *p;"));
+        per_part(m, ty, &mut body, |lvalue, t| {
+            let r = lvalue.replacen("p->", "r.", 1);
+            format!("{r} = {};", clone_value(m, lvalue, t))
+        });
+    }
+    body.push("return r;".to_string());
+    for line in body {
+        let _ = writeln!(out, "    {line}");
+    }
+    out.push_str("}\n");
+}
+
+/// `ferro_drop_<ty>`: frees every box in the value at `p`. The fields of
+/// a struct or tuple are dropped in declaration order; a box drops its
+/// contents, then frees its memory.
+fn emit_drop_fn(m: &FirModule, ty: Ty, out: &mut String) {
+    let _ = writeln!(
+        out,
+        "static void {}({} *p) {{",
+        drop_fn(m, ty),
+        c_type(m, ty)
+    );
+    let mut body = vec![];
+    if let TyKind::Box(inner) = *m.tcx.kind(ty) {
+        if m.tcx.needs_drop(inner) {
+            body.push(format!("{}(*p);", drop_fn(m, inner)));
+        }
+        body.push("ferro_free(*p);".to_string());
+    } else {
+        per_part(m, ty, &mut body, |lvalue, t| {
+            format!("{}(&{lvalue});", drop_fn(m, t))
+        });
+    }
+    for line in body {
+        let _ = writeln!(out, "    {line}");
+    }
+    out.push_str("}\n");
 }
 
 /// The members of an enum's C struct: a tag, then a union with one struct
@@ -265,7 +476,9 @@ pub(crate) fn write_value(m: &FirModule, stream: &str, v: &str, ty: Ty, debug: b
         TyKind::Bool => format!("ferro_write_bool({stream}, {v});"),
         TyKind::Unit | TyKind::Never | TyKind::Error => write_lit(stream, "()"),
         TyKind::Tuple(_) | TyKind::Adt(_) => format!("{}({stream}, {v});", debug_fn(m, ty)),
-        // References print what they point to, as in Rust.
-        TyKind::Ref(_, inner) => write_value(m, stream, &format!("(*{v})"), *inner, debug),
+        // References and boxes print what they point to, as in Rust.
+        TyKind::Ref(_, inner) | TyKind::Box(inner) => {
+            write_value(m, stream, &format!("(*{v})"), *inner, debug)
+        }
     }
 }

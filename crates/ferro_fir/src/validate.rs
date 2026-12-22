@@ -35,12 +35,40 @@ impl Validator<'_> {
         if f.blocks.is_empty() {
             return Err("no basic blocks".into());
         }
+        self.call_targets()?;
         for (i, bb) in f.blocks.iter().enumerate() {
             for s in &bb.stmts {
                 self.statement(s).map_err(|e| format!("bb{i}: {e}"))?;
             }
             self.terminator(&bb.term)
                 .map_err(|e| format!("bb{i}: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// The block a call returns to must have the call as its only
+    /// predecessor: drop elaboration sets drop flags for the call's
+    /// destination at its start.
+    fn call_targets(&self) -> Result<(), String> {
+        let mut preds = vec![0usize; self.f.blocks.len()];
+        for bb in &self.f.blocks {
+            for s in bb.term.successors() {
+                if let Some(n) = preds.get_mut(s.0 as usize) {
+                    *n += 1;
+                }
+            }
+        }
+        for (i, bb) in self.f.blocks.iter().enumerate() {
+            if let Terminator::Call {
+                target: Some(t), ..
+            } = bb.term
+                && preds.get(t.0 as usize).is_some_and(|&n| n != 1)
+            {
+                return Err(format!(
+                    "bb{i}: call returns to bb{}, which has other predecessors",
+                    t.0
+                ));
+            }
         }
         Ok(())
     }
@@ -155,6 +183,18 @@ impl Validator<'_> {
                 Ok(*ty)
             }
             Rvalue::Clone(place) => self.place_ty(place),
+            Rvalue::BoxNew(op) => {
+                let inner = self.operand_ty(op)?;
+                self.m.tcx.lookup(&TyKind::Box(inner)).ok_or_else(|| {
+                    format!("box type of `{}` was never interned", self.ty_name(inner))
+                })
+            }
+            Rvalue::BoxInner(op) => {
+                let ty = self.operand_ty(op)?;
+                self.m.tcx.box_inner(ty).ok_or_else(|| {
+                    format!("contents of `{}`, which is not a box", self.ty_name(ty))
+                })
+            }
             Rvalue::Discriminant(place) => {
                 let ty = self.place_ty(place)?;
                 match self.m.tcx.adt_of(ty) {
@@ -213,6 +253,21 @@ impl Validator<'_> {
             StatementKind::Consume(place) => {
                 self.whole_local("consume", place)?;
                 return self.place_ty(place).map(|_| ());
+            }
+            StatementKind::Drop { place, flag } => {
+                let ty = self.place_ty(place)?;
+                if !self.m.tcx.needs_drop(ty) {
+                    return Err(format!(
+                        "drop of `{}`, whose type `{}` needs no drop",
+                        crate::pretty::place(place),
+                        self.ty_name(ty)
+                    ));
+                }
+                if let Some(f) = flag {
+                    let flag_ty = self.place_ty(&Place::local(*f))?;
+                    self.expect_ty("drop flag", flag_ty, Ty::BOOL)?;
+                }
+                return Ok(());
             }
         };
         let place_ty = self.place_ty(place)?;
@@ -424,6 +479,76 @@ mod tests {
         assert_eq!(
             validate(&m),
             Err("invalid FIR in `main`: bb0: consume of `_2.0`, which is not a whole local".into())
+        );
+    }
+
+    #[test]
+    fn checks_boxes_and_drops() {
+        // `_2: Box[i64]`, `_3: bool`.
+        let mut m = module(unit_fn(vec![], Terminator::Return));
+        let box_ty = m.tcx.intern(TyKind::Box(Ty::I64));
+        let f = &mut m.fns[0];
+        for ty in [box_ty, Ty::BOOL] {
+            f.locals.push(LocalDecl { ty, name: None });
+        }
+        let b = Place::local(Local(2));
+        let drop = |place: Place, flag: Option<Local>| Statement {
+            kind: StatementKind::Drop { place, flag },
+            span: Span::new(0, 0),
+        };
+        f.blocks[0].stmts = vec![
+            assign(2, Rvalue::BoxNew(Operand::Copy(Place::local(Local(1))))),
+            assign(1, Rvalue::Use(Operand::Copy(b.project(Proj::Deref)))),
+            drop(b.clone(), Some(Local(3))),
+            assign(2, Rvalue::BoxNew(Operand::Const(Const::Int(1), Ty::I64))),
+            assign(1, Rvalue::BoxInner(Operand::Move(b.clone()))),
+        ];
+        assert_eq!(validate(&m), Ok(()));
+        m.fns[0].blocks[0].stmts = vec![drop(Place::local(Local(1)), None)];
+        assert_eq!(
+            validate(&m),
+            Err("invalid FIR in `main`: bb0: drop of `_1`, whose type `i64` needs no drop".into())
+        );
+        m.fns[0].blocks[0].stmts = vec![drop(b.clone(), Some(Local(1)))];
+        assert_eq!(
+            validate(&m),
+            Err("invalid FIR in `main`: bb0: drop flag has type `i64`, expected `bool`".into())
+        );
+        m.fns[0].blocks[0].stmts = vec![assign(
+            1,
+            Rvalue::BoxInner(Operand::Copy(Place::local(Local(1)))),
+        )];
+        assert_eq!(
+            validate(&m),
+            Err("invalid FIR in `main`: bb0: contents of `i64`, which is not a box".into())
+        );
+    }
+
+    #[test]
+    fn call_targets_have_one_predecessor() {
+        let mut f = unit_fn(vec![], Terminator::Return);
+        f.blocks = vec![
+            BasicBlock {
+                stmts: vec![],
+                term: Terminator::Call {
+                    callee: Callee::Fn(0),
+                    args: vec![],
+                    dest: Place::local(Local(0)),
+                    target: Some(BlockId(1)),
+                    span: Span::new(0, 0),
+                },
+            },
+            BasicBlock {
+                stmts: vec![],
+                term: Terminator::Goto(BlockId(1)),
+            },
+        ];
+        assert_eq!(
+            validate(&module(f)),
+            Err(
+                "invalid FIR in `main`: bb0: call returns to bb1, which has other predecessors"
+                    .into()
+            )
         );
     }
 

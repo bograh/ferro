@@ -7,7 +7,10 @@ use ferro_fir::*;
 
 mod types;
 
-use types::{c_type, clone_value, field_name, int_c_type, variant_field_name, write_value};
+use types::{
+    box_inner_fn, box_new_fn, c_type, clone_value, drop_fn, field_name, int_c_type,
+    variant_field_name, write_value,
+};
 
 pub struct CodegenOptions {
     /// Panic on integer overflow (debug builds). When false, arithmetic wraps.
@@ -206,6 +209,22 @@ impl FnGen<'_> {
                 let ty = self.f.place_ty(&self.m.tcx, place);
                 clone_value(self.m, &self.place(place), ty)
             }
+            Rvalue::BoxNew(op) => {
+                let inner = self.ty(op);
+                let box_ty = self
+                    .m
+                    .tcx
+                    .lookup(&TyKind::Box(inner))
+                    .expect("box type checked by validate");
+                format!("{}({})", box_new_fn(self.m, box_ty), self.operand(op))
+            }
+            Rvalue::BoxInner(op) => {
+                format!(
+                    "{}({})",
+                    box_inner_fn(self.m, self.ty(op)),
+                    self.operand(op)
+                )
+            }
             Rvalue::Variant(ty, v, ops) => {
                 let c_ty = c_type(self.m, *ty);
                 if ops.is_empty() {
@@ -273,6 +292,14 @@ impl FnGen<'_> {
             }
             // Only the borrow checker cares about consumed values.
             StatementKind::Consume(_) => {}
+            StatementKind::Drop { place, flag } => {
+                let ty = self.f.place_ty(&self.m.tcx, place);
+                let call = format!("{}(&{});", drop_fn(self.m, ty), self.place(place));
+                let _ = match flag {
+                    None => writeln!(self.out, "    {call}"),
+                    Some(f) => writeln!(self.out, "    if (_{}) {call}", f.0),
+                };
+            }
         }
     }
 

@@ -491,9 +491,16 @@ impl Parser<'_> {
             }
             TokenKind::Ident(sym) => {
                 let span = self.bump().span;
+                if !self.at(&TokenKind::LBracket) {
+                    return Some(TypeExpr {
+                        kind: TypeExprKind::Named(sym),
+                        span,
+                    });
+                }
+                let (args, end) = self.parse_type_args()?;
                 Some(TypeExpr {
-                    kind: TypeExprKind::Named(sym),
-                    span,
+                    kind: TypeExprKind::Generic(Ident { sym, span }, args),
+                    span: span.to(end),
                 })
             }
             TokenKind::LParen => {
@@ -514,6 +521,27 @@ impl Parser<'_> {
                 None
             }
         }
+    }
+
+    /// `[A, B]` after a type name. Returns the types and the span of the
+    /// closing `]`.
+    fn parse_type_args(&mut self) -> Option<(Vec<TypeExpr>, Span)> {
+        self.expect(TokenKind::LBracket)?;
+        let mut args = vec![];
+        loop {
+            self.skip_newlines();
+            if self.at(&TokenKind::RBracket) {
+                break;
+            }
+            args.push(self.parse_type()?);
+            self.skip_newlines();
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.skip_newlines();
+        let end = self.expect(TokenKind::RBracket)?;
+        Some((args, end))
     }
 
     // ----- blocks and statements -----------------------------------------
@@ -1396,6 +1424,21 @@ mod tests {
         );
         // A `*` at the start of a line starts a new statement.
         assert_eq!(body("f()\n*r = 2"), "(block (call f); => (= (* r) 2))");
+    }
+
+    #[test]
+    fn generic_types() {
+        assert_eq!(
+            ok("type N struct { next: Box[N], pair: (Box[int], Box[Box[f64]]) }"),
+            "(struct N (next: Box[N]) (pair: (Box[int], Box[Box[f64]])))"
+        );
+        assert_eq!(
+            ok("fn f(a: &Box[P], b: Map[int, bool,]) -> Box[()] {}"),
+            "(fn f (a: &Box[P] b: Map[int, bool]) -> Box[()] (block))"
+        );
+        assert_eq!(ok("fn f(a: Box[]) {}"), "(fn f (a: Box[]) (block))");
+        let (_, codes) = parse_str("fn f(a: Box[int) {}");
+        assert_eq!(codes, vec!["E0101"]);
     }
 
     #[test]

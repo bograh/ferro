@@ -67,6 +67,13 @@ impl Checker<'_> {
                 }
                 ok
             }
+            TypeExprKind::Generic(_, args) => {
+                let mut ok = true;
+                for a in args {
+                    ok &= self.reject_ref_types(a, "a box can't hold a reference");
+                }
+                ok
+            }
             TypeExprKind::Named(_) | TypeExprKind::Unit => true,
         }
     }
@@ -329,6 +336,23 @@ impl MoveCheck<'_, '_> {
                     Diagnostic::error("E0305", msg)
                         .primary(span, format!("moves a `{ty}` out of a borrowed value"))
                         .hint(borrow_hint(&text, suggest_ref_match))
+                } else if let ExprKind::Deref(base) = self.cx.m.expr(e).kind
+                    && self.rooted_in_variable(e)
+                {
+                    let base_text = self.cx.place_text(base);
+                    let msg = format!("cannot move `{text}` out of the box `{base_text}`");
+                    let hint = if suggest_ref_match {
+                        format!(
+                            "match on `&{text}` to bind references instead, or on `Box.into_inner({base_text})` to take the value out"
+                        )
+                    } else {
+                        format!(
+                            "take the value out with `Box.into_inner({base_text})`, or copy it with `({text}).clone()`"
+                        )
+                    };
+                    Diagnostic::error("E0306", msg)
+                        .primary(span, format!("moves a `{ty}` out of a box"))
+                        .hint(hint)
                 } else if !self.rooted_in_variable(e) {
                     Diagnostic::error("E0306", "cannot move a field out of a temporary value")
                         .primary(span, format!("moves a `{ty}` out of a field"))
@@ -373,13 +397,17 @@ impl MoveCheck<'_, '_> {
     }
 
     /// Whether the place `e` is reached through a reference (`*r`, or a
-    /// field reached by auto-deref).
+    /// field reached by auto-deref). Boxes are owned, so going through
+    /// one doesn't count.
     fn through_ref(&self, e: ExprId) -> bool {
         match &self.cx.m.expr(e).kind {
             ExprKind::Field(base, _) | ExprKind::TupleField(base, _, _) => {
+                let tcx = &self.cx.t.tcx;
+                tcx.deref_mutability(self.cx.t.ty(*base)).is_some() || self.through_ref(*base)
+            }
+            ExprKind::Deref(base) => {
                 self.cx.t.tcx.pointee(self.cx.t.ty(*base)).is_some() || self.through_ref(*base)
             }
-            ExprKind::Deref(_) => true,
             _ => false,
         }
     }
@@ -501,27 +529,33 @@ impl MoveCheck<'_, '_> {
         }
     }
 
-    /// The receiver of a method that takes `self` by value is moved; a
-    /// receiver that is a reference would be moved out of (E0305).
+    /// The receiver of a method that takes `self` by value is moved. A
+    /// receiver that is a reference would be moved out of (E0305), and
+    /// one that is a box would have its contents moved out (E0306).
     fn by_value_receiver(&mut self, recv: ExprId, method: Ident) {
+        let tcx = &self.cx.t.tcx;
         let recv_ty = self.cx.t.ty(recv);
-        if self.cx.t.tcx.pointee(recv_ty).is_none() {
+        if tcx.deref_target(recv_ty).is_none() {
             self.consumed(recv);
             return;
         }
+        let behind_ref = tcx.deref_mutability(recv_ty).is_some();
         let recv_text = self.cx.place_text(recv);
-        let text = format!("*{recv_text}");
-        let msg = format!("cannot move out of `{text}`, which is behind a reference");
-        let label = format!("`{}` takes `self` by value", self.cx.name(method.sym));
+        let method = self.cx.name(method.sym).to_string();
+        let label = format!("`{method}` takes `self` by value");
         let span = self.cx.span(recv);
-        self.cx.err(
-            Diagnostic::error("E0305", msg)
-                .primary(span, label)
-                .hint(format!(
-                    "call it on a copy: `{recv_text}.clone().{}(...)`",
-                    self.cx.name(method.sym)
-                )),
-        );
+        let d = if behind_ref {
+            let msg = format!("cannot move out of `*{recv_text}`, which is behind a reference");
+            Diagnostic::error("E0305", msg).hint(format!(
+                "call it on a copy: `{recv_text}.clone().{method}(...)`"
+            ))
+        } else {
+            let msg = format!("cannot move `*{recv_text}` out of the box `{recv_text}`");
+            Diagnostic::error("E0306", msg).hint(format!(
+                "take the value out first: `Box.into_inner({recv_text}).{method}(...)`"
+            ))
+        };
+        self.cx.err(d.primary(span, label));
         self.visit(recv);
     }
 

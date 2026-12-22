@@ -1,0 +1,26 @@
+// A panic ends the program at once: the boxes alive at that point are not
+// dropped, and the program exits with status 101.
+type Node struct {
+    val: int
+    next: Box[int]
+}
+
+fn check(n: Box[int]) -> int {
+    let local = Box.new(Node { val: *n, next: Box.new(2) })
+    if local.val > 2 {
+        panic("too big")
+    }
+    *n + *local.next
+}
+
+fn main() {
+    let held = Box.new(1)
+    println("{}", check(Box.new(1)))
+    println("{}", check(Box.new(*held + 2)))
+    println("unreachable")
+}
+
+// expect:
+// 3
+// expect-exit: 101
+// expect-stderr: panic at drops_panic.fe:11:9: too big

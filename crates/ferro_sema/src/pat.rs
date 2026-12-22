@@ -48,7 +48,7 @@ impl Checker<'_> {
         // A bare name is a unit variant if the (dereferenced) type is an
         // enum with a variant of that name.
         let unit_variant = match kind {
-            PatKind::Binding(name) => self.variant_of(self.t.tcx.auto_deref(ty), name.sym),
+            PatKind::Binding(name) => self.variant_of(self.t.tcx.strip_refs(ty), name.sym),
             _ => None,
         };
         let structural =
@@ -75,7 +75,7 @@ impl Checker<'_> {
                     let scrut_is_enum = self
                         .t
                         .tcx
-                        .adt_of(self.t.tcx.auto_deref(ty))
+                        .adt_of(self.t.tcx.strip_refs(ty))
                         .is_some_and(|(_, d)| d.is_enum());
                     if let Some(def) = self
                         .t

@@ -147,17 +147,18 @@ impl Checker<'_> {
         }
     }
 
-    /// The path of the place `e` with every reference on it followed: the
-    /// place that a field access or a method receiver really uses.
+    /// The path of the place `e` with every reference and box on it
+    /// followed: the place that a field access or a method receiver
+    /// really uses.
     fn auto_deref_path(&self, e: ExprId) -> Option<Path> {
         Some(self.path_of(e)?.deref(self.ref_levels(e)))
     }
 
-    /// How many references the type of `e` goes through.
+    /// How many references and boxes the type of `e` goes through.
     fn ref_levels(&self, e: ExprId) -> usize {
         let mut ty = self.t.ty(e);
         let mut n = 0;
-        while let Some((inner, _)) = self.t.tcx.pointee(ty) {
+        while let Some(inner) = self.t.tcx.deref_target(ty) {
             ty = inner;
             n += 1;
         }
@@ -437,7 +438,7 @@ impl<'c, 'a> Uses<'c, 'a> {
             Some(MethodRes::Clone) => self.receiver(recv, Access::Shared, name),
             Some(MethodRes::Cast(_)) => self.value(recv),
             // The receiver is a type name.
-            Some(MethodRes::Assoc(_)) | None => {}
+            Some(MethodRes::Assoc(_) | MethodRes::BoxNew | MethodRes::BoxInner) | None => {}
         }
     }
 }
