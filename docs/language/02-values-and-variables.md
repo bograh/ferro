@@ -31,7 +31,7 @@ A literal that doesn't fit its type is an error (E0205): `let x: u8 = 256`. A mi
 
 ### No implicit conversions
 
-There is **no nil** and there are **no implicit conversions**. Both operands of an arithmetic operator must have the same type, so `a + b` with `a: u8` and `b: i32` is an error (E0202). Convert explicitly with an `as_` method:
+There is **no nil** and there are **no implicit conversions** between values. Both operands of an arithmetic operator must have the same type, so `a + b` with `a: u8` and `b: i32` is an error (E0202). Convert explicitly with an `as_` method:
 
 | Method | Converts to |
 |---|---|
@@ -49,7 +49,9 @@ The conversions behave like Rust's `as`:
 
 Other conversions, such as `bool` to `f64` or `char` to `f64`, are errors (E0226). A method call binds tighter than a minus sign, so `-5.0.as_u8()` means `-(5.0.as_u8())`; write `(-5.0).as_u8()`.
 
-Structs, enums, tuples, `String`, `Vec`, `Option` and `Result` are *planned*.
+The only automatic conversions are between reference types, for arguments: a `&mut T` can be passed where a `&T` is expected, for example (see [Passing references to functions](10-ownership.md#passing-references-to-functions)).
+
+Tuples, structs and enums have chapters of their own. `String`, `Vec`, `Option` and `Result` are *planned* (Plan 4).
 
 ## `let` and `var`
 

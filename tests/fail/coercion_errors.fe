@@ -1,0 +1,45 @@
+// Reference arguments that can't be converted to the parameter type
+// (E0202), and conversions that still conflict (E0303, E0304).
+type Tree enum {
+    Leaf
+    Node(left: Box[Tree], val: int)
+}
+
+fn read(n: &int) -> int { *n }
+fn bump(n: &mut int) { *n += 1 }
+fn look(t: &Tree) -> int { 0 }
+fn both(a: &mut int, b: &int) {}
+fn pair(a: &int, b: &int) {}
+
+fn shared(r: &int, b: &Box[int], t: &Tree) {
+    bump(r) // error: E0202 @ 15
+    bump(b) // error: E0202 @ 16
+    let n: u8 = 1
+    let _ = read(&n) // error: E0202 @ 18
+}
+
+fn by_value(b: Box[int], n: int) {
+    read(b) // error: E0202 @ 22
+    let k = read(n) // error: E0202 @ 23
+}
+
+fn no_boxing(t: &Tree, bt: &Box[Tree]) {
+    let _ = look(bt)
+    no_boxing(t, t) // error: E0202 @ 28
+}
+
+fn conflicts(r: &mut int, t: &mut Tree) {
+    both(r, r) // error: E0303 @ 32
+    var x = 1
+    pair(&mut x, &x) // error: E0303 @ 34
+    pair(r, r)
+    match t {
+        Node(l, _) => {
+            let _ = look(t) // error: E0304 @ 38
+            let _ = look(l)
+        }
+        Leaf => {}
+    }
+}
+
+fn main() {}

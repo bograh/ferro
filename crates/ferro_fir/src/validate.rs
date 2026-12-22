@@ -349,6 +349,36 @@ impl Validator<'_> {
                         }
                         Ok(())
                     }
+                    Callee::MemSwap | Callee::MemReplace => {
+                        let swap = matches!(callee, Callee::MemSwap);
+                        let name = if swap {
+                            "std.mem.swap"
+                        } else {
+                            "std.mem.replace"
+                        };
+                        let [a, b] = args.as_slice() else {
+                            return Err(format!("`{name}` takes 2 arguments"));
+                        };
+                        let a_ty = self.operand_ty(a)?;
+                        let TyKind::Ref(true, value_ty) = *self.m.tcx.kind(a_ty) else {
+                            return Err(format!(
+                                "first argument to `{name}` has type `{}`, expected a `&mut`",
+                                self.ty_name(a_ty)
+                            ));
+                        };
+                        let second = format!("second argument to `{name}`");
+                        if swap {
+                            self.expect_ty(&second, self.operand_ty(b)?, a_ty)?;
+                            self.expect_ty("call destination", dest_ty, Ty::UNIT)?;
+                        } else {
+                            self.expect_ty(&second, self.operand_ty(b)?, value_ty)?;
+                            self.expect_ty("call destination", dest_ty, value_ty)?;
+                        }
+                        if target.is_none() {
+                            return Err(format!("call to `{name}` has no return block"));
+                        }
+                        Ok(())
+                    }
                 }
             }
         }
@@ -549,6 +579,56 @@ mod tests {
                 "invalid FIR in `main`: bb0: call returns to bb1, which has other predecessors"
                     .into()
             )
+        );
+    }
+
+    #[test]
+    fn checks_std_mem_calls() {
+        // `_2: &mut i64`, `_3: &i64`. `_1 = std.mem.replace(_2, 5)` is
+        // fine; swapping with a `&` or replacing with a `bool` is not.
+        let mut m = module(unit_fn(vec![], Terminator::Return));
+        let mut_ref = m.tcx.intern(TyKind::Ref(true, Ty::I64));
+        let shared_ref = m.tcx.intern(TyKind::Ref(false, Ty::I64));
+        let f = &mut m.fns[0];
+        for ty in [mut_ref, shared_ref] {
+            f.locals.push(LocalDecl { ty, name: None });
+        }
+        let call = |callee: Callee, args: Vec<Operand>, dest: u32| Terminator::Call {
+            callee,
+            args,
+            dest: Place::local(Local(dest)),
+            target: Some(BlockId(1)),
+            span: Span::new(0, 0),
+        };
+        let r = |l: u32| Operand::Copy(Place::local(Local(l)));
+        let five = Operand::Const(Const::Int(5), Ty::I64);
+        let with_call = |m: &FirModule, term: Terminator| {
+            let mut m = m.clone();
+            m.fns[0].blocks = vec![
+                BasicBlock {
+                    stmts: vec![],
+                    term,
+                },
+                BasicBlock {
+                    stmts: vec![assign(0, Rvalue::Use(Operand::unit()))],
+                    term: Terminator::Return,
+                },
+            ];
+            validate(&m)
+        };
+        let ok = call(Callee::MemReplace, vec![r(2), five.clone()], 1);
+        assert_eq!(with_call(&m, ok), Ok(()));
+        let ok = call(Callee::MemSwap, vec![r(2), r(2)], 0);
+        assert_eq!(with_call(&m, ok), Ok(()));
+        let shared = call(Callee::MemSwap, vec![r(3), r(2)], 0);
+        assert_eq!(
+            with_call(&m, shared),
+            Err("invalid FIR in `main`: bb0: first argument to `std.mem.swap` has type `&i64`, expected a `&mut`".into())
+        );
+        let wrong = call(Callee::MemReplace, vec![r(2), Operand::bool(true)], 1);
+        assert_eq!(
+            with_call(&m, wrong),
+            Err("invalid FIR in `main`: bb0: second argument to `std.mem.replace` has type `bool`, expected `i64`".into())
         );
     }
 

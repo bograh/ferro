@@ -1,0 +1,13 @@
+// E0301 with `std.mem`: the place must hold a value, and the new value
+// is moved in.
+type Point struct { x: int, y: int }
+
+fn main() {
+    var p = Point { x: 1, y: 2 }
+    let q = p
+    let old = std.mem.replace(&mut p, Point { x: 3, y: 4 }) // error: E0301 @ 8
+    var r = Point { x: 5, y: 6 }
+    let s = Point { x: 7, y: 8 }
+    let t = std.mem.replace(&mut r, s)
+    println("{:?} {:?} {:?}", q, t, s) // error: E0301 @ 12
+}

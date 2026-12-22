@@ -1344,6 +1344,84 @@ fn main() {}");
     }
 
     #[test]
+    fn reference_coercions() {
+        // `&mut T` to `&T`, and references to boxes to references to their
+        // contents, for functions, methods and associated functions.
+        ok("type P struct { x: int }
+impl P {
+ fn new() -> P { P { x: 0 } }
+ fn add(&mut self, o: &P) { self.x += o.x }
+ fn both(a: &P, b: &mut P) -> int { a.x + b.x }
+}
+fn read(n: &int) -> int { *n }
+fn bump(n: &mut int) { *n += 1 }
+fn f(r: &mut int, b: &Box[int], mb: &mut Box[Box[int]], p: &mut Box[P]) {
+ let _ = read(r) + read(b) + read(mb)
+ bump(mb)
+ var q = P.new()
+ q.add(p)
+ let _ = P.both(p, &mut q)
+}
+fn main() {}");
+        let with = |body: &str| {
+            codes(&format!(
+                "fn read(n: &int) -> int {{ *n }}
+fn bump(n: &mut int) {{ *n += 1 }}
+fn two(a: &int, b: &int) {{}}
+fn mix(a: &mut int, b: &int) {{}}
+fn f(r: &int, m: &mut int, b: Box[int]) {{
+{body}
+}}
+fn main() {{}}"
+            ))
+        };
+        assert_eq!(with("bump(r)"), ["E0202"]);
+        assert_eq!(with("let _ = read(b)"), ["E0202"]);
+        assert_eq!(with("let _ = read(1)"), ["E0202"]);
+        // A `&mut` passed as `&` lends shared; an explicit `&mut x` stays
+        // a mutable borrow.
+        assert_eq!(with("two(m, m)"), Vec::<&str>::new());
+        assert_eq!(with("mix(m, m)"), ["E0303"]);
+        assert_eq!(with("var x = 1\ntwo(&mut x, &x)"), ["E0303"]);
+    }
+
+    #[test]
+    fn std_mem() {
+        ok("type P struct { x: int }
+fn f(r: &mut P) -> P {
+ var a = 1
+ var b = 2
+ std.mem.swap(&mut a, &mut b)
+ let n: u8 = std.mem.replace(&mut 5, 6)
+ std.mem.replace(r, P { x: n.as_int() })
+}
+fn main() {}");
+        assert_eq!(
+            body_codes("var a = 1\nlet b = 2\nstd.mem.swap(&mut a, &b)"),
+            ["E0202"]
+        );
+        assert_eq!(
+            body_codes("var a = 1\nstd.mem.swap(&mut a, &mut a)"),
+            ["E0303"]
+        );
+        assert_eq!(
+            body_codes("let a = 1\nlet _ = std.mem.replace(&mut a, 2)"),
+            ["E0302"]
+        );
+        assert_eq!(body_codes("var a = 1\nstd.mem.replace(&mut a)"), ["E0203"]);
+        assert_eq!(body_codes("var a = 1\nstd.mem.take(&mut a)"), ["E0225"]);
+        assert_eq!(body_codes("std.fs.read(1)"), ["E0201"]);
+        assert_eq!(body_codes("let s = std"), ["E0201"]);
+        // A variable called `std` is an ordinary value.
+        assert_eq!(
+            codes(
+                "type M struct { mem: int }\nfn main() { let std = M { mem: 1 }\n let _ = std.mem }"
+            ),
+            Vec::<&str>::new()
+        );
+    }
+
+    #[test]
     fn impl_errors() {
         assert_eq!(codes("impl Nope {}\nfn main() {}"), ["E0204"]);
         assert_eq!(codes("impl int {}\nfn main() {}"), ["E0230"]);

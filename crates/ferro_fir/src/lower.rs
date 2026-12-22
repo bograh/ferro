@@ -25,7 +25,7 @@
 use std::collections::HashMap;
 
 use ferro_diag::Span;
-use ferro_sema::{Builtin, FnId, LocalId, MethodRes, Res, Tables};
+use ferro_sema::{Builtin, Coercion, FnId, LocalId, MethodRes, Res, Tables};
 use ferro_syntax::ast::{self, ExprId, ExprKind, Module, ReceiverKind};
 use ferro_syntax::{Interner, Symbol};
 
@@ -440,19 +440,40 @@ impl<'a> FnLowerer<'a> {
         self.operand(e)
     }
 
-    /// Lowers a list of operands left to right; all but the last are stable.
+    /// Lowers a list of operands left to right; all but the last are
+    /// stable. A call argument that sema converts to another reference
+    /// type is passed as a reborrow (see `reborrow`).
     fn operands(&mut self, es: &[ExprId]) -> Vec<Operand> {
         let n = es.len();
         es.iter()
             .enumerate()
             .map(|(i, &e)| {
-                if i + 1 < n {
+                if let Some(&c) = self.t.coercions.get(&e) {
+                    self.reborrow(e, c)
+                } else if i + 1 < n {
                     self.stable_operand(e)
                 } else {
                     self.operand(e)
                 }
             })
             .collect()
+    }
+
+    /// The reference argument `e` converted to the parameter type
+    /// `c.to`: a new borrow of the place `e` points to, looking through
+    /// `c.boxes` boxes. `r` becomes `&*r` (or `&mut *r`), `l: &Box[T]`
+    /// becomes `&**l`, and `&b` with `b: Box[T]` becomes `&*b`.
+    fn reborrow(&mut self, e: ExprId, c: Coercion) -> Operand {
+        let span = self.m.expr(e).span;
+        let place = match self.m.expr(e).kind {
+            ExprKind::Ref(_, a) => self.place_of(a),
+            _ => self.place_of(e).project(Proj::Deref),
+        };
+        let place = (0..c.boxes).fold(place, |p, _| p.project(Proj::Deref));
+        let (_, mutable) = self.t.tcx.pointee(c.to).expect("coerced to a reference");
+        let tmp = self.temp(c.to);
+        self.assign(&tmp, Rvalue::Ref(mutable, place), span);
+        Operand::Copy(tmp)
     }
 
     /// The arguments of `print`/`println`/`eprintln`, left to right. They
@@ -552,6 +573,15 @@ impl<'a> FnLowerer<'a> {
                 MethodRes::BoxNew => {
                     let op = self.operand(args[0]);
                     self.assign(dest, Rvalue::BoxNew(op), span);
+                }
+                MethodRes::MemSwap | MethodRes::MemReplace => {
+                    let ops = self.operands(args);
+                    let callee = if self.t.method[&e] == MethodRes::MemSwap {
+                        Callee::MemSwap
+                    } else {
+                        Callee::MemReplace
+                    };
+                    self.emit_call(dest, callee, ops, span);
                 }
                 MethodRes::BoxInner => {
                     if self.t.tcx.box_inner(self.t.ty(args[0])).is_none() {
@@ -770,9 +800,14 @@ impl<'a> FnLowerer<'a> {
 
     /// A call to a user function whose arguments are already lowered.
     fn call_fn(&mut self, dest: &Place, id: FnId, args: Vec<Operand>, span: Span) {
+        self.emit_call(dest, Callee::Fn(id.0 as usize), args, span);
+    }
+
+    /// A call that returns, continuing in a new block.
+    fn emit_call(&mut self, dest: &Place, callee: Callee, args: Vec<Operand>, span: Span) {
         let next = self.new_block();
         self.terminate(Terminator::Call {
-            callee: Callee::Fn(id.0 as usize),
+            callee,
             args,
             dest: dest.clone(),
             target: Some(next),
@@ -812,14 +847,6 @@ impl<'a> FnLowerer<'a> {
             }
             Res::Local(_) => unreachable!("calling a local is rejected by type checking"),
         };
-        let next = self.new_block();
-        self.terminate(Terminator::Call {
-            callee,
-            args,
-            dest: dest.clone(),
-            target: Some(next),
-            span,
-        });
-        self.switch_to(next);
+        self.emit_call(dest, callee, args, span);
     }
 }

@@ -226,15 +226,24 @@ impl<'c, 'a> Uses<'c, 'a> {
 
     /// The value of `e` is used. A place is read (or moved, if it isn't
     /// Copy); a place holding a reference lends what it points to, with
-    /// the reference's mutability.
+    /// the reference's mutability, or, for an argument passed as another
+    /// reference type, with that one's (`&mut T` passed as `&T` lends
+    /// it shared).
     fn value(&mut self, e: ExprId) {
         let ty = self.cx.t.ty(e);
         if let Some((_, mutable)) = self.cx.t.tcx.pointee(ty)
             && let Some(path) = self.cx.path_of(e)
         {
+            let (mutable, boxes) = match self.cx.t.coercions.get(&e) {
+                Some(c) => {
+                    let (_, to_mut) = self.cx.t.tcx.pointee(c.to).expect("coerced to a reference");
+                    (to_mut, c.boxes as usize)
+                }
+                None => (mutable, 0),
+            };
             let access = if mutable { Access::Mut } else { Access::Shared };
             let text = format!("*{}", self.cx.place_text(e));
-            self.push(path.deref(1), access, self.cx.span(e), text);
+            self.push(path.deref(1 + boxes), access, self.cx.span(e), text);
             return;
         }
         let access = if self.cx.t.tcx.is_copy(ty) {
@@ -437,8 +446,15 @@ impl<'c, 'a> Uses<'c, 'a> {
             },
             Some(MethodRes::Clone) => self.receiver(recv, Access::Shared, name),
             Some(MethodRes::Cast(_)) => self.value(recv),
-            // The receiver is a type name.
-            Some(MethodRes::Assoc(_) | MethodRes::BoxNew | MethodRes::BoxInner) | None => {}
+            // The receiver is a type name or `std.mem`.
+            Some(
+                MethodRes::Assoc(_)
+                | MethodRes::BoxNew
+                | MethodRes::BoxInner
+                | MethodRes::MemSwap
+                | MethodRes::MemReplace,
+            )
+            | None => {}
         }
     }
 }
@@ -620,6 +636,10 @@ impl AliasCheck<'_, '_> {
     }
 
     fn method_call(&mut self, e: ExprId, recv: ExprId, args: &[ExprId]) {
+        let ExprKind::MethodCall(_, name, _) = &self.cx.m.expr(e).kind else {
+            unreachable!("method_call is called on method calls")
+        };
+        let mut callee = self.cx.name(name.sym).to_string();
         let mut per_arg = vec![];
         match self.cx.t.method.get(&e).copied() {
             Some(MethodRes::Method(_)) => {
@@ -629,8 +649,11 @@ impl AliasCheck<'_, '_> {
                 per_arg.push(uses.out);
             }
             Some(MethodRes::Assoc(_)) => {}
+            Some(MethodRes::MemSwap | MethodRes::MemReplace) => {
+                callee = format!("std.mem.{callee}");
+            }
             // Casts and `.clone()` take no arguments, and variant
-            // constructors only move theirs.
+            // constructors and `Box` functions only move theirs.
             _ => return,
         }
         for &a in args {
@@ -638,11 +661,7 @@ impl AliasCheck<'_, '_> {
             uses.value(a);
             per_arg.push(uses.out);
         }
-        let ExprKind::MethodCall(_, name, _) = &self.cx.m.expr(e).kind else {
-            unreachable!("method_call is called on method calls")
-        };
-        let cx = self.cx;
-        self.check_call(cx.name(name.sym), per_arg);
+        self.check_call(&callee, per_arg);
     }
 
     /// Reports the first pair of conflicting accesses made by different

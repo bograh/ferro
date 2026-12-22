@@ -15,6 +15,7 @@ use ferro_diag::Diagnostic;
 use ferro_syntax::ast::*;
 
 use crate::check::Checker;
+use crate::expr::PlaceMut;
 use crate::{Builtin, LocalId, MethodRes, Res, Ty};
 
 /// Where a type is written, for the E0310 checks.
@@ -149,10 +150,18 @@ impl Checker<'_> {
                 self.escapes_in_all(args, is_call)
             }
             ExprKind::MethodCall(recv, _, args) => {
-                let is_call = matches!(
-                    self.t.method.get(&e),
-                    Some(MethodRes::Method(_) | MethodRes::Assoc(_))
-                );
+                // A call that didn't resolve (`std.mem.take`) is reported
+                // already; its `&` arguments aren't reported again.
+                let is_call = !self.t.variant.contains_key(&e)
+                    && matches!(
+                        self.t.method.get(&e),
+                        None | Some(
+                            MethodRes::Method(_)
+                                | MethodRes::Assoc(_)
+                                | MethodRes::MemSwap
+                                | MethodRes::MemReplace
+                        )
+                    );
                 self.escapes_in(*recv, false) | self.escapes_in_all(args, is_call)
             }
             ExprKind::Tuple(elems) => {
@@ -333,9 +342,16 @@ impl MoveCheck<'_, '_> {
             ExprKind::Field(base, _) | ExprKind::TupleField(base, _, _) | ExprKind::Deref(base) => {
                 if self.through_ref(e) {
                     let msg = format!("cannot move out of `{text}`, which is behind a reference");
+                    let behind_mut =
+                        matches!(self.cx.place_mutability(e), PlaceMut::BehindRef(true));
+                    let hint = if behind_mut && !suggest_ref_match {
+                        replace_hint(&text)
+                    } else {
+                        borrow_hint(&text, suggest_ref_match)
+                    };
                     Diagnostic::error("E0305", msg)
                         .primary(span, format!("moves a `{ty}` out of a borrowed value"))
-                        .hint(borrow_hint(&text, suggest_ref_match))
+                        .hint(hint)
                 } else if let ExprKind::Deref(base) = self.cx.m.expr(e).kind
                     && self.rooted_in_variable(e)
                 {
@@ -347,7 +363,7 @@ impl MoveCheck<'_, '_> {
                         )
                     } else {
                         format!(
-                            "take the value out with `Box.into_inner({base_text})`, or copy it with `({text}).clone()`"
+                            "take the value out with `Box.into_inner({base_text})`, swap it out with `std.mem.replace(&mut {text}, new_value)`, or copy it with `({text}).clone()`"
                         )
                     };
                     Diagnostic::error("E0306", msg)
@@ -364,7 +380,7 @@ impl MoveCheck<'_, '_> {
                         borrow_hint(&text, true)
                     } else {
                         format!(
-                            "copy it with `{text}.clone()`, or take `{base_text}` apart with a pattern (`let` or `match`)"
+                            "swap it out with `std.mem.replace(&mut {text}, new_value)`, copy it with `{text}.clone()`, or take `{base_text}` apart with a pattern (`let` or `match`)"
                         )
                     };
                     Diagnostic::error("E0306", msg)
@@ -573,6 +589,21 @@ impl MoveCheck<'_, '_> {
         for s in subs {
             self.pat_bindings(s);
         }
+    }
+}
+
+/// The hint for a move out of `text`, which is behind a `&mut`
+/// reference: swap a new value in with `std.mem.replace`, or copy it. For
+/// `*r` with `r` a variable, the reference `r` itself is passed.
+fn replace_hint(text: &str) -> String {
+    let is_name = |r: &&str| r.chars().all(|c| c.is_alphanumeric() || c == '_');
+    match text.strip_prefix('*').filter(is_name) {
+        Some(r) => format!(
+            "swap it out with `std.mem.replace({r}, new_value)`, or copy it with `{r}.clone()`"
+        ),
+        None => format!(
+            "swap it out with `std.mem.replace(&mut {text}, new_value)`, or copy it with `{text}.clone()`"
+        ),
     }
 }
 

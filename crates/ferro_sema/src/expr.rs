@@ -9,7 +9,13 @@ use ferro_syntax::ast::*;
 use crate::LocalId;
 use crate::check::{Checker, LoopCx, LoopKind};
 use crate::format::parse_format;
-use crate::{Builtin, FmtPiece, MethodRes, Res, Ty, TyKind};
+use crate::{Builtin, Coercion, FmtPiece, MethodRes, Res, Ty, TyKind};
+
+/// The functions of `std`, for hints.
+const STD_FNS: &str = "call its functions by their full path: `std.mem.swap(&mut a, &mut b)`, `std.mem.replace(&mut place, value)`";
+
+/// The functions of `std.mem`, for hints.
+const STD_MEM_FNS: &str = "`swap(&mut a, &mut b)` and `replace(&mut place, value)`";
 
 /// See `Checker::place_mutability`.
 pub(crate) enum PlaceMut {
@@ -751,6 +757,7 @@ impl Checker<'_> {
                 let msg = format!("cannot find value `{}` in this scope", self.name(sym));
                 let d = Diagnostic::error("E0201", msg).primary(span, "not found in this scope");
                 let d = self.variant_hint(d, sym);
+                let d = self.std_hint(d, sym);
                 self.err(d);
                 Ty::ERROR
             }
@@ -785,6 +792,7 @@ impl Checker<'_> {
                 let msg = format!("cannot find function `{}` in this scope", self.name(sym));
                 let d = Diagnostic::error("E0201", msg).primary(span, "not found in this scope");
                 let d = self.variant_hint(d, sym);
+                let d = self.std_hint(d, sym);
                 self.err(d);
                 Ty::ERROR
             }
@@ -823,13 +831,64 @@ impl Checker<'_> {
         for (i, a) in args.iter().enumerate() {
             match params.get(i) {
                 Some(&p) => {
-                    self.expect(*a, p);
+                    self.expect_arg(*a, p);
                 }
                 None => {
                     self.expr(*a);
                 }
             }
         }
+    }
+
+    /// Checks call argument `a` against parameter type `param`. A
+    /// reference argument may be passed as a different reference type
+    /// (see `ref_coercion`); the conversion is recorded for lowering.
+    fn expect_arg(&mut self, a: ExprId, param: Ty) -> Ty {
+        let ty = self.expr_with(a, Some(param));
+        if let Some(boxes) = self.ref_coercion(ty, param, false) {
+            self.t.coercions.insert(a, Coercion { boxes, to: param });
+            return ty;
+        }
+        if self.ref_coercion(ty, param, true).is_some() {
+            let span = self.span(a);
+            let msg = format!(
+                "expected `{}`, found `{}`",
+                self.ty_name(param),
+                self.ty_name(ty)
+            );
+            self.err(
+                Diagnostic::error("E0202", "mismatched types")
+                    .primary(span, msg)
+                    .hint("a `&` reference only allows reading, so it can't be passed as `&mut`; borrow with `&mut` instead"),
+            );
+            return ty;
+        }
+        let span = self.span(a);
+        self.coerce(ty, param, span);
+        ty
+    }
+
+    /// If a value of reference type `found` can be passed where the
+    /// reference type `expected` is wanted, the number of boxes to look
+    /// through: `&mut T` becomes `&T`, and a reference to a box becomes a
+    /// reference to its contents (`&Box[T]` to `&T`, `&mut Box[T]` to
+    /// `&mut T` or `&T`), through any number of boxes. With
+    /// `ignore_mutability`, also `&T` to `&mut T`, for the error message.
+    fn ref_coercion(&self, found: Ty, expected: Ty, ignore_mutability: bool) -> Option<u32> {
+        if found == expected {
+            return None;
+        }
+        let (mut inner, from_mut) = self.t.tcx.pointee(found)?;
+        let (target, to_mut) = self.t.tcx.pointee(expected)?;
+        if to_mut && !from_mut && !ignore_mutability {
+            return None;
+        }
+        let mut boxes = 0;
+        while inner != target {
+            inner = self.t.tcx.box_inner(inner)?;
+            boxes += 1;
+        }
+        Some(boxes)
     }
 
     /// Adds "did you mean `E.V`?" when some enum has a variant named `sym`.
@@ -952,6 +1011,9 @@ impl Checker<'_> {
         args: &[ExprId],
         expected: Option<Ty>,
     ) -> Ty {
+        if let Some(module) = self.std_module(recv) {
+            return self.std_call(e, recv, module, name, args, expected);
+        }
         if self.is_box_name(recv) {
             self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
             return self.box_call(e, name, args, expected);
@@ -1093,6 +1155,141 @@ impl Checker<'_> {
                 }
             },
         }
+    }
+
+    /// If `e` is `std.m` (and `std` isn't a variable), the module name
+    /// `m`. `std` isn't a value: its functions are only called by their
+    /// full path, `std.mem.swap(...)`.
+    fn std_module(&self, e: ExprId) -> Option<Ident> {
+        let ExprKind::Field(base, module) = self.m.expr(e).kind else {
+            return None;
+        };
+        let ExprKind::Name(sym) = self.m.expr(base).kind else {
+            return None;
+        };
+        let is_std = self.name(sym) == "std" && self.lookup(sym).is_none();
+        is_std.then_some(module)
+    }
+
+    /// Adds a hint about how `std` is used when an unknown name is `std`.
+    fn std_hint(&self, d: Diagnostic, sym: Symbol) -> Diagnostic {
+        if self.name(sym) == "std" {
+            d.hint(format!("`std` can't be used on its own; {STD_FNS}"))
+        } else {
+            d
+        }
+    }
+
+    /// `std.module.name(args)`. Only `std.mem` exists.
+    fn std_call(
+        &mut self,
+        e: ExprId,
+        recv: ExprId,
+        module: Ident,
+        name: Ident,
+        args: &[ExprId],
+        expected: Option<Ty>,
+    ) -> Ty {
+        self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
+        if let ExprKind::Field(base, _) = self.m.expr(recv).kind {
+            self.t.expr_ty[base.0 as usize] = Ty::UNIT;
+        }
+        if self.name(module.sym) != "mem" {
+            self.check_args_only(args);
+            let msg = format!("cannot find module `std.{}`", self.name(module.sym));
+            self.err(
+                Diagnostic::error("E0201", msg)
+                    .primary(module.span, "not found in `std`")
+                    .hint(format!(
+                        "the only module of `std` so far is `std.mem`; {STD_FNS}"
+                    )),
+            );
+            return Ty::ERROR;
+        }
+        self.mem_call(e, name, args, expected)
+    }
+
+    /// `std.mem.swap(&mut a, &mut b)` or `std.mem.replace(&mut a, v)`.
+    /// The value type `T` comes from the first argument, which must be a
+    /// `&mut T`; the second is a `&mut T` for `swap` and a `T` for
+    /// `replace`, which returns a `T`.
+    fn mem_call(&mut self, e: ExprId, name: Ident, args: &[ExprId], expected: Option<Ty>) -> Ty {
+        let method = self.name(name.sym).to_string();
+        let res = match method.as_str() {
+            "swap" => MethodRes::MemSwap,
+            "replace" => MethodRes::MemReplace,
+            _ => {
+                self.check_args_only(args);
+                let msg = format!("cannot find function `std.mem.{method}`");
+                let hint = if method == "take" {
+                    "`std.mem.take` is planned: it comes with `String`, `Vec` and `Option`. Use `std.mem.replace(&mut place, new_value)` for now".to_string()
+                } else {
+                    format!("`std.mem` has {STD_MEM_FNS}")
+                };
+                self.err(
+                    Diagnostic::error("E0225", msg)
+                        .primary(name.span, "not found in `std.mem`")
+                        .hint(hint),
+                );
+                return Ty::ERROR;
+            }
+        };
+        // Recorded even if the arguments are wrong, so that `&mut` in them
+        // counts as a call argument (E0310).
+        self.t.method.insert(e, res);
+        let result = |value: Ty| {
+            if res == MethodRes::MemSwap {
+                Ty::UNIT
+            } else {
+                value
+            }
+        };
+        if args.len() != 2 {
+            self.check_args_only(args);
+            let msg = format!(
+                "function `std.mem.{method}` takes 2 argument(s) but {} were supplied",
+                args.len()
+            );
+            let span = self.span(e);
+            self.err(Diagnostic::error("E0203", msg).primary(span, ""));
+            return result(Ty::ERROR);
+        }
+        // `std.mem.replace(&mut x, 1)` where a `u8` is expected: `x` is one.
+        let hint = expected
+            .filter(|t| res == MethodRes::MemReplace && !matches!(*t, Ty::ERROR | Ty::NEVER))
+            .map(|t| self.t.tcx.intern(TyKind::Ref(true, t)));
+        let first = self.expr_with(args[0], hint);
+        let value_ty = match self.t.tcx.pointee(first) {
+            Some((t, true)) => t,
+            _ if matches!(first, Ty::ERROR | Ty::NEVER) => Ty::ERROR,
+            found => {
+                let span = self.span(args[0]);
+                let wanted = match found {
+                    Some((t, false)) => format!("&mut {}", self.ty_name(t)),
+                    _ => "&mut _".to_string(),
+                };
+                let msg = format!("expected `{wanted}`, found `{}`", self.ty_name(first));
+                self.err(
+                    Diagnostic::error("E0202", "mismatched types")
+                        .primary(span, msg)
+                        .hint(format!(
+                            "`std.mem.{method}` changes the value, so it needs a mutable borrow: `&mut x`"
+                        )),
+                );
+                Ty::ERROR
+            }
+        };
+        if value_ty == Ty::ERROR {
+            self.expr(args[1]);
+            return result(Ty::ERROR);
+        }
+        if res == MethodRes::MemSwap {
+            let param = self.t.tcx.intern(TyKind::Ref(true, value_ty));
+            self.expect_arg(args[1], param);
+        } else {
+            self.expect(args[1], value_ty);
+        }
+        result(value_ty)
     }
 
     /// `Type.f(args)`: an associated function call.

@@ -391,6 +391,24 @@ impl FnGen<'_> {
                             self.loc(*span)
                         );
                     }
+                    // A bitwise exchange: both values stay owned, by the
+                    // other place.
+                    Callee::MemSwap => {
+                        let (a, b) = (self.operand(&args[0]), self.operand(&args[1]));
+                        let value_ty = self.m.tcx.deref_target(self.ty(&args[0]));
+                        let c_ty = c_type(self.m, value_ty.expect("checked by validate"));
+                        let _ = writeln!(
+                            self.out,
+                            "    {{ {c_ty} ferro_tmp = *{a}; *{a} = *{b}; *{b} = ferro_tmp; }}"
+                        );
+                        let _ = writeln!(self.out, "    {} = 0;", self.place(dest));
+                    }
+                    // The old value moves to `dest`, so it isn't dropped.
+                    Callee::MemReplace => {
+                        let (a, v) = (self.operand(&args[0]), self.operand(&args[1]));
+                        let _ = writeln!(self.out, "    {} = *{a};", self.place(dest));
+                        let _ = writeln!(self.out, "    *{a} = {v};");
+                    }
                 }
                 if let Some(t) = target {
                     let _ = writeln!(self.out, "    goto bb{};", t.0);

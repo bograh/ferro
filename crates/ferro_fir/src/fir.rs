@@ -149,6 +149,13 @@ pub enum Callee {
     Panic {
         message: String,
     },
+    /// `std.mem.swap(a, b)`: exchanges the values behind the two `&mut T`
+    /// arguments. Nothing is dropped.
+    MemSwap,
+    /// `std.mem.replace(dest, v)`: the result is the value behind the
+    /// `&mut T` argument `dest`, which is then overwritten with `v`
+    /// without being dropped.
+    MemReplace,
 }
 
 #[derive(Clone, Debug)]

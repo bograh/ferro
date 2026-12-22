@@ -17,7 +17,7 @@ fn main() {
 - **Reading.** `*b` reads the value if its type is Copy (scalars and tuples of them).
 - **Writing.** `*b = v` and `*b += v` change the value in place. As with fields, this needs `var b`, or a box reached through a `&mut` reference.
 - **Taking the value out.** `Box.into_inner(b)` moves the value out and frees the box. The box `b` moves into the call, so it can't be used afterwards (E0301).
-- **Moving out with `*`.** Moving a struct, enum or box out of a box with `*b` is E0306. Use `Box.into_inner(b)`, or copy it with `(*b).clone()`.
+- **Moving out with `*`.** Moving a struct, enum or box out of a box with `*b` is E0306. Use `Box.into_inner(b)`, swap another value in with `std.mem.replace(&mut *b, v)` (see [Swapping and replacing values](10-ownership.md#swapping-and-replacing-values)), or copy it with `(*b).clone()`.
 - **Printing.** `{}` and `{:?}` print the value inside the box, as in Rust.
 
 The type in a `let` annotation flows into `Box.new`: `let b: Box[u8] = Box.new(200)` boxes a `u8`.
@@ -51,7 +51,7 @@ fn main() {
 
 A method that takes `self` by value can't be called on a box: that would move the value out of it (E0306). Write `Box.into_inner(b).method()`.
 
-To pass the value in a box to a function that takes `&T`, write `&*b`, or `&**r` for `r: &Box[T]`. Automatic conversion from `&Box[T]` to `&T` is *planned*.
+A box can be passed where a reference to its contents is expected: `&b` (with `b: Box[T]`) or a `r: &Box[T]` can be passed to a `&T` parameter, and `&mut b` to a `&mut T` parameter. See [Passing references to functions](10-ownership.md#passing-references-to-functions).
 
 ## Recursive types
 
@@ -65,7 +65,7 @@ type List enum {
 
 fn sum(l: &List) -> int {
     match l {
-        Cons(head, tail) => head + sum(&**tail)
+        Cons(head, tail) => head + sum(tail)    // `tail` is a `&Box[List]`
         Nil => 0
     }
 }
@@ -93,6 +93,79 @@ impl Tree {
     }
 }
 ```
+
+## A binary search tree
+
+Putting it together: a tree that is built by value, changed in place, and read through references.
+
+```ferro
+type Tree enum {
+    Leaf
+    Node(left: Box[Tree], val: int, right: Box[Tree])
+}
+
+// Takes the tree and returns a new one that holds `v`.
+fn insert(t: Tree, v: int) -> Tree {
+    match t {
+        Leaf => Node(Box.new(Leaf), v, Box.new(Leaf))
+        Node(l, x, r) => {
+            if v < x {
+                Node(Box.new(insert(Box.into_inner(l), v)), x, r)
+            } else {
+                Node(l, x, Box.new(insert(Box.into_inner(r), v)))
+            }
+        }
+    }
+}
+
+// The same, in place: the tree is moved out from behind `t`, and the new
+// one is put back.
+fn insert_at(t: &mut Tree, v: int) {
+    let old = std.mem.replace(t, Leaf)
+    *t = insert(old, v)
+}
+
+fn contains(t: &Tree, v: int) -> bool {
+    match t {
+        Leaf => false
+        Node(l, x, r) => {
+            if v < x {
+                contains(l, v)      // `l` is a `&Box[Tree]`, passed as `&Tree`
+            } else if v > x {
+                contains(r, v)
+            } else {
+                true
+            }
+        }
+    }
+}
+
+fn walk(t: &Tree) {
+    match t {
+        Leaf => {}
+        Node(l, v, r) => {
+            walk(l)
+            print("{} ", v)
+            walk(r)
+        }
+    }
+}
+
+fn main() {
+    var t = Tree.Leaf
+    t = insert(t, 5)
+    t = insert(t, 2)
+    insert_at(&mut t, 8)
+    let copy = t.clone()          // a deep copy: every node is new
+    insert_at(&mut t, 1)
+    walk(&t)                      // 1 2 5 8
+    println("")
+    println("{} {}", contains(&t, 1), contains(&copy, 1))   // true false
+    println("{:?}", copy)         // Node(Node(Leaf, 2, Leaf), 5, Node(Leaf, 8, Leaf))
+}
+```
+
+When the tree is dropped at the end of `main`, every node is freed with it. [`tests/run/bintree.fe`](../../tests/run/bintree.fe) is a longer version of this program.
 
 ## Patterns and boxes
 

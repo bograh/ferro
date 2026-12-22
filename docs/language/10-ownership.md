@@ -2,7 +2,7 @@
 
 Ferro manages memory without a garbage collector, the way Rust does: every value has one owner, and other code can *borrow* it through a reference. Unlike Rust, Ferro has no lifetimes. References can't be stored or returned, so a reference never outlives the call or `match` that made it.
 
-This chapter covers moves, `.clone()`, references, the aliasing rules, and drops, which free memory when its owner goes away. Boxes, the values that own heap memory, have [their own chapter](11-boxes.md).
+This chapter covers moves, `.clone()`, references, the aliasing rules, `std.mem.swap` and `std.mem.replace`, and drops, which free memory when its owner goes away. Boxes, the values that own heap memory, have [their own chapter](11-boxes.md).
 
 ## Moves
 
@@ -86,7 +86,11 @@ fn split(l: Line) -> Point {
 }
 ```
 
-To get the field anyway, copy it with `.clone()`, or take the whole value apart with a pattern: `let Line { a, b } = l` moves `l` and gives you both fields.
+To get the field anyway, there are three ways:
+
+- swap another value in with [`std.mem.replace`](#swapping-and-replacing-values): `let a = std.mem.replace(&mut l.a, Point { x: 0, y: 0 })`. This also works through a `&mut` reference;
+- copy it with `.clone()`;
+- take the whole value apart with a pattern: `let Line { a, b } = l` moves `l` and gives you both fields.
 
 A method that takes `self` by value moves its receiver, so it can't be called through a reference either (E0305). Call it on a copy: `r.clone().into_pair()`.
 
@@ -105,7 +109,7 @@ match s {
 
 After this `match`, `s` may have moved, so using it is E0301. If no arm binds a struct or enum by value, the value is left as it was and can be used afterwards. Matching on a reference never moves: its bindings are references (see [Matching on references](#matching-on-references)).
 
-A pattern can only take apart a whole variable, or a value computed on the spot such as a function result. Matching on a field (`match l.a`) with a pattern that would move is E0306, and matching on `*r` is E0305. Match on `&l.a` or `r` instead to bind references.
+A pattern can only take apart a whole variable, or a value computed on the spot such as a function result. Matching on a field (`match l.a`) with a pattern that would move is E0306, and matching on `*r` is E0305. Match on `&l.a` or `r` instead to bind references, or take the value out first: `match std.mem.replace(r, Shape.Empty) { ... }` (see [Swapping and replacing values](#swapping-and-replacing-values)).
 
 A `while let` that moves its value needs a new one before the next iteration:
 
@@ -187,7 +191,46 @@ fn move_point(p: &mut Point, dx: int) {
 }
 ```
 
-A `&mut T` parameter can be passed on to another function that takes `&mut T`, and it can call both `&self` and `&mut self` methods. A `&T` can only call `&self` methods.
+A `&mut T` parameter can be passed on to another function that takes `&mut T` or `&T`, and it can call both `&self` and `&mut self` methods. A `&T` can only call `&self` methods.
+
+### Passing references to functions
+
+Where a function, method or associated function takes `&T` or `&mut T`, an argument that is another kind of reference is converted automatically, as long as the conversion gives no more access than the argument had:
+
+| Argument | Can be passed as |
+|---|---|
+| `&mut T` | `&T` |
+| `&Box[T]` | `&T` |
+| `&mut Box[T]` | `&mut T` or `&T` |
+
+The box rows work through any number of boxes: a `&Box[Box[T]]` can be passed as `&T`. A `&T` can never be passed as `&mut T` (E0202).
+
+This is what makes recursive functions over [boxed trees](11-boxes.md#recursive-types) read naturally. Matching on a `&Tree` binds the subtrees as `&Box[Tree]` references, and they can be passed straight back to the function:
+
+```ferro
+type Tree enum {
+    Leaf
+    Node(left: Box[Tree], val: int, right: Box[Tree])
+}
+
+fn sum(t: &Tree) -> int {
+    match t {
+        Leaf => 0
+        Node(l, v, r) => sum(l) + v + sum(r)    // `l` and `r` are `&Box[Tree]`
+    }
+}
+
+fn show(p: &Point) { ... }
+
+fn grow(p: &mut Point, b: Box[Tree]) {
+    show(p)                // `&mut Point` passed as `&Point`
+    println("{}", sum(&b)) // `&Box[Tree]` passed as `&Tree`
+}
+```
+
+A converted argument is a new borrow of what the reference points to, of the kind the parameter asks for: passing `p: &mut Point` as `&Point` borrows `*p` shared for the call, so `show_both(p, p)` with two `&Point` parameters is fine. An explicit `&mut x` is a mutable borrow wherever it is passed, so `show_both(&mut x, &x)` is E0303; write `&x` when the call only reads.
+
+The conversions apply to call arguments only. Elsewhere, such as the value matched by `match`, write the borrow you need: `match &*b` or `match &**r`. Method receivers need no conversion: they already look through references and boxes.
 
 ### Mutable borrows need a mutable place
 
@@ -207,8 +250,6 @@ fn read_only(p: &Point, n: &mut int) {
 The parameter `n` itself can't be reassigned, because parameters are never `var`, but what it points to can be changed.
 
 A value that isn't a place, such as `&5` or `&mut f()`, borrows a temporary that lives until the end of the call.
-
-There is no automatic conversion from `&mut T` to `&T` for arguments yet. To pass a `&mut T` parameter `r` where `&T` is expected, write `&*r`.
 
 ### Printing references
 
@@ -255,7 +296,7 @@ The same happens when the value matched is already a reference, such as a `&self
 
 A `&mut` reference is the only way to reach its place while it exists, and the place behind a `&` reference doesn't change while it exists. These are Rust's borrowing rules. Since references in Ferro live only for one call or one `match` arm, the compiler checks them without lifetimes, in two places.
 
-Two places *overlap* when one is part of the other: `p` and `p.x` overlap, `p.x` and `p.y` don't, and `r.x` (with `r: &Point`) is part of `*r`. A reference passed as an argument borrows what it points to, with its own mutability.
+Two places *overlap* when one is part of the other: `p` and `p.x` overlap, `p.x` and `p.y` don't, and `r.x` (with `r: &Point`) is part of `*r`. A reference passed as an argument borrows what it points to, with its own mutability, or with the parameter's if it is [converted](#passing-references-to-functions): a `&mut` passed as `&T` borrows shared.
 
 ### Within one call (E0303)
 
@@ -279,7 +320,7 @@ grow(&mut p, p.x)              // error[E0303]: `p.x` is read while `p` is borro
 This covers functions, methods, associated functions and built-ins:
 
 - **Receivers.** A method's `self` is its first argument, so `a.absorb(&mut a)` and `a.take_from(&a)` (with `&mut self`) are E0303. The other arguments may still read the receiver, because they are evaluated before the method borrows it: `p.set_x(p.x + 1)` is fine.
-- **`&mut` parameters.** Passing the same `&mut` reference twice is E0303: `swap(r, r)`.
+- **`&mut` parameters.** Passing the same `&mut` reference twice as `&mut` is E0303: `swap(r, r)`. Passing it twice as `&T` is fine.
 - **Printing.** `print`, `println` and `eprintln` borrow their arguments, so `println("{:?} {}", p, { p = q; 1 })` is E0303: `p` would be printed after it changed.
 - **Nested calls.** A borrow made inside a nested call ends when that call returns, because no function returns a reference. `add(bump(&mut n), &mut n)` is fine: `bump` is done with `n` before the second argument borrows it. Order matters the other way round: in `add(&mut n, bump(&mut n))`, the first borrow is still live when `bump` runs.
 
@@ -324,6 +365,52 @@ t = Tree.Leaf                  // fine: the arm is over
 ```
 
 The check is conservative: the whole matched place is borrowed, not just the part a binding points to. Arms whose bindings are all copies (scalar fields) don't borrow anything, so they may change the matched place. With `&` bindings, reading the matched place, borrowing it `&` again and printing it are all fine.
+
+## Swapping and replacing values
+
+Only whole variables move, so a struct can't be moved out of a field, out of a box, or out from behind a `&mut` reference. Two functions move such values by leaving another valid value in their place:
+
+- `std.mem.swap(&mut a, &mut b)` exchanges two values of the same type.
+- `std.mem.replace(&mut place, value)` puts `value` in `place` and returns the value that was there.
+
+```ferro
+type Named struct {
+    id: int
+    at: Box[Point]
+}
+
+fn main() {
+    var x = 1
+    var y = 2
+    std.mem.swap(&mut x, &mut y)                                  // x is 2, y is 1
+
+    var n = Named { id: 1, at: Box.new(Point { x: 3, y: 4 }) }
+    let at = std.mem.replace(&mut n.at, Box.new(Point { x: 0, y: 0 }))
+    println("{:?} {:?}", at, n)   // Point { x: 3, y: 4 } Named { id: 1, at: Point { x: 0, y: 0 } }
+}
+```
+
+Through a `&mut` parameter, `replace` takes the whole value out, so it can be rebuilt and put back:
+
+```ferro
+type List enum {
+    Cons(head: int, tail: Box[List])
+    Nil
+}
+
+fn push_front(l: &mut List, v: int) {
+    let old = std.mem.replace(l, List.Nil)
+    *l = List.Cons(v, Box.new(old))
+}
+```
+
+Nothing is dropped by either function: values only change places. The value `replace` returns is dropped like any other if you don't keep it, so `std.mem.replace(&mut n.at, b)` on a line of its own frees the old box.
+
+The type `T` comes from the first argument, which must be a `&mut T` (E0202 for a `&T` or a value, E0302 for a place that isn't mutable). The second argument of `swap` is converted like any [reference argument](#passing-references-to-functions), so `std.mem.swap(&mut point, &mut boxed_point)` works.
+
+Both are calls, so the [aliasing rules](#within-one-call-e0303) apply: the two arguments can't overlap. `std.mem.swap(&mut a, &mut a)` and `std.mem.replace(&mut p, p)` are E0303, while `std.mem.swap(&mut p.x, &mut p.y)` swaps two different fields.
+
+`std` is not a module you can use on its own: its functions are always called by their full path. `std` by itself is E0201, and so is a module other than `std.mem`. A function that `std.mem` doesn't have is E0225. `std.mem.take`, which leaves an empty value behind, is *planned* along with `String`, `Vec` and `Option` (Plan 4).
 
 ## Drops
 

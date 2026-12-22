@@ -137,6 +137,8 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
                         format!("{kind}[{} pieces]", pieces.len())
                     }
                     Callee::Panic { message } => format!("panic[{message:?}]"),
+                    Callee::MemSwap => "std.mem.swap".to_string(),
+                    Callee::MemReplace => "std.mem.replace".to_string(),
                 };
                 let target = target.map(|t| format!(" -> bb{}", t.0)).unwrap_or_default();
                 format!("{} = {}({}){}", place(dest), name, args.join(", "), target)
@@ -571,6 +573,59 @@ fn f(_1: Box[i64], _2: (Box[i64], Box[i64])) -> i64 {
 }
 ";
         assert_eq!(pretty_fn(&m, &m.fns[0]), expected);
+    }
+
+    #[test]
+    fn coercions_and_std_mem() {
+        let src = "fn read(n: &int) -> int { *n }
+fn f(r: &mut Box[int], b: Box[int]) -> int {
+    var c = b
+    std.mem.swap(r, &mut c)
+    let old = std.mem.replace(&mut c, Box.new(1))
+    read(r) + read(&old)
+}
+fn main() {}";
+        // A converted argument is a new borrow of the place it points to
+        // (`&**r`, `&*old`); `std.mem` functions are calls.
+        let m = lower(src);
+        let expected = "\
+fn f(_1: &mut Box[i64], _2: Box[i64]) -> i64 {
+    let _3: Box[i64] // c
+    let _4: ()
+    let _5: &mut Box[i64]
+    let _6: &mut Box[i64]
+    let _7: Box[i64] // old
+    let _8: &mut Box[i64]
+    let _9: Box[i64]
+    let _10: i64
+    let _11: &i64
+    let _12: i64
+    let _13: &i64
+  bb0:
+    _3 = move _2
+    _5 = _1
+    _6 = &mut _3
+    _4 = std.mem.swap(_5, _6) -> bb1
+  bb1:
+    _8 = &mut _3
+    _9 = box_new(1)
+    _7 = std.mem.replace(_8, move _9) -> bb2
+  bb2:
+    drop _9
+    _11 = &(*(*_1))
+    _10 = read(_11) -> bb3
+  bb3:
+    _13 = &(*_7)
+    _12 = read(_13) -> bb4
+  bb4:
+    _0 = _10 + _12
+    drop _7
+    drop _3
+    drop _2
+    return
+}
+";
+        assert_eq!(pretty_fn(&m, &m.fns[1]), expected);
     }
 
     #[test]

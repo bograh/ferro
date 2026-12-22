@@ -73,6 +73,24 @@ pub enum MethodRes {
     /// `Box.into_inner(b)`: moves the contents out of box `b` and frees
     /// the box.
     BoxInner,
+    /// `std.mem.swap(a, b)`: exchanges the values behind two `&mut T`.
+    MemSwap,
+    /// `std.mem.replace(dest, v)`: stores `v` behind the `&mut T` `dest`
+    /// and returns the value that was there.
+    MemReplace,
+}
+
+/// An argument whose reference type is converted to the parameter's:
+/// `&mut T` to `&T`, and through boxes, `&Box[T]` to `&T` and
+/// `&mut Box[T]` to `&mut T` or `&T`. The argument is passed as a
+/// reborrow of the place it points to, with `boxes` more dereferences:
+/// `&*r`, `&**l` for `l: &Box[T]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Coercion {
+    /// How many boxes to look through after the reference.
+    pub boxes: u32,
+    /// The parameter type: `&T` or `&mut T`.
+    pub to: Ty,
 }
 
 #[derive(Clone, Debug)]
@@ -125,6 +143,9 @@ pub struct Tables {
     pub pat_variant: HashMap<PatId, u32>,
     /// The local introduced by each binding pattern.
     pub pat_local: HashMap<PatId, LocalId>,
+    /// Call arguments that are passed as a different reference type, by
+    /// the argument expression.
+    pub coercions: HashMap<ExprId, Coercion>,
     /// Parsed format string of each `print`/`println`/`eprintln` call, keyed by the call.
     pub fmt: HashMap<ExprId, Vec<FmtPiece>>,
     pub main_fn: Option<FnId>,
