@@ -1,0 +1,227 @@
+// Moves: structs, enums and non-Copy tuples move; scalars, references and
+// tuples of them copy. `.clone()` makes a copy of anything.
+type Point struct {
+    x: int
+    y: int
+}
+
+type Named struct {
+    name: char
+    at: Point
+}
+
+type Shape enum {
+    Circle(center: Point, r: int)
+    Seg(a: Point, b: Point)
+    Empty
+}
+
+type State enum {
+    Running(steps: Point)
+    Done(total: int)
+}
+
+impl Point {
+    fn new(x: int, y: int) -> Point {
+        Point { x, y }
+    }
+
+    fn sum(&self) -> int {
+        self.x + self.y
+    }
+
+    // Takes `self` by value: the receiver is moved into the call.
+    fn into_pair(self) -> (int, int) {
+        (self.x, self.y)
+    }
+
+    fn moved_by(self, d: int) -> Point {
+        Point { x: self.x + d, y: self.y + d }
+    }
+}
+
+fn show(p: Point) {
+    println("show {:?}", p)
+}
+
+// Moves its parameter out again.
+fn pass(p: Point) -> Point {
+    p
+}
+
+fn make(n: int) -> Named {
+    Named { name: 'n', at: Point.new(n, n) }
+}
+
+fn step(s: State) -> State {
+    match s {
+        Running(p) if p.x >= 3 => Done(p.sum())
+        Running(p) => Running(p.moved_by(1))
+        Done(t) => Done(t)
+    }
+}
+
+fn area(s: &Shape) -> int {
+    match s {
+        Circle(_, r) => 3 * r * r
+        Seg(a, b) => (b.x - a.x) * (b.y - a.y)
+        Empty => 0
+    }
+}
+
+fn main() {
+    // Into and out of functions.
+    let p = Point.new(1, 2)
+    let q = pass(p)
+    show(q)
+    let n = make(5)
+    let m = n
+    println("{:?}", m)
+
+    // A `var` can be given a new value after a move.
+    var v = Point.new(3, 4)
+    show(v)
+    v = Point.new(5, 6)
+    println("{:?}", v)
+    var i = 0
+    while i < 2 {
+        let fresh = Point.new(i, i)
+        v = fresh
+        show(v)
+        v = Point.new(-i, -i)
+        i += 1
+    }
+    println("{:?}", v)
+    // A move in a loop that is left right after it.
+    let once = Point.new(4, 0)
+    loop {
+        show(once)
+        break
+    }
+    // The receiver is moved before the arguments run, so `eo` can be
+    // given a new value in them.
+    var eo = Point.new(1, 1)
+    let got = eo.moved_by({
+        eo = Point.new(2, 2)
+        10
+    })
+    println("{:?} {:?}", got, eo)
+
+    // Moved on one path, used only on the other.
+    let c = Point.new(7, 8)
+    if v.x < 0 {
+        show(c)
+    } else {
+        println("kept {:?}", c)
+    }
+    let d = Point.new(9, 9)
+    if v.x > 0 {
+        show(d)
+        return
+    }
+    println("still have {:?}", d)
+
+    // Arms that bind by value consume the scrutinee; others don't.
+    let s = Shape.Circle(Point.new(1, 1), 2)
+    match s {
+        Circle(_, r) => println("radius {}", r)
+        Seg(_, _) => println("segment")
+        Empty => {}
+    }
+    println("{:?} {}", s, area(&s))
+    let s2 = Shape.Seg(Point.new(0, 0), Point.new(2, 3))
+    let first = match s2 {
+        Seg(a, Point { x, .. }) => a.moved_by(x)
+        Circle(c, _) => c
+        Empty => Point.new(0, 0)
+    }
+    println("{:?}", first)
+
+    // `if let` and `while let` that move.
+    let e = Shape.Circle(Point.new(4, 4), 1)
+    if let Circle(center, _) = e {
+        show(center)
+    }
+    var st = State.Running(Point.new(0, 1))
+    while let Running(p) = st {
+        println("at {:?}", p)
+        st = step(Running(p))
+    }
+    println("{:?}", st)
+    println("{:?}", step(Running(Point.new(5, 5))))
+
+    // Taking a tuple apart.
+    let pair = (Point.new(1, 0), make(2))
+    let (a, b) = pair
+    println("{:?} {:?}", a, b.at)
+    let nested = (1, (Point.new(2, 2), 'z'))
+    let (k, (pt, ch)) = nested
+    println("{} {:?} {}", k, pt.into_pair(), ch)
+
+    // `.clone()` copies structs, enums and tuples, also through references.
+    let orig = make(3)
+    let copy = orig.clone()
+    println("{:?} {:?}", orig, copy)
+    let sh = Shape.Seg(Point.new(0, 0), Point.new(1, 1))
+    let sh2 = sh.clone()
+    show_shape(&sh)
+    println("{:?}", sh2)
+    let tup = (Point.new(6, 6), 1)
+    let tup2 = tup.clone()
+    let (tp, _) = tup
+    println("{:?} {:?}", tp, tup2)
+    println("{:?}", clone_of(&orig))
+    match &orig {
+        r => println("{}", r.at.clone().sum())
+    }
+    println("{}", 5.clone() + (1, 2).clone().1)
+
+    // `self` by value.
+    let w = Point.new(10, 20)
+    println("{:?}", w.into_pair())
+    println("{:?}", Point.new(1, 1).moved_by(2).into_pair())
+}
+
+fn show_shape(s: &Shape) {
+    // `.clone()` through a reference copies the value it points to.
+    let mine = s.clone()
+    println("clone {:?} {}", mine, area(s))
+}
+
+fn clone_of(n: &Named) -> Named {
+    n.clone()
+}
+
+// expect:
+// show Point { x: 1, y: 2 }
+// Named { name: 'n', at: Point { x: 5, y: 5 } }
+// show Point { x: 3, y: 4 }
+// Point { x: 5, y: 6 }
+// show Point { x: 0, y: 0 }
+// show Point { x: 1, y: 1 }
+// Point { x: -1, y: -1 }
+// show Point { x: 4, y: 0 }
+// Point { x: 11, y: 11 } Point { x: 2, y: 2 }
+// show Point { x: 7, y: 8 }
+// still have Point { x: 9, y: 9 }
+// radius 2
+// Circle(Point { x: 1, y: 1 }, 2) 12
+// Point { x: 2, y: 2 }
+// show Point { x: 4, y: 4 }
+// at Point { x: 0, y: 1 }
+// at Point { x: 1, y: 2 }
+// at Point { x: 2, y: 3 }
+// at Point { x: 3, y: 4 }
+// Done(7)
+// Done(10)
+// Point { x: 1, y: 0 } Point { x: 2, y: 2 }
+// 1 (2, 2) z
+// Named { name: 'n', at: Point { x: 3, y: 3 } } Named { name: 'n', at: Point { x: 3, y: 3 } }
+// clone Seg(Point { x: 0, y: 0 }, Point { x: 1, y: 1 }) 1
+// Seg(Point { x: 0, y: 0 }, Point { x: 1, y: 1 })
+// Point { x: 6, y: 6 } (Point { x: 6, y: 6 }, 1)
+// Named { name: 'n', at: Point { x: 3, y: 3 } }
+// 6
+// 7
+// (10, 20)
+// (3, 3)

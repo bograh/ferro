@@ -1,13 +1,18 @@
-//! Ownership rules that need only the AST and its types: where references
-//! may appear (E0310). References live only in parameters and in the
-//! bindings of `match`, `if let` and `while let`, so no reference outlives
-//! the call or match it was made for, and no lifetimes are needed.
+//! Ownership rules that need only the AST and its types:
+//!
+//! - where references may appear (E0310). References live only in
+//!   parameters and in the bindings of `match`, `if let` and `while let`,
+//!   so no reference outlives the call or match it was made for, and no
+//!   lifetimes are needed;
+//! - what may be moved (E0305, E0306, E0307). Only whole variables are
+//!   moved, so the flow-sensitive check in `ferro_borrowck` (E0301) only
+//!   has to track whole variables.
 
 use ferro_diag::Diagnostic;
 use ferro_syntax::ast::*;
 
 use crate::check::Checker;
-use crate::{Builtin, MethodRes, Res, Ty};
+use crate::{Builtin, LocalId, MethodRes, Res, Ty};
 
 /// Where a type is written, for the E0310 checks.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -233,5 +238,322 @@ impl Checker<'_> {
         };
         subs.into_iter()
             .fold(false, |r, s| self.ref_bindings(s) | r)
+    }
+}
+
+impl Checker<'_> {
+    /// Reports moves of anything but a whole variable: out of a reference
+    /// (E0305), out of a field (E0306), and of a match binding inside its
+    /// arm's guard (E0307).
+    pub(crate) fn check_moves(&mut self, body: &Block) {
+        MoveCheck {
+            cx: self,
+            guard: vec![],
+        }
+        .block(body);
+    }
+}
+
+/// Walks a function body and checks every expression in a *consuming*
+/// position: one whose value is moved if it isn't Copy. That's every
+/// position except `&` operands, field bases, `&self` receivers,
+/// `.clone()` receivers, `print` arguments, assignment targets and
+/// scrutinees (which move only if a pattern binds by value).
+struct MoveCheck<'c, 'a> {
+    cx: &'c mut Checker<'a>,
+    /// The bindings of the arms whose guards are being checked.
+    guard: Vec<LocalId>,
+}
+
+impl MoveCheck<'_, '_> {
+    fn block(&mut self, b: &Block) {
+        for stmt in &b.stmts {
+            match stmt {
+                Stmt::Let { pat, init, .. } => {
+                    if matches!(self.cx.m.pat(*pat).kind, PatKind::Binding(_))
+                        && self.cx.t.pat_local.contains_key(pat)
+                    {
+                        self.consumed(*init);
+                    } else {
+                        // `let (a, b) = pair` takes `pair` apart like a
+                        // one-arm `match`.
+                        self.scrutinee(*init, &[*pat], true);
+                    }
+                }
+                Stmt::Expr(e) => self.consumed(*e),
+            }
+        }
+        if let Some(tail) = b.tail {
+            self.consumed(tail);
+        }
+    }
+
+    /// `e` is in a consuming position.
+    fn consumed(&mut self, e: ExprId) {
+        let ty = self.cx.t.ty(e);
+        if !self.cx.t.tcx.is_copy(ty) {
+            self.move_out(e, None, false);
+        }
+        self.visit(e);
+    }
+
+    /// Checks a move of the value of `e`, which isn't Copy. For a
+    /// scrutinee, `binding` is the pattern binding that moves it, and
+    /// `is_let` says whether the pattern is a `let`'s.
+    fn move_out(&mut self, e: ExprId, binding: Option<PatId>, is_let: bool) {
+        // Matching on a reference binds references, but a `let` can't
+        // hold one.
+        let suggest_ref_match = binding.is_some() && !is_let;
+        if self.cx.t.variant.contains_key(&e) {
+            return;
+        }
+        let span = self.cx.span(e);
+        let text = self.cx.place_text(e);
+        let ty = self.cx.ty_name(self.cx.t.ty(e));
+        let d = match &self.cx.m.expr(e).kind {
+            ExprKind::Name(_) => match self.cx.t.res.get(&e) {
+                Some(Res::Local(l)) if self.guard.contains(l) => {
+                    Diagnostic::error("E0307", format!("cannot move `{text}` in a match guard"))
+                        .primary(span, format!("moves `{text}`, a `{ty}`"))
+                        .note("if the guard fails, the value is still needed by the arms after it")
+                        .hint(format!("borrow it instead: pass `&{text}`"))
+                }
+                _ => return,
+            },
+            ExprKind::Field(base, _) | ExprKind::TupleField(base, _, _) | ExprKind::Deref(base) => {
+                if self.through_ref(e) {
+                    let msg = format!("cannot move out of `{text}`, which is behind a reference");
+                    Diagnostic::error("E0305", msg)
+                        .primary(span, format!("moves a `{ty}` out of a borrowed value"))
+                        .hint(borrow_hint(&text, suggest_ref_match))
+                } else if !self.rooted_in_variable(e) {
+                    Diagnostic::error("E0306", "cannot move a field out of a temporary value")
+                        .primary(span, format!("moves a `{ty}` out of a field"))
+                        .hint("store the value in a variable first, then take it apart with a pattern (`let` or `match`)")
+                } else {
+                    let base_text = self.cx.place_text(*base);
+                    let msg = format!("cannot move `{text}` out of `{base_text}`");
+                    let hint = if suggest_ref_match {
+                        borrow_hint(&text, true)
+                    } else {
+                        format!(
+                            "copy it with `{text}.clone()`, or take `{base_text}` apart with a pattern (`let` or `match`)"
+                        )
+                    };
+                    Diagnostic::error("E0306", msg)
+                        .primary(span, format!("moves a `{ty}` out of a field"))
+                        .hint(hint)
+                }
+            }
+            _ => return,
+        };
+        let d = match binding {
+            Some(b) => {
+                let b_span = self.cx.m.pat(b).span;
+                d.secondary(b_span, "this binding takes the value")
+            }
+            None => d,
+        };
+        self.cx.err(d);
+    }
+
+    /// Whether the place `e` is part of a variable (`p.a.0`), rather than
+    /// of a temporary (`f().0`).
+    fn rooted_in_variable(&self, e: ExprId) -> bool {
+        match &self.cx.m.expr(e).kind {
+            ExprKind::Field(base, _) | ExprKind::TupleField(base, _, _) | ExprKind::Deref(base) => {
+                self.rooted_in_variable(*base)
+            }
+            ExprKind::Name(_) => !self.cx.t.variant.contains_key(&e),
+            _ => false,
+        }
+    }
+
+    /// Whether the place `e` is reached through a reference (`*r`, or a
+    /// field reached by auto-deref).
+    fn through_ref(&self, e: ExprId) -> bool {
+        match &self.cx.m.expr(e).kind {
+            ExprKind::Field(base, _) | ExprKind::TupleField(base, _, _) => {
+                self.cx.t.tcx.pointee(self.cx.t.ty(*base)).is_some() || self.through_ref(*base)
+            }
+            ExprKind::Deref(_) => true,
+            _ => false,
+        }
+    }
+
+    /// The scrutinee of `match`, `if let`, `while let` or (`is_let`) a
+    /// `let` pattern, matched against `pats`. It is moved if a pattern
+    /// binds a value that isn't Copy.
+    fn scrutinee(&mut self, scrut: ExprId, pats: &[PatId], is_let: bool) {
+        let moving = pats
+            .iter()
+            .find_map(|p| self.cx.t.moving_binding(self.cx.m, *p));
+        if let Some(binding) = moving {
+            self.move_out(scrut, Some(binding), is_let);
+        }
+        self.visit(scrut);
+    }
+
+    /// Checks the parts of `e`.
+    fn visit(&mut self, e: ExprId) {
+        match &self.cx.m.expr(e).kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Char(_)
+            | ExprKind::Str(_)
+            | ExprKind::Unit
+            | ExprKind::Name(_)
+            | ExprKind::Continue
+            | ExprKind::Error => {}
+            ExprKind::Ref(_, a)
+            | ExprKind::Deref(a)
+            | ExprKind::Field(a, _)
+            | ExprKind::TupleField(a, _, _) => self.visit(*a),
+            ExprKind::Unary(_, a) => self.consumed(*a),
+            ExprKind::Binary(_, a, b) => {
+                self.consumed(*a);
+                self.consumed(*b);
+            }
+            ExprKind::Assign(_, lhs, rhs) => {
+                self.visit(*lhs);
+                self.consumed(*rhs);
+            }
+            ExprKind::Call(callee, args) => {
+                let prints = matches!(self.cx.t.res.get(callee), Some(Res::Builtin(_)))
+                    && !self.cx.t.variant.contains_key(&e);
+                for &a in args {
+                    // `print` arguments are only borrowed.
+                    if prints {
+                        self.visit(a)
+                    } else {
+                        self.consumed(a)
+                    }
+                }
+            }
+            ExprKind::MethodCall(recv, name, args) => {
+                match self.cx.t.method.get(&e).copied() {
+                    Some(MethodRes::Method(id))
+                        if self.cx.t.fn_info(id).receiver == Some(ReceiverKind::Value) =>
+                    {
+                        self.by_value_receiver(*recv, *name);
+                    }
+                    _ => self.visit(*recv),
+                }
+                for &a in args {
+                    self.consumed(a);
+                }
+            }
+            ExprKind::Tuple(elems) => {
+                for &el in elems {
+                    self.consumed(el);
+                }
+            }
+            ExprKind::StructLit(_, fields) => {
+                for f in fields {
+                    self.consumed(f.value);
+                }
+            }
+            ExprKind::If(cond, then, els) => {
+                self.consumed(*cond);
+                self.block(then);
+                if let Some(els) = els {
+                    self.consumed(*els);
+                }
+            }
+            ExprKind::IfLet(pat, scrut, then, els) => {
+                self.scrutinee(*scrut, &[*pat], false);
+                self.block(then);
+                if let Some(els) = els {
+                    self.consumed(*els);
+                }
+            }
+            ExprKind::WhileLet(pat, scrut, body) => {
+                self.scrutinee(*scrut, &[*pat], false);
+                self.block(body);
+            }
+            ExprKind::Match(scrut, arms) => {
+                let pats: Vec<PatId> = arms.iter().map(|a| a.pat).collect();
+                self.scrutinee(*scrut, &pats, false);
+                for arm in arms {
+                    if let Some(g) = arm.guard {
+                        let outer = self.guard.len();
+                        self.pat_bindings(arm.pat);
+                        self.consumed(g);
+                        self.guard.truncate(outer);
+                    }
+                    self.consumed(arm.body);
+                }
+            }
+            ExprKind::While(cond, body) => {
+                self.consumed(*cond);
+                self.block(body);
+            }
+            ExprKind::Loop(b) | ExprKind::Block(b) => self.block(b),
+            ExprKind::Break(v) | ExprKind::Return(v) => {
+                if let Some(v) = v {
+                    self.consumed(*v);
+                }
+            }
+        }
+    }
+
+    /// The receiver of a method that takes `self` by value is moved; a
+    /// receiver that is a reference would be moved out of (E0305).
+    fn by_value_receiver(&mut self, recv: ExprId, method: Ident) {
+        let recv_ty = self.cx.t.ty(recv);
+        if self.cx.t.tcx.pointee(recv_ty).is_none() {
+            self.consumed(recv);
+            return;
+        }
+        let recv_text = self.cx.place_text(recv);
+        let text = format!("*{recv_text}");
+        let msg = format!("cannot move out of `{text}`, which is behind a reference");
+        let label = format!("`{}` takes `self` by value", self.cx.name(method.sym));
+        let span = self.cx.span(recv);
+        self.cx.err(
+            Diagnostic::error("E0305", msg)
+                .primary(span, label)
+                .hint(format!(
+                    "call it on a copy: `{recv_text}.clone().{}(...)`",
+                    self.cx.name(method.sym)
+                )),
+        );
+        self.visit(recv);
+    }
+
+    /// Adds the variables bound by `p` to the guard set.
+    fn pat_bindings(&mut self, p: PatId) {
+        if let Some(&l) = self.cx.t.pat_local.get(&p) {
+            self.guard.push(l);
+        }
+        let subs: Vec<PatId> = match &self.cx.m.pat(p).kind {
+            PatKind::Tuple(subs) | PatKind::Or(subs) => subs.clone(),
+            PatKind::Variant { args, .. } => args.clone().unwrap_or_default(),
+            PatKind::Struct { fields, .. } => fields.iter().map(|f| f.pat).collect(),
+            PatKind::Binding(_) | PatKind::Wild | PatKind::Lit(_) | PatKind::Range(..) => vec![],
+        };
+        for s in subs {
+            self.pat_bindings(s);
+        }
+    }
+}
+
+/// The hint for a move out of `text` that should borrow instead. For a
+/// scrutinee, matching on a reference makes the bindings references. A
+/// dereference `*r` is suggested as `r` itself, since `.clone()` and
+/// matching see through references.
+fn borrow_hint(text: &str, scrutinee: bool) -> String {
+    match (text.strip_prefix('*'), scrutinee) {
+        (Some(r), true) => {
+            format!("match on `{r}` itself to bind references instead, or on `{r}.clone()`")
+        }
+        (None, true) => {
+            format!("match on `&{text}` to bind references instead, or on `{text}.clone()`")
+        }
+        (Some(r), false) => {
+            format!("use the reference `{r}` itself, or copy the value with `{r}.clone()`")
+        }
+        (None, false) => format!("borrow it with `&{text}`, or copy it with `{text}.clone()`"),
     }
 }

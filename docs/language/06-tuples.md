@@ -62,7 +62,10 @@ println("{:?}", (255, (2.5, 'z'), ()))   // (255, (2.5, 'z'), ())
 println("{:?}", (42,))                   // (42,)
 ```
 
+## Copying and moving
+
+A tuple of scalars (or references) is copied when it is assigned or passed. A tuple that holds a struct or an enum *moves* instead, like the values inside it; see [Moves](10-ownership.md#moves).
+
 ## What tuples can't do yet
 
 - `==` and `<` don't work on tuples (E0219); compare the fields.
-- For now a tuple is always copied when it is assigned or passed. Once ownership arrives (Plan 3), a tuple that contains a non-copyable value will move instead.

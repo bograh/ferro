@@ -12,10 +12,10 @@ fn never(n: N) -> int { match n {} }
 
 fn main() {
     let u = Unit {}
-    let t = (u, Unit.make())
+    let t = (u.clone(), Unit.make())
     let w = Wrap { u: Unit {}, n: 3 }
     println("{:?} {:?} {:?}", u, t, w)
-    println("{} {}", w.u.id(), w.n)
+    println("{} {}", w.u.clone().id(), w.n)
 }
 
 // expect:

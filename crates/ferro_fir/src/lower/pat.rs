@@ -4,6 +4,11 @@
 //! A pattern is lowered to a chain of tests on the matched place. Each
 //! test branches to a `fail` block on mismatch; bindings are assigned as
 //! the tests pass. Arms are tried in order.
+//!
+//! Bindings are assigned bitwise (`Operand::Copy` of the matched part),
+//! even for values that aren't Copy. If a pattern binds such a value, the
+//! arm takes the scrutinee apart: once the arm is definitely taken (after
+//! its guard), a `Consume` of the scrutinee marks it as moved.
 
 use ferro_sema::LocalId;
 use ferro_syntax::ast::{self, Arm, ExprId, PatId, PatKind, PatLit};
@@ -25,10 +30,25 @@ impl<'a> FnLowerer<'a> {
             self.lower_into(&local, init);
             return;
         }
-        let tmp = self.temp(self.t.ty(init));
-        self.lower_into(&tmp, init);
+        // Like a one-arm `match`: a place is matched where it is.
+        let place = self.place_of(init);
         // The pattern is irrefutable, so it needs no tests.
-        self.match_pat(pat, tmp, None);
+        self.match_pat(pat, place.clone(), None);
+        self.consume_if_moving(pat, &place);
+    }
+
+    /// Emits `Consume(place)` if `pat`, which has just matched the
+    /// scrutinee `place`, moved parts of it into bindings.
+    fn consume_if_moving(&mut self, pat: PatId, place: &Place) {
+        if self.t.moving_binding(self.m, pat).is_none() {
+            return;
+        }
+        assert!(
+            place.proj.is_empty(),
+            "sema allows moving patterns only on whole variables"
+        );
+        let span = self.m.pat(pat).span;
+        self.push(StatementKind::Consume(place.clone()), span);
     }
 
     pub(super) fn lower_match(&mut self, dest: &Place, scrut: ExprId, arms: &[Arm]) {
@@ -54,6 +74,7 @@ impl<'a> FnLowerer<'a> {
                     self.switch_to(body_bb);
                 }
             }
+            self.consume_if_moving(arm.pat, &place);
             self.lower_into(dest, arm.body);
             self.goto(join);
             self.switch_to(next);
@@ -75,7 +96,8 @@ impl<'a> FnLowerer<'a> {
         let place = self.place_of(scrut);
         let else_bb = self.new_block();
         let join = self.new_block();
-        self.match_pat(pat, place, Some(else_bb));
+        self.match_pat(pat, place.clone(), Some(else_bb));
+        self.consume_if_moving(pat, &place);
         self.lower_block_into(dest, then);
         self.goto(join);
         self.switch_to(else_bb);
@@ -100,7 +122,8 @@ impl<'a> FnLowerer<'a> {
         self.goto(head);
         self.switch_to(head);
         let place = self.place_of(scrut);
-        self.match_pat(pat, place, Some(exit));
+        self.match_pat(pat, place.clone(), Some(exit));
+        self.consume_if_moving(pat, &place);
         self.loops.push(super::LoopFrame {
             break_bb: exit,
             continue_bb: head,

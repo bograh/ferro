@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use ferro_codegen_c::CodegenOptions;
 use ferro_diag::{Diagnostic, Diagnostics, SourceFile};
+use ferro_fir::FirModule;
 use ferro_sema::Tables;
 use ferro_syntax::Interner;
 use ferro_syntax::ast::Module;
@@ -59,11 +60,14 @@ pub struct Frontend {
     pub module: Module,
     pub interner: Interner,
     pub tables: Tables,
-    /// Warnings from parsing and type checking (there were no errors).
+    /// The lowered program, which passed the borrow checker.
+    pub fir: FirModule,
+    /// Warnings from parsing and checking (there were no errors).
     pub warnings: Vec<Diagnostic>,
 }
 
-/// Parse and type-check. Returns all diagnostics, warnings included, if any
+/// Parse, type-check, lower to FIR and borrow-check: every check that can
+/// reject a program. Returns all diagnostics, warnings included, if any
 /// error was reported.
 pub fn check(file: &SourceFile, timings: &mut Timings) -> Result<Frontend, Vec<Diagnostic>> {
     let mut diags = Diagnostics::new();
@@ -79,10 +83,20 @@ pub fn check(file: &SourceFile, timings: &mut Timings) -> Result<Frontend, Vec<D
     if diags.has_errors() {
         return Err(diags.into_vec());
     }
+    let fir = stage("lower", timings, || {
+        ferro_fir::lower_module(&module, &tables, &interner)
+    });
+    stage("borrowck", timings, || {
+        ferro_borrowck::check(&fir, &mut diags)
+    });
+    if diags.has_errors() {
+        return Err(diags.into_vec());
+    }
     Ok(Frontend {
         module,
         interner,
         tables,
+        fir,
         warnings: diags.into_vec(),
     })
 }
@@ -100,18 +114,16 @@ pub fn compile_to_c(
     timings: &mut Timings,
 ) -> Result<Compiled, Vec<Diagnostic>> {
     let fe = check(file, timings)?;
-    let fir = stage("lower", timings, || {
-        let fir = ferro_fir::lower_module(&fe.module, &fe.tables, &fe.interner);
-        if cfg!(debug_assertions) {
+    if cfg!(debug_assertions) {
+        stage("validate", timings, || {
             // A panic here is reported as an internal compiler error.
-            if let Err(e) = ferro_fir::validate(&fir) {
+            if let Err(e) = ferro_fir::validate(&fe.fir) {
                 panic!("{e}");
             }
-        }
-        fir
-    });
+        });
+    }
     let c = stage("codegen", timings, || {
-        ferro_codegen_c::generate(&fir, file, &CodegenOptions { checked: !release })
+        ferro_codegen_c::generate(&fe.fir, file, &CodegenOptions { checked: !release })
     });
     Ok(Compiled {
         c,

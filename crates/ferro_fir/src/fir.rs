@@ -62,7 +62,13 @@ pub enum Const {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Operand {
+    /// Reads the place, leaving it usable. For a value that isn't Copy
+    /// this is a bitwise read that doesn't take ownership (printing, and
+    /// pattern bindings before the arm consumes the scrutinee).
     Copy(Place),
+    /// Reads the place and takes ownership of the value: the place is
+    /// uninitialized afterwards. Always of a whole local (no projections).
+    Move(Place),
     Const(Const, Ty),
 }
 
@@ -95,6 +101,9 @@ pub enum Rvalue {
     Ref(bool, Place),
     /// The index of the variant an enum place holds, as a `u32`.
     Discriminant(Place),
+    /// A copy of the value at the place, made by `.clone()`. The place is
+    /// only read.
+    Clone(Place),
 }
 
 #[derive(Clone, Debug)]
@@ -107,6 +116,10 @@ pub struct Statement {
 #[derive(Clone, Debug)]
 pub enum StatementKind {
     Assign(Place, Rvalue),
+    /// The value of a whole local is used up by a pattern whose bindings
+    /// took it apart (a moving `match` arm, `if let`, `while let` or
+    /// `let`). It counts as a move; it generates no code.
+    Consume(Place),
 }
 
 #[derive(Clone, Debug)]
@@ -141,6 +154,20 @@ pub enum Terminator {
     },
     Return,
     Unreachable,
+}
+
+impl Terminator {
+    /// The blocks control may go to next.
+    pub fn successors(&self) -> Vec<BlockId> {
+        match self {
+            Terminator::Goto(t) => vec![*t],
+            Terminator::Branch {
+                then_bb, else_bb, ..
+            } => vec![*then_bb, *else_bb],
+            Terminator::Call { target, .. } => target.iter().copied().collect(),
+            Terminator::Return | Terminator::Unreachable => vec![],
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -185,7 +212,7 @@ impl FirFn {
 
     pub fn operand_ty(&self, tcx: &TyCtx, op: &Operand) -> Ty {
         match op {
-            Operand::Copy(p) => self.place_ty(tcx, p),
+            Operand::Copy(p) | Operand::Move(p) => self.place_ty(tcx, p),
             Operand::Const(_, ty) => *ty,
         }
     }

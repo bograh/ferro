@@ -481,6 +481,7 @@ impl Checker<'_> {
         let span = f.body.tail.map(|t| self.span(t)).unwrap_or(f.body.span);
         self.coerce(body_ty, info.sig.ret, span);
         self.check_ref_escapes(&f.body);
+        self.check_moves(&f.body);
     }
 
     // ----- helpers -------------------------------------------------------
@@ -1062,6 +1063,79 @@ type L struct { a: P, b: P }
         );
         // Plain assignment to a `let` is still E0208.
         assert_eq!(body_codes("let x = 1\n x = 2"), ["E0208"]);
+    }
+
+    #[test]
+    fn moves_of_whole_variables_only() {
+        // Whole variables move anywhere; scalars and references copy.
+        assert_eq!(
+            with_point(
+                "fn take(l: L) {}\nfn f(p: P, l: L, r: &P) -> P { let (a, b) = (l, 1)\n take(a)\n let q = r.x\n match p { m => m } }"
+            ),
+            Vec::<&str>::new()
+        );
+        // E0305: out of a reference.
+        assert_eq!(with_point("fn f(r: &P) -> P { *r }"), ["E0305"]);
+        assert_eq!(with_point("fn f(l: &mut L) -> P { l.a }"), ["E0305"]);
+        assert_eq!(
+            with_point("fn f(r: &P) { match *r { q => {} } }"),
+            ["E0305"]
+        );
+        assert_eq!(
+            codes(
+                "type C struct {}\nimpl C {\n fn eat(self) {}\n fn f(&self) { self.eat() }\n}\nfn main() {}"
+            ),
+            ["E0305"]
+        );
+        // E0306: out of a field.
+        assert_eq!(with_point("fn f(l: L) -> P { l.b }"), ["E0306"]);
+        assert_eq!(
+            with_point("fn g() -> (P, int) { (P { x: 1, y: 2 }, 3) }\nfn f() -> P { g().0 }"),
+            ["E0306"]
+        );
+        assert_eq!(
+            with_point("fn f(t: (L, int)) { let L { a, b } = t.0 }"),
+            ["E0306"]
+        );
+        assert_eq!(
+            with_point("fn f(l: L) -> int { let P { x, y } = l.a\n x + y }"),
+            Vec::<&str>::new(),
+            "binding only Copy fields doesn't move"
+        );
+        assert_eq!(
+            with_point("fn f(t: (P, int)) { match t.0 { q => {} } }"),
+            ["E0306"]
+        );
+        // Not moves: borrows, printing, field reads, `.clone()`.
+        assert_eq!(
+            with_point(
+                "fn g(p: &P) {}\nfn f(l: L) -> P { g(&l.a)\n println(\"{:?}\", l.b)\n let _ = l.a.x\n l.a.clone() }"
+            ),
+            Vec::<&str>::new()
+        );
+        // E0307: a guard moves a binding of its arm.
+        assert_eq!(
+            with_point(
+                "fn take(p: P) -> bool { true }\nfn f(o: (P, int)) { match o { (p, _) if take(p) => {}\n _ => {} } }"
+            ),
+            ["E0307"]
+        );
+        assert_eq!(
+            with_point("fn f(o: (P, int)) { match o { (p, _) if p.x > 0 => {}\n _ => {} } }"),
+            Vec::<&str>::new()
+        );
+    }
+
+    #[test]
+    fn clone_works_on_every_type() {
+        ok(
+            "type P struct { x: int }\nfn f(p: &P, t: (P, bool)) -> (P, int, (P, bool)) { (p.clone(), 1.clone(), t.clone()) }\nfn main() {}",
+        );
+        assert_eq!(body_codes("let _ = 1.clone(2)"), ["E0203"]);
+        // A type's own `clone` method wins.
+        ok(
+            "type P struct { x: int }\nimpl P {\n fn clone(&self) -> int { self.x }\n}\nfn main() { let n: int = P { x: 1 }.clone() }",
+        );
     }
 
     #[test]

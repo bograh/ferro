@@ -5,6 +5,12 @@
 //! `break`, `continue`, `panic`) lowering continues in a fresh block that has
 //! no predecessors; such dead blocks end in `Unreachable` unless code after
 //! them adds a terminator.
+//!
+//! Reading a place in a *consuming* position (a `let` initializer, an
+//! assignment's right side, a call argument, ...) moves it if its type
+//! isn't Copy (`Operand::Move`); sema has checked that such a place is a
+//! whole variable. `print` arguments, `&` operands, field bases, `&self`
+//! receivers and scrutinees are read without moving.
 
 use std::collections::HashMap;
 
@@ -119,12 +125,13 @@ impl<'a> FnLowerer<'a> {
         BlockId(self.blocks.len() as u32 - 1)
     }
 
-    fn assign(&mut self, place: &Place, rvalue: Rvalue, span: Span) {
-        let stmt = Statement {
-            kind: StatementKind::Assign(place.clone(), rvalue),
-            span,
-        };
+    fn push(&mut self, kind: StatementKind, span: Span) {
+        let stmt = Statement { kind, span };
         self.blocks[self.cur.0 as usize].stmts.push(stmt);
+    }
+
+    fn assign(&mut self, place: &Place, rvalue: Rvalue, span: Span) {
+        self.push(StatementKind::Assign(place.clone(), rvalue), span);
     }
 
     fn assign_unit(&mut self, place: &Place, span: Span) {
@@ -244,8 +251,19 @@ impl<'a> FnLowerer<'a> {
         tmp
     }
 
-    /// Lowers `e` to an operand. Literals become constants and places are
-    /// read in place; everything else is computed into a temporary.
+    /// Reads all of `place`, of type `ty`, in a consuming position: a copy
+    /// for Copy types, a move otherwise.
+    fn read(&self, place: Place, ty: Ty) -> Operand {
+        if self.t.tcx.is_copy(ty) {
+            Operand::Copy(place)
+        } else {
+            Operand::Move(place)
+        }
+    }
+
+    /// Lowers `e`, which is in a consuming position, to an operand.
+    /// Literals become constants and places are read in place; everything
+    /// else is computed into a temporary.
     fn operand(&mut self, e: ExprId) -> Operand {
         let ty = self.t.ty(e);
         match &self.m.expr(e).kind {
@@ -260,7 +278,10 @@ impl<'a> FnLowerer<'a> {
                 ExprKind::Float(v) => Operand::Const(Const::Float(-v), ty),
                 _ => Operand::Copy(self.temp_of(e)),
             },
-            _ => Operand::Copy(self.place_of(e)),
+            _ => {
+                let place = self.place_of(e);
+                self.read(place, ty)
+            }
         }
     }
 
@@ -268,10 +289,12 @@ impl<'a> FnLowerer<'a> {
     /// fixed before later operands are evaluated (`x + { x = 5; 1 }`).
     fn stable_operand(&mut self, e: ExprId) -> Operand {
         if self.is_place_expr(e) {
+            let ty = self.t.ty(e);
             let place = self.place_of(e);
-            let tmp = self.temp(self.t.ty(e));
-            self.assign(&tmp, Rvalue::Use(Operand::Copy(place)), self.m.expr(e).span);
-            return Operand::Copy(tmp);
+            let tmp = self.temp(ty);
+            let value = self.read(place, ty);
+            self.assign(&tmp, Rvalue::Use(value), self.m.expr(e).span);
+            return self.read(tmp, ty);
         }
         self.operand(e)
     }
@@ -283,6 +306,25 @@ impl<'a> FnLowerer<'a> {
             .enumerate()
             .map(|(i, &e)| {
                 if i + 1 < n {
+                    self.stable_operand(e)
+                } else {
+                    self.operand(e)
+                }
+            })
+            .collect()
+    }
+
+    /// The arguments of `print`/`println`/`eprintln`, left to right. They
+    /// are only borrowed: Copy values are read as for `operands`, and other
+    /// values are read where they are, without moving.
+    fn print_operands(&mut self, es: &[ExprId]) -> Vec<Operand> {
+        let n = es.len();
+        es.iter()
+            .enumerate()
+            .map(|(i, &e)| {
+                if !self.t.tcx.is_copy(self.t.ty(e)) {
+                    Operand::Copy(self.place_of(e))
+                } else if i + 1 < n {
                     self.stable_operand(e)
                 } else {
                     self.operand(e)
@@ -361,6 +403,10 @@ impl<'a> FnLowerer<'a> {
                 MethodRes::Assoc(id) => {
                     let ops = self.operands(args);
                     self.call_fn(dest, id, ops, span);
+                }
+                MethodRes::Clone => {
+                    let place = self.deref_place_of(*recv);
+                    self.assign(dest, Rvalue::Clone(place), span);
                 }
             },
             ExprKind::Binary(ast::BinOp::And, a, b) => self.short_circuit(dest, *a, *b, true),
@@ -540,14 +586,9 @@ impl<'a> FnLowerer<'a> {
                 self.assign(&tmp, Rvalue::Ref(wanted_mut, place), span);
                 Operand::Copy(tmp)
             }
-            // A value receiver is read before the arguments are evaluated,
-            // so copy it into a temporary (`b.sum(b.bump())`).
-            ReceiverKind::Value if self.t.tcx.pointee(recv_ty).is_some() => {
-                let place = self.deref_place_of(recv);
-                let tmp = self.temp(param_ty);
-                self.assign(&tmp, Rvalue::Use(Operand::Copy(place)), span);
-                Operand::Copy(tmp)
-            }
+            // A value receiver is moved before the arguments are evaluated
+            // (`b.sum(b.bump())`). It is never a reference: sema rejects
+            // moving out of one (E0305).
             ReceiverKind::Value => self.stable_operand(recv),
         }
     }
@@ -592,7 +633,7 @@ impl<'a> FnLowerer<'a> {
                     newline: b != Builtin::Print,
                     stderr: b == Builtin::Eprintln,
                 };
-                (callee, self.operands(&args[1..]))
+                (callee, self.print_operands(&args[1..]))
             }
             Res::Local(_) => unreachable!("calling a local is rejected by type checking"),
         };

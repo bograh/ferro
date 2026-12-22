@@ -24,6 +24,7 @@ pub fn place(p: &Place) -> String {
 fn operand(op: &Operand) -> String {
     match op {
         Operand::Copy(p) => place(p),
+        Operand::Move(p) => format!("move {}", place(p)),
         Operand::Const(c, _) => match c {
             Const::Int(v) => v.to_string(),
             Const::Float(v) => format!("{v:?}"),
@@ -56,6 +57,7 @@ fn rvalue(m: &FirModule, rv: &Rvalue) -> String {
             format!("{name}({})", ops.join(", "))
         }
         Rvalue::Discriminant(p) => format!("discriminant({})", place(p)),
+        Rvalue::Clone(p) => format!("clone({})", place(p)),
         Rvalue::Use(op) => operand(op),
         Rvalue::Binary(op, a, b) => format!("{} {} {}", operand(a), op.as_str(), operand(b)),
         Rvalue::Unary(op, a) => format!("{}{}", op.as_str(), operand(a)),
@@ -85,8 +87,12 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
     for (i, bb) in f.blocks.iter().enumerate() {
         let _ = writeln!(out, "  bb{i}:");
         for s in &bb.stmts {
-            let StatementKind::Assign(p, rv) = &s.kind;
-            let _ = writeln!(out, "    {} = {}", place(p), rvalue(m, rv));
+            let _ = match &s.kind {
+                StatementKind::Assign(p, rv) => {
+                    writeln!(out, "    {} = {}", place(p), rvalue(m, rv))
+                }
+                StatementKind::Consume(p) => writeln!(out, "    consume {}", place(p)),
+            };
         }
         let term = match &bb.term {
             Terminator::Goto(t) => format!("goto bb{}", t.0),
@@ -333,15 +339,13 @@ fn main() -> () {
     let _1: (i64, (bool, f64)) // t
     let _2: (bool, f64)
     let _3: ()
-    let _4: (i64, (bool, f64))
-    let _5: i64 // a
+    let _4: i64 // a
   bb0:
     _2 = (bool, f64) { true, 2.5 }
     _1 = (i64, (bool, f64)) { 1, _2 }
     _1.1.1 = 0.5
     _3 = ()
-    _4 = _1
-    _5 = _4.0
+    _4 = _1.0
     _0 = ()
     return
 }
@@ -463,6 +467,55 @@ fn main() -> () {
 }
 ";
         assert_eq!(pretty_fn(&m, &m.fns[3]), expected);
+    }
+
+    #[test]
+    fn moves_consumes_and_clones() {
+        let src = "type P struct { x: int }
+fn take(p: P) {}
+fn f(p: P, o: (P, int)) -> P {
+    println(\"{:?}\", p)
+    let q = p.clone()
+    take(p)
+    match o {
+        (a, 1) => a
+        _ => q
+    }
+}
+fn main() {}";
+        // Printing and `.clone()` only read `p`; the binding `a` is a
+        // bitwise copy, and the arm that made it consumes `o`.
+        let m = lower(src);
+        let expected = "\
+fn f(_1: P, _2: (P, i64)) -> P {
+    let _3: ()
+    let _4: P // q
+    let _5: ()
+    let _6: P // a
+    let _7: bool
+  bb0:
+    _3 = println[1 pieces](_1) -> bb1
+  bb1:
+    _4 = clone(_1)
+    _5 = take(move _1) -> bb2
+  bb2:
+    _6 = _2.0
+    _7 = _2.1 == 1
+    branch _7 -> bb5, bb4
+  bb3:
+    return
+  bb4:
+    _0 = move _4
+    goto bb3
+  bb5:
+    consume _2
+    _0 = move _6
+    goto bb3
+  bb6:
+    unreachable
+}
+";
+        assert_eq!(pretty_fn(&m, &m.fns[1]), expected);
     }
 
     #[test]

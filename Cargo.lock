@@ -3,6 +3,16 @@
 version = 4
 
 [[package]]
+name = "ferro_borrowck"
+version = "0.1.0"
+dependencies = [
+ "ferro_diag",
+ "ferro_fir",
+ "ferro_sema",
+ "ferro_syntax",
+]
+
+[[package]]
 name = "ferro_codegen_c"
 version = "0.1.0"
 dependencies = [
@@ -19,6 +29,7 @@ version = "0.1.0"
 name = "ferro_driver"
 version = "0.1.0"
 dependencies = [
+ "ferro_borrowck",
  "ferro_codegen_c",
  "ferro_diag",
  "ferro_fir",

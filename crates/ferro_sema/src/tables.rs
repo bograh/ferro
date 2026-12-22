@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use ferro_diag::Span;
 use ferro_syntax::Symbol;
-use ferro_syntax::ast::{ExprId, FnDecl, Item, Module, PatId, ReceiverKind};
+use ferro_syntax::ast::{ExprId, FnDecl, Item, Module, PatId, PatKind, ReceiverKind};
 
 use crate::{FmtPiece, Ty, TyCtx};
 
@@ -64,6 +64,9 @@ pub enum MethodRes {
     Method(FnId),
     /// `Type.f(args)`: an associated function (no receiver).
     Assoc(FnId),
+    /// `x.clone()` on a type without its own `clone` method: a copy of
+    /// the receiver, which is borrowed (through any references).
+    Clone,
 }
 
 #[derive(Clone, Debug)]
@@ -136,5 +139,28 @@ impl Tables {
 
     pub fn fn_info(&self, id: FnId) -> &FnInfo {
         &self.fns[id.0 as usize]
+    }
+
+    /// The first binding in `pat` that takes a value that isn't Copy by
+    /// value. Matching such a pattern moves the whole scrutinee; bindings
+    /// made through a reference are references, which are Copy.
+    pub fn moving_binding(&self, m: &Module, pat: PatId) -> Option<PatId> {
+        match &m.pat(pat).kind {
+            PatKind::Binding(_) => {
+                let local = self.pat_local.get(&pat)?;
+                (!self.tcx.is_copy(self.local(*local).ty)).then_some(pat)
+            }
+            PatKind::Tuple(subs) | PatKind::Or(subs) => {
+                subs.iter().find_map(|&s| self.moving_binding(m, s))
+            }
+            PatKind::Variant { args, .. } => args
+                .iter()
+                .flatten()
+                .find_map(|&s| self.moving_binding(m, s)),
+            PatKind::Struct { fields, .. } => {
+                fields.iter().find_map(|f| self.moving_binding(m, f.pat))
+            }
+            PatKind::Wild | PatKind::Lit(_) | PatKind::Range(..) => None,
+        }
     }
 }

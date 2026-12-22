@@ -70,7 +70,24 @@ impl Validator<'_> {
     fn operand_ty(&self, op: &Operand) -> Result<Ty, String> {
         match op {
             Operand::Copy(p) => self.place_ty(p),
+            Operand::Move(p) => {
+                self.whole_local("move", p)?;
+                self.place_ty(p)
+            }
             Operand::Const(_, ty) => Ok(*ty),
+        }
+    }
+
+    /// Moves and consumes take a whole local: sema rejects moving out of a
+    /// field or through a reference.
+    fn whole_local(&self, what: &str, p: &Place) -> Result<(), String> {
+        if p.proj.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "{what} of `{}`, which is not a whole local",
+                crate::pretty::place(p)
+            ))
         }
     }
 
@@ -137,6 +154,7 @@ impl Validator<'_> {
                 }
                 Ok(*ty)
             }
+            Rvalue::Clone(place) => self.place_ty(place),
             Rvalue::Discriminant(place) => {
                 let ty = self.place_ty(place)?;
                 match self.m.tcx.adt_of(ty) {
@@ -190,7 +208,13 @@ impl Validator<'_> {
     }
 
     fn statement(&self, s: &Statement) -> Result<(), String> {
-        let StatementKind::Assign(place, rv) = &s.kind;
+        let (place, rv) = match &s.kind {
+            StatementKind::Assign(place, rv) => (place, rv),
+            StatementKind::Consume(place) => {
+                self.whole_local("consume", place)?;
+                return self.place_ty(place).map(|_| ());
+            }
+        };
         let place_ty = self.place_ty(place)?;
         let rv_ty = self.rvalue_ty(rv)?;
         if place_ty == Ty::NEVER {
@@ -367,6 +391,39 @@ mod tests {
                 "invalid FIR in `main`: bb0: projection Field(0) does not apply to `i64` in `_1.0`"
                     .into()
             )
+        );
+    }
+
+    #[test]
+    fn moves_take_whole_locals() {
+        // `_2: (i64, i64)`, moved whole: fine.
+        let mut m = module(unit_fn(vec![], Terminator::Return));
+        let pair = m.tcx.intern(TyKind::Tuple(vec![Ty::I64, Ty::I64]));
+        m.fns[0].locals.push(LocalDecl {
+            ty: pair,
+            name: None,
+        });
+        let whole = Place::local(Local(2));
+        let part = whole.project(Proj::Field(0));
+        let consume = |p: &Place| Statement {
+            kind: StatementKind::Consume(p.clone()),
+            span: Span::new(0, 0),
+        };
+        m.fns[0].blocks[0].stmts = vec![
+            assign(1, Rvalue::Clone(part.clone())),
+            assign(2, Rvalue::Use(Operand::Move(whole.clone()))),
+            consume(&whole),
+        ];
+        assert_eq!(validate(&m), Ok(()));
+        m.fns[0].blocks[0].stmts = vec![assign(1, Rvalue::Use(Operand::Move(part.clone())))];
+        assert_eq!(
+            validate(&m),
+            Err("invalid FIR in `main`: bb0: move of `_2.0`, which is not a whole local".into())
+        );
+        m.fns[0].blocks[0].stmts = vec![consume(&part)];
+        assert_eq!(
+            validate(&m),
+            Err("invalid FIR in `main`: bb0: consume of `_2.0`, which is not a whole local".into())
         );
     }
 

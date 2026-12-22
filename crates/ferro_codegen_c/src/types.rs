@@ -1,5 +1,6 @@
 //! C representations of Ferro types: type names, type definitions for
-//! compound types, and the generated `{:?}` printers.
+//! compound types, and the generated `{:?}` printers and `.clone()`
+//! functions.
 
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -97,8 +98,22 @@ fn debug_fn(m: &FirModule, ty: Ty) -> String {
     format!("ferro_dbg_{}", c_type(m, ty))
 }
 
-/// Emits the C definitions of all compound types and their `{:?}`
-/// printers.
+/// The name of the generated `.clone()` function for a compound type.
+fn clone_fn(m: &FirModule, ty: Ty) -> String {
+    format!("ferro_clone_{}", c_type(m, ty))
+}
+
+/// A C expression for a clone of the lvalue `v` of type `ty`.
+pub(crate) fn clone_value(m: &FirModule, v: &str, ty: Ty) -> String {
+    if is_compound(m, ty) {
+        format!("{}(&{v})", clone_fn(m, ty))
+    } else {
+        v.to_string()
+    }
+}
+
+/// Emits the C definitions of all compound types, their `{:?}` printers
+/// and their `.clone()` functions.
 pub(crate) fn emit_types(m: &FirModule, out: &mut String) {
     let order = compound_types_in_order(m);
     for &ty in &order {
@@ -129,6 +144,15 @@ pub(crate) fn emit_types(m: &FirModule, out: &mut String) {
     }
     for &ty in &order {
         emit_debug_fn(m, ty, out);
+    }
+    for &ty in &order {
+        // No compound type owns memory yet, so a clone is a bitwise copy.
+        let name = c_type(m, ty);
+        let _ = writeln!(
+            out,
+            "static {name} {}(const {name} *p) {{\n    return *p;\n}}",
+            clone_fn(m, ty)
+        );
     }
     if !order.is_empty() {
         out.push('\n');

@@ -115,6 +115,8 @@ The scrutinee is evaluated again before each iteration. `break` and `continue` w
 
 The left side of `let` is a pattern too, but it must match **every** possible value. This is called being *irrefutable*. Examples are `let (a, _) = pair`, `let Point { x, .. } = p`, and a variant of an enum that has only one variant. A pattern that can fail, such as `let Circle(r) = s` or `let 1 = n`, is E0403. Use `if let` or `match` for those. (See [below](#patterns-in-let-exactly) for how this is decided.)
 
+A pattern that binds a struct or an enum by value takes the matched value apart, so the value is moved; see [Patterns and moves](10-ownership.md#patterns-and-moves).
+
 ## Matching through references
 
 When a pattern like `Circle(r)` meets a reference (for example `self` in a `&self` method, a `&T` parameter, or a scrutinee written `&x` or `&mut x`), it looks through the reference to the value. Variables bound below that point copy fields that are scalars or tuples of scalars. Other fields (structs and enums) are bound as references of the same kind:

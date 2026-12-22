@@ -12,6 +12,7 @@ ferro_diag = { path = "crates/ferro_diag" }
 ferro_syntax = { path = "crates/ferro_syntax" }
 ferro_sema = { path = "crates/ferro_sema" }
 ferro_fir = { path = "crates/ferro_fir" }
+ferro_borrowck = { path = "crates/ferro_borrowck" }
 ferro_codegen_c = { path = "crates/ferro_codegen_c" }
 ferro_runtime = { path = "crates/ferro_runtime" }
 ferro_driver = { path = "crates/ferro_driver" }

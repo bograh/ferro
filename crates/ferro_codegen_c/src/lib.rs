@@ -7,7 +7,7 @@ use ferro_fir::*;
 
 mod types;
 
-use types::{c_type, field_name, int_c_type, variant_field_name, write_value};
+use types::{c_type, clone_value, field_name, int_c_type, variant_field_name, write_value};
 
 pub struct CodegenOptions {
     /// Panic on integer overflow (debug builds). When false, arithmetic wraps.
@@ -149,7 +149,8 @@ impl FnGen<'_> {
 
     fn operand(&self, op: &Operand) -> String {
         match op {
-            Operand::Copy(p) => self.place(p),
+            // A move is a bitwise copy; the source is never used again.
+            Operand::Copy(p) | Operand::Move(p) => self.place(p),
             Operand::Const(c, ty) => match (c, self.m.tcx.kind(*ty)) {
                 (Const::Int(v), TyKind::Int(it)) => int_const(*it, *v),
                 (Const::Float(v), TyKind::Float(ft)) => float_const(*ft, *v),
@@ -201,6 +202,10 @@ impl FnGen<'_> {
                 format!("(({}){{ {init} }})", c_type(self.m, *ty))
             }
             Rvalue::Discriminant(place) => format!("{}.tag", self.place(place)),
+            Rvalue::Clone(place) => {
+                let ty = self.f.place_ty(&self.m.tcx, place);
+                clone_value(self.m, &self.place(place), ty)
+            }
             Rvalue::Variant(ty, v, ops) => {
                 let c_ty = c_type(self.m, *ty);
                 if ops.is_empty() {
@@ -261,9 +266,14 @@ impl FnGen<'_> {
     }
 
     fn statement(&mut self, s: &Statement) {
-        let StatementKind::Assign(place, rv) = &s.kind;
-        let rhs = self.rvalue(rv, s.span);
-        let _ = writeln!(self.out, "    {} = {rhs};", self.place(place));
+        match &s.kind {
+            StatementKind::Assign(place, rv) => {
+                let rhs = self.rvalue(rv, s.span);
+                let _ = writeln!(self.out, "    {} = {rhs};", self.place(place));
+            }
+            // Only the borrow checker cares about consumed values.
+            StatementKind::Consume(_) => {}
+        }
     }
 
     fn terminator(&mut self, t: &Terminator) {

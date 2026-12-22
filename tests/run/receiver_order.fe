@@ -1,4 +1,5 @@
-// A by-value receiver is evaluated before the arguments, as in Rust.
+// A by-value receiver is evaluated before the arguments, as in Rust: the
+// copy made by `.clone()` is taken before `bump` runs.
 type P struct { n: int }
 
 impl P {
@@ -7,16 +8,16 @@ impl P {
         self.n += 1
         self.n
     }
-    fn go(&mut self) -> int { self.sum(self.bump()) }
+    fn go(&mut self) -> int { self.clone().sum(self.bump()) }
 }
 
 fn main() {
     var a = P { n: 10 }
     println("{}", a.go())
     var b = P { n: 10 }
-    println("{}", b.sum(b.bump()))
+    println("{}", b.clone().sum(b.bump()))
     var t = (P { n: 1 }, 0)
-    println("{}", t.0.sum(t.0.bump()))
+    println("{}", t.0.clone().sum(t.0.bump()))
     println("{} {} {}", a.n, b.n, t.0.n)
 }
 

@@ -1,0 +1,65 @@
+// E0301: using a value after it was moved. (Sema's move errors, E0305 to
+// E0307, are in move_out_errors.fe: the borrow checker only runs on
+// programs without them.)
+type Point struct { x: int, y: int }
+type Shape enum { Circle(c: Point), Empty }
+
+impl Point {
+    fn into_x(self) -> int { self.x }
+}
+
+fn take(p: Point) {}
+
+fn after_move() {
+    let p = Point { x: 1, y: 2 }
+    let q = p
+    println("{:?}", p) // error: E0301 @ 16
+}
+
+fn in_loop() {
+    let p = Point { x: 1, y: 2 }
+    var i = 0
+    while i < 3 {
+        take(p) // error: E0301 @ 23
+        i += 1
+    }
+}
+
+fn after_join(c: bool) {
+    let p = Point { x: 1, y: 2 }
+    if c {
+        take(p)
+    }
+    take(p) // error: E0301 @ 33
+}
+
+fn after_match(s: Shape) {
+    match s {
+        Circle(c) => take(c)
+        Empty => {}
+    }
+    match s {
+        Empty => {} // error: E0301 @ 42
+        _ => {}
+    }
+}
+
+fn after_if_let(s: Shape) -> int {
+    if let Circle(c) = s {
+        take(c)
+    }
+    let t = s // error: E0301 @ 51
+    0
+}
+
+fn after_self_by_value() -> int {
+    let p = Point { x: 1, y: 2 }
+    let x = p.into_x()
+    x + p.y // error: E0301 @ 58
+}
+
+fn twice_in_one_call(p: Point) -> (Point, Point) {
+    (p, p) // error: E0301 @ 62
+}
+
+fn main() {}

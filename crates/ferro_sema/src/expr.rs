@@ -444,7 +444,7 @@ impl Checker<'_> {
 
     /// A short description of a place for messages: `p`, `self.x`, `t.0`,
     /// `*r`.
-    fn place_text(&self, e: ExprId) -> String {
+    pub(crate) fn place_text(&self, e: ExprId) -> String {
         match &self.m.expr(e).kind {
             ExprKind::Name(sym) => self.name(*sym).to_string(),
             ExprKind::Field(base, name) => {
@@ -977,6 +977,11 @@ impl Checker<'_> {
             self.check_call_args(e, &what, &info.sig.params[1..], args);
             self.t.method.insert(e, MethodRes::Method(id));
             return info.sig.ret;
+        }
+        if method == "clone" {
+            self.check_call_args(e, "method `clone`", &[], args);
+            self.t.method.insert(e, MethodRes::Clone);
+            return self_ty;
         }
         if let Some(target) = method
             .strip_prefix("as_")
