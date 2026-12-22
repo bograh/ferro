@@ -16,7 +16,7 @@ use ferro_syntax::ast::*;
 
 use crate::check::Checker;
 use crate::expr::PlaceMut;
-use crate::{Builtin, LocalId, MethodRes, Res, Ty};
+use crate::{Builtin, LocalId, MethodRes, Res, Ty, TyKind};
 
 /// Where a type is written, for the E0310 checks.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -313,7 +313,41 @@ impl MoveCheck<'_, '_> {
         if !self.cx.t.tcx.is_copy(ty) {
             self.move_out(e, None, false);
         }
+        // A `&mut` passed on as `&` only reads.
+        let shared = self
+            .cx
+            .t
+            .coercions
+            .get(&e)
+            .is_some_and(|c| matches!(self.cx.t.tcx.kind(c.to), TyKind::Ref(false, _)));
+        if !shared {
+            self.mut_ref_out(e, None);
+        }
         self.visit(e);
+    }
+
+    /// E0302 if `e` copies a `&mut` out from behind a `&` reference
+    /// (`*q` for `q: &&mut T`): the copy would allow changing what the
+    /// `&` reference only lets you read. For a scrutinee, `binding` is the
+    /// pattern binding that gets the `&mut`.
+    fn mut_ref_out(&mut self, e: ExprId, binding: Option<PatId>) {
+        let ty = self.cx.t.ty(e);
+        if !matches!(self.cx.t.tcx.kind(ty), TyKind::Ref(true, _)) || !self.cx.behind_shared(e) {
+            return;
+        }
+        let text = self.cx.place_text(e);
+        let msg = format!("cannot reborrow `{text}` as mutable, as it is behind a `&` reference");
+        let d = Diagnostic::error("E0302", msg)
+            .primary(
+                self.cx.span(e),
+                "copies a `&mut` out from behind a `&` reference",
+            )
+            .hint(self.cx.behind_ref_hint(e));
+        let d = match binding {
+            Some(b) => d.secondary(self.cx.m.pat(b).span, "this binding would be a `&mut`"),
+            None => d,
+        };
+        self.cx.err(d);
     }
 
     /// Checks a move of the value of `e`, which isn't Copy. For a
@@ -437,6 +471,12 @@ impl MoveCheck<'_, '_> {
             .find_map(|p| self.cx.t.moving_binding(self.cx.m, *p));
         if let Some(binding) = moving {
             self.move_out(scrut, Some(binding), is_let);
+        }
+        if let Some(binding) = pats
+            .iter()
+            .find_map(|p| self.cx.t.mut_ref_binding(self.cx.m, *p))
+        {
+            self.mut_ref_out(scrut, Some(binding));
         }
         self.visit(scrut);
     }

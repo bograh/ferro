@@ -249,6 +249,29 @@ fn read_only(p: &Point, n: &mut int) {
 
 The parameter `n` itself can't be reassigned, because parameters are never `var`, but what it points to can be changed.
 
+A `&mut` reference reached through a `&` reference only allows reading, however deep it is. Matching on `&n` binds `q` as a `&&mut int`, and through `q` the `int` can be read but not changed. The `&mut` can't be copied out to change it elsewhere either:
+
+```ferro
+fn read(r: &int) -> int { *r }
+fn bump(r: &mut int) { *r += 1 }
+
+fn sneaky(n: &mut int) {
+    match &n {
+        q => {
+            println("{}", **q)  // fine: reading
+            read(*q)            // fine: passed on as `&int`
+            **q = 5             // error[E0302]: `**q` is behind a `&` reference
+            bump(*q)            // error[E0302]: cannot reborrow `*q` as mutable
+            match *q {          // error[E0302]: `x` would get a `&mut int`
+                x => *x = 5
+            }
+        }
+    }
+}
+```
+
+The same goes for `(**q).x = 1` and for `&mut self` methods called on `**q` or `*q`. To change the value, match on `n` itself, or on `&mut n`.
+
 A value that isn't a place, such as `&5` or `&mut f()`, borrows a temporary that lives until the end of the call.
 
 ### Printing references

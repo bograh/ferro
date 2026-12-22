@@ -172,21 +172,33 @@ impl Tables {
     /// value. Matching such a pattern moves the whole scrutinee; bindings
     /// made through a reference are references, which are Copy.
     pub fn moving_binding(&self, m: &Module, pat: PatId) -> Option<PatId> {
+        self.binding_where(m, pat, &|ty| !self.tcx.is_copy(ty))
+    }
+
+    /// The first binding in `pat` that is a `&mut` reference.
+    pub fn mut_ref_binding(&self, m: &Module, pat: PatId) -> Option<PatId> {
+        self.binding_where(m, pat, &|ty| {
+            matches!(self.tcx.kind(ty), crate::TyKind::Ref(true, _))
+        })
+    }
+
+    /// The first binding in `pat` whose type satisfies `pred`.
+    fn binding_where(&self, m: &Module, pat: PatId, pred: &dyn Fn(Ty) -> bool) -> Option<PatId> {
         match &m.pat(pat).kind {
             PatKind::Binding(_) => {
                 let local = self.pat_local.get(&pat)?;
-                (!self.tcx.is_copy(self.local(*local).ty)).then_some(pat)
+                pred(self.local(*local).ty).then_some(pat)
             }
             PatKind::Tuple(subs) | PatKind::Or(subs) => {
-                subs.iter().find_map(|&s| self.moving_binding(m, s))
+                subs.iter().find_map(|&s| self.binding_where(m, s, pred))
             }
             PatKind::Variant { args, .. } => args
                 .iter()
                 .flatten()
-                .find_map(|&s| self.moving_binding(m, s)),
-            PatKind::Struct { fields, .. } => {
-                fields.iter().find_map(|f| self.moving_binding(m, f.pat))
-            }
+                .find_map(|&s| self.binding_where(m, s, pred)),
+            PatKind::Struct { fields, .. } => fields
+                .iter()
+                .find_map(|f| self.binding_where(m, f.pat, pred)),
             PatKind::Wild | PatKind::Lit(_) | PatKind::Range(..) => None,
         }
     }

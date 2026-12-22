@@ -1,0 +1,73 @@
+// E0302: a `&mut` reached through a `&` reference only allows reading, at
+// any depth: no writes through it, no `&mut` borrows of what it points
+// to, and no copying the `&mut` itself out to use it elsewhere.
+type Point struct {
+    x: int
+    y: int
+}
+
+impl Point {
+    fn shift(&mut self) {
+        self.x += 1
+    }
+}
+
+fn take_mut(r: &mut int) {
+    *r += 100
+}
+
+fn take(r: &int) -> int {
+    *r
+}
+
+fn take_point(p: &mut Point) {}
+
+fn ints(p: &mut int) {
+    match &p {
+        q => {
+            **q = 5 // error: E0302 @ 28
+            take_mut(*q) // error: E0302 @ 29
+            take_mut(&mut **q) // error: E0302 @ 30
+            // Reading is fine, and so is passing the `&mut` on as `&`.
+            print("{} {}", **q, take(*q))
+        }
+    }
+}
+
+fn points(pt: &mut Point) {
+    match &pt {
+        t => {
+            (**t).x = 9 // error: E0302 @ 40
+            (**t).shift() // error: E0302 @ 41
+            (*t).shift() // error: E0302 @ 42
+            take_point(*t) // error: E0302 @ 43
+            match *t { // error: E0302 @ 44
+                x => x.x = 100
+            }
+        }
+    }
+}
+
+// The reviewer's use-after-free: `**q` frees the box `r` points into.
+fn boxes(b: &mut Box[int]) {
+    match &b {
+        q => {
+            match &**b {
+                r => {
+                    **q = Box.new(5) // error: E0302 @ 57
+                    print("{}", *r)
+                }
+            }
+        }
+    }
+}
+
+// Through a `&mut` in a variable that isn't `var`, writing is fine.
+fn direct(p: &mut Point) {
+    p.x = 1
+    match p {
+        q => q.shift()
+    }
+}
+
+fn main() {}

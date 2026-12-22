@@ -429,12 +429,12 @@ impl Checker<'_> {
             },
             ExprKind::TupleField(base, _, _) | ExprKind::Field(base, _) => {
                 match self.t.tcx.deref_mutability(self.t.ty(*base)) {
-                    Some(mutable) => PlaceMut::BehindRef(mutable),
+                    Some(mutable) => PlaceMut::BehindRef(mutable && !self.behind_shared(*base)),
                     None => self.place_mutability(*base),
                 }
             }
             ExprKind::Deref(base) => match self.t.tcx.pointee(self.t.ty(*base)) {
-                Some((_, mutable)) => PlaceMut::BehindRef(mutable),
+                Some((_, mutable)) => PlaceMut::BehindRef(mutable && !self.behind_shared(*base)),
                 // A box's contents belong to the box.
                 None if self.t.tcx.box_inner(self.t.ty(*base)).is_some() => {
                     self.place_mutability(*base)
@@ -443,6 +443,13 @@ impl Checker<'_> {
             },
             _ => PlaceMut::NotPlace,
         }
+    }
+
+    /// Whether the place `e` is reached through a `&` reference, so that
+    /// a `&mut` stored there only allows reading: `*q` for `q: &&mut T`.
+    /// A local holding a `&mut` (even one that isn't `var`) does not count.
+    pub(crate) fn behind_shared(&self, e: ExprId) -> bool {
+        matches!(self.place_mutability(e), PlaceMut::BehindRef(false))
     }
 
     /// True for the expression forms that can name a place: `x`, `x.f`,
@@ -460,11 +467,20 @@ impl Checker<'_> {
         match &self.m.expr(e).kind {
             ExprKind::Name(sym) => self.name(*sym).to_string(),
             ExprKind::Field(base, name) => {
-                format!("{}.{}", self.place_text(*base), self.name(name.sym))
+                format!("{}.{}", self.base_text(*base), self.name(name.sym))
             }
-            ExprKind::TupleField(base, i, _) => format!("{}.{i}", self.place_text(*base)),
+            ExprKind::TupleField(base, i, _) => format!("{}.{i}", self.base_text(*base)),
             ExprKind::Deref(base) => format!("*{}", self.place_text(*base)),
             _ => "this value".to_string(),
+        }
+    }
+
+    /// `place_text` of the base of a field access: `(*r).x` needs the
+    /// parentheses.
+    fn base_text(&self, base: ExprId) -> String {
+        match self.m.expr(base).kind {
+            ExprKind::Deref(_) => format!("({})", self.place_text(base)),
+            _ => self.place_text(base),
         }
     }
 
@@ -485,7 +501,7 @@ impl Checker<'_> {
 
     /// A hint for mutating through a `&` reference: methods should take
     /// `&mut self`, functions `&mut T`.
-    fn behind_ref_hint(&self, e: ExprId) -> String {
+    pub(crate) fn behind_ref_hint(&self, e: ExprId) -> String {
         let root = self.place_root(e);
         let is_param = root.is_some_and(|l| self.t.fns.iter().any(|f| f.params.contains(&l)));
         match root {
@@ -1338,7 +1354,9 @@ impl Checker<'_> {
         let span = self.span(recv);
         let recv_ty = self.t.ty(recv);
         if is_receiver && let Some(mutable) = self.t.tcx.deref_mutability(recv_ty) {
-            if !mutable {
+            // `(*q).shift()` with `q: &&mut Point` reborrows `**q`, which
+            // is behind the outer `&`.
+            if !mutable || self.behind_shared(recv) {
                 let msg = format!(
                     "cannot borrow `*{}` as mutable, as it is behind a `&` reference",
                     self.place_text(recv)
