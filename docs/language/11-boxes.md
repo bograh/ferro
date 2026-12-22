@@ -202,7 +202,7 @@ var c = a.clone()
 println("{} {}", a, c)         // 7 8
 ```
 
-`.clone()` on a box clones the box. To clone just the value inside, write `(*b).clone()`.
+`.clone()` on a box clones the box. To clone just the value inside, write `(*b).clone()`. Cloning a box always copies its contents with the built-in deep copy, even when the boxed type defines its own `clone` method; `(*b).clone()` calls that method (see [`.clone()`](10-ownership.md#clone)).
 
 ## Type arguments
 

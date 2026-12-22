@@ -141,7 +141,25 @@ show(a)
 show(b)
 ```
 
-`.clone()` works on structs, enums, tuples, boxes and scalars, and looks through references: on a `r: &Point`, `r.clone()` is a `Point`. A type that defines its own `clone` method uses that one instead.
+`.clone()` works on structs, enums, tuples, boxes and scalars, and looks through references: on a `r: &Point`, `r.clone()` is a `Point`.
+
+A type can define its own `clone` method. Calling `.clone()` on a value of that type calls it, but cloning a value that *contains* one (a struct field, a tuple element, a variant's field, or the contents of a box) doesn't: the containing value is cloned by the built-in deep copy, which copies every part field by field and never calls a user-defined `clone`:
+
+```ferro
+impl Counter {
+    fn clone(&self) -> Counter { Counter { n: self.n + 100 } }
+}
+
+let c = Counter { n: 1 }
+let w = Wrapper { c: Counter { n: 2 } }
+let b = Box.new(Counter { n: 3 })
+c.clone()       // Counter { n: 101 }: the method above
+w.clone()       // Wrapper { c: Counter { n: 2 } }: the built-in copy
+b.clone()       // a box of Counter { n: 3 }: the built-in copy
+(*b).clone()    // Counter { n: 103 }: the method above
+```
+
+*Planned:* with traits (v0.2), the built-in copy will use a type's own `clone` for its parts.
 
 A clone is deep: cloning a value that holds boxes copies what they point to, too, so the clone and the original can change independently. Cloning a box gives a new box; see [Cloning](11-boxes.md#cloning).
 
