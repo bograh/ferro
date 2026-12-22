@@ -1,0 +1,137 @@
+// What the aliasing rules allow: borrows of disjoint places, any number
+// of shared borrows, reads next to shared borrows, borrows that end
+// before the next argument, and changes made through a match's bindings.
+type Point struct {
+    x: int
+    y: int
+}
+
+type Line struct {
+    a: Point
+    b: Point
+}
+
+type Count enum {
+    More(n: int)
+    Done
+}
+
+type Tree enum {
+    Node(left: Point, right: Point)
+    Leaf
+}
+
+impl Point {
+    fn sum(&self) -> int { self.x + self.y }
+    fn set_x(&mut self, x: int) { self.x = x }
+    fn add(&mut self, other: &Point) {
+        self.x += other.x
+        self.y += other.y
+    }
+}
+
+fn swap(a: &mut int, b: &mut int) {
+    let t = *a
+    *a = *b
+    *b = t
+}
+
+fn swap_points(a: &mut Point, b: &mut Point) {
+    swap(&mut a.x, &mut b.x)
+    swap(&mut a.y, &mut b.y)
+}
+
+fn total(a: &Point, b: &Point, c: &Line) -> int {
+    a.sum() + b.sum() + c.a.sum() + c.b.sum()
+}
+
+fn scaled(p: &Point, k: int) -> int { p.sum() * k }
+
+fn bump(n: &mut int) -> int {
+    *n += 1
+    *n
+}
+
+fn add_from(k: int, n: &mut int) { *n += k }
+
+fn main() {
+    // Disjoint fields can be borrowed `&mut` together.
+    var p = Point { x: 1, y: 2 }
+    swap(&mut p.x, &mut p.y)
+    println("{:?}", p)
+    var l = Line { a: Point { x: 1, y: 2 }, b: Point { x: 3, y: 4 } }
+    swap_points(&mut l.a, &mut l.b)
+    swap(&mut l.a.x, &mut l.b.y)
+    println("{:?}", l)
+
+    // Any number of shared borrows, of the same place or overlapping ones.
+    println("{}", total(&l.a, &l.a, &l))
+
+    // Copy reads next to shared borrows.
+    println("{}", scaled(&p, p.x))
+    println("{} {}", p.sum(), p.x)
+
+    // A `&mut self` receiver may read itself in its arguments: the
+    // arguments are evaluated before the method borrows it.
+    p.set_x(p.x + p.y)
+    println("{:?}", p)
+    // A borrow inside a nested call ends when that call returns, and a
+    // read made before a `&mut` borrow is fine.
+    var n = 1
+    add_from(bump(&mut n), &mut n)
+    println("{}", n)
+    add_from(n, &mut n)
+    println("{}", n)
+    // Different variables never overlap.
+    var q = Point { x: 10, y: 20 }
+    q.add(&p)
+    println("{:?}", q)
+
+    // Mutating through the bindings of a `&mut` match.
+    var t = Tree.Node(Point { x: 1, y: 2 }, Point { x: 3, y: 4 })
+    match &mut t {
+        Tree.Node(left, right) => {
+            left.set_x(100)
+            right.y += left.x
+            swap(&mut left.y, &mut right.x)
+        }
+        Tree.Leaf => {}
+    }
+    // The scrutinee is usable again after the arm.
+    println("{:?}", t)
+    if let Tree.Node(left, _) = &mut t {
+        left.add(&q)
+    }
+    t = Tree.Leaf
+    println("{:?}", t)
+
+    // Reading the scrutinee is fine while shared bindings borrow it.
+    let u = Tree.Node(Point { x: 5, y: 6 }, Point { x: 7, y: 8 })
+    match &u {
+        Tree.Node(left, right) => println("{} {:?} {}", left.sum(), u, total(left, right, &l))
+        Tree.Leaf => {}
+    }
+
+    // Arms whose bindings are copies don't borrow the scrutinee.
+    var c = Count.More(1)
+    while let Count.More(k) = &c {
+        print("{} ", k)
+        c = if k > 4 { Count.Done } else { Count.More(k * 2) }
+    }
+    println("{:?}", c)
+}
+
+// expect:
+// Point { x: 2, y: 1 }
+// Line { a: Point { x: 2, y: 4 }, b: Point { x: 1, y: 3 } }
+// 22
+// 6
+// 3 2
+// Point { x: 3, y: 1 }
+// 4
+// 8
+// Point { x: 13, y: 21 }
+// Node(Point { x: 100, y: 3 }, Point { x: 2, y: 104 })
+// Leaf
+// 11 Node(Point { x: 5, y: 6 }, Point { x: 7, y: 8 }) 36
+// 1 2 4 8 Done

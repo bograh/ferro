@@ -6,7 +6,10 @@
 //!   lifetimes are needed;
 //! - what may be moved (E0305, E0306, E0307). Only whole variables are
 //!   moved, so the flow-sensitive check in `ferro_borrowck` (E0301) only
-//!   has to track whole variables.
+//!   has to track whole variables;
+//! - aliasing (E0303, E0304), in the `alias` submodule.
+
+mod alias;
 
 use ferro_diag::Diagnostic;
 use ferro_syntax::ast::*;

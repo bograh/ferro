@@ -38,7 +38,7 @@ $ ferro run fib.fe
 7. [Structs and methods](07-structs-and-methods.md): declaring structs, literals, fields, `impl`, methods, `Self`
 8. [Enums](08-enums.md): declaring enums, variants with fields, building enum values
 9. [Pattern matching](09-pattern-matching.md): `match`, pattern forms, guards, `|`, `if let`, `while let`, patterns in `let`, exhaustiveness
-10. [Ownership and references](10-ownership.md): moves, `.clone()`, `&T` and `&mut T`, `&`, `*`, automatic dereferencing, where references can be, matching on references
+10. [Ownership and references](10-ownership.md): moves, `.clone()`, `&T` and `&mut T`, `&`, `*`, automatic dereferencing, where references can be, matching on references, aliasing rules
 11. Boxes (*planned*): `Box[T]`, recursive types, drops
 12. [The `ferro` tool](12-the-ferro-tool.md): `run`, `build`, `check`, and their flags
 13. [Error reference](13-errors.md): every compiler error code and what it means
@@ -60,7 +60,8 @@ $ ferro run fib.fe
 | Exhaustiveness and unreachable-arm checking | Implemented |
 | References (`&T`, `&mut T`) as parameters, `&`/`*`, auto-deref, matching on references | Implemented |
 | Moves, use-after-move checks, `.clone()` | Implemented |
-| Aliasing checks, `Box`, drops | Planned (Plan 3) |
+| Aliasing checks | Implemented |
+| `Box`, drops | Planned (Plan 3) |
 | `String`, `Vec`, `Option`, `Result`, `?`, `for` | Planned (Plan 4) |
 | Traits, generics, closures | Planned (v0.2) |
 | Packages, `ferro test`, `ferro fmt` | Planned (v0.3) |

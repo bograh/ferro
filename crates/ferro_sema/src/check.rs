@@ -482,6 +482,7 @@ impl Checker<'_> {
         self.coerce(body_ty, info.sig.ret, span);
         self.check_ref_escapes(&f.body);
         self.check_moves(&f.body);
+        self.check_aliasing(&f.body);
     }
 
     // ----- helpers -------------------------------------------------------
@@ -1123,6 +1124,100 @@ type L struct { a: P, b: P }
         assert_eq!(
             with_point("fn f(o: (P, int)) { match o { (p, _) if p.x > 0 => {}\n _ => {} } }"),
             Vec::<&str>::new()
+        );
+    }
+
+    #[test]
+    fn conflicting_borrows_in_a_call() {
+        let fns = "fn two(a: &mut int, b: &mut int) {}\nfn mr(a: &mut P, k: int) {}\nfn sm(a: &P, b: &mut int) {}\nfn ss(a: &P, b: &P) {}\nfn mv(a: &P, p: P) {}\nfn get(a: &mut int) -> int { 1 }\nfn sk(k: int, a: &mut int) {}\n";
+        let alias = |body: &str| {
+            with_point(&format!(
+                "{fns}fn f(r: &mut int) {{ var p = P {{ x: 1, y: 2 }}\n var n = 1\n {body} }}"
+            ))
+        };
+        // Disjoint places, shared borrows, and borrows that end in a
+        // nested call are fine.
+        for body in [
+            "two(&mut p.x, &mut p.y)",
+            "ss(&p, &p)",
+            "sm(&p, &mut n)",
+            "mr(&mut p, n)",
+            "sk(p.x, &mut p.x)",
+            "sk(get(&mut n), &mut n)",
+            "n = p.sum()",
+            "two(r, &mut n)",
+            "println(\"{:?} {}\", p, p.x)",
+        ] {
+            assert_eq!(alias(body), Vec::<&str>::new(), "in {body}");
+        }
+        assert_eq!(alias("two(&mut n, &mut n)"), ["E0303"]);
+        assert_eq!(alias("two(r, r)"), ["E0303"]);
+        assert_eq!(alias("two(&mut p.x, &mut p.x)"), ["E0303"]);
+        assert_eq!(alias("mr(&mut p, p.x)"), ["E0303"]);
+        assert_eq!(alias("mr(&mut p, p.sum())"), ["E0303"]);
+        assert_eq!(alias("sm(&p, &mut p.x)"), ["E0303"]);
+        assert_eq!(alias("mv(&p, p)"), ["E0303"]);
+        assert_eq!(alias("two(&mut n, &mut { n = 2; n })"), ["E0303"]);
+        assert_eq!(alias("println(\"{} {}\", n, { n = 2; 1 })"), ["E0303"]);
+        // Receivers: `&mut self` conflicts with borrows passed alongside,
+        // but is only reserved while its arguments are evaluated, so they
+        // may read it (a two-phase borrow).
+        let recv = |body: &str| {
+            codes(&format!(
+                "type C struct {{ n: int }}\nimpl C {{\n fn take(&mut self, o: &C) {{}}\n fn put(&mut self, k: int) {{}}\n fn eat(&mut self, o: C) {{}}\n}}\nfn main() {{ var c = C {{ n: 1 }}\n {body} }}"
+            ))
+        };
+        assert_eq!(recv("c.put(c.n + 1)"), Vec::<&str>::new());
+        assert_eq!(recv("c.take(&c)"), ["E0303"]);
+        assert_eq!(recv("c.eat(c)"), ["E0303"]);
+        assert_eq!(recv("c.put({ c.n = 2; 1 })"), ["E0303"]);
+    }
+
+    #[test]
+    fn match_bindings_keep_their_place_borrowed() {
+        let src = |body: &str| {
+            with_point(&format!(
+                "type T enum {{ Two(a: P, b: P), Zero }}\nfn take(t: T) {{}}\nfn touch(t: &mut T) {{}}\nfn look(t: &T) {{}}\nfn bad(t: &mut T) -> bool {{ true }}\nfn f(r: &mut T) {{ var t = T.Zero\n {body} }}"
+            ))
+        };
+        // Through the bindings, and after the arm, anything goes.
+        assert_eq!(
+            src(
+                "match &mut t { T.Two(a, b) => { a.shift()\n b.x = a.x }\n T.Zero => {} }\n touch(&mut t)\n t = T.Zero"
+            ),
+            Vec::<&str>::new()
+        );
+        // Shared bindings allow reads and shared borrows of the place.
+        assert_eq!(
+            src("if let T.Two(a, _) = &t { look(&t)\n println(\"{:?} {}\", t, a.x) }"),
+            Vec::<&str>::new()
+        );
+        // Bindings that are copies borrow nothing.
+        assert_eq!(
+            src("match &mut t { T.Two(P { x, .. }, _) => { t = T.Zero }\n T.Zero => {} }"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            src("match &t { T.Two(a, _) => { t = T.Zero }\n T.Zero => {} }"),
+            ["E0304"]
+        );
+        assert_eq!(
+            src("match &t { T.Two(a, _) => take(t)\n T.Zero => {} }"),
+            ["E0304"]
+        );
+        assert_eq!(src("if let T.Two(a, _) = &t { touch(&mut t) }"), ["E0304"]);
+        assert_eq!(src("if let T.Two(a, _) = r { look(&*r) }"), ["E0304"]);
+        assert_eq!(src("while let T.Two(a, _) = r { touch(r) }"), ["E0304"]);
+        assert_eq!(src("if let T.Two(a, _) = &mut t { look(&t) }"), ["E0304"]);
+        // Guards are part of the arm.
+        assert_eq!(
+            src("match &mut t { T.Two(a, _) if bad(&mut t) => {}\n _ => {} }"),
+            ["E0304"]
+        );
+        // A `&mut self` method call on an overlapping place.
+        assert_eq!(
+            src("if let T.Two(a, _) = &t { if let T.Two(c, d) = &mut t { c.shift() } }"),
+            ["E0304"]
         );
     }
 

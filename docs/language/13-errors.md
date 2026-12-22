@@ -76,12 +76,14 @@ Warnings (codes starting with `W`) print the same way, but with `warning[...]`. 
 |---|---|
 | E0301 | Using a value after it has been moved: read, borrowed, printed, matched, moved again, or a field of it assigned. Also reported when the move happens on only some paths (in one branch of an `if`, or in an earlier iteration of a loop). Assign the variable a new value first, or move a `.clone()` |
 | E0302 | Changing something you may not modify: `&mut x` or a `&mut self` method call on a `let` variable, or on something reached through a `&` reference; assigning through a `&` reference (`*r = 1`, `r.x = 1`, `self.x = 1` in a `&self` method) |
+| E0303 | Arguments of one call that borrow overlapping places in conflicting ways: a place borrowed `&mut` and also borrowed, read, moved or assigned by another argument (`swap(&mut a, &mut a)`, `grow(&mut p, p.x)`, `a.absorb(&mut a)`, the same `&mut` parameter passed twice), or a place borrowed `&` and also borrowed `&mut`, moved or assigned (`show(&p, p)`, `println("{} {}", n, { n = 2; 1 })`). Different fields don't overlap |
+| E0304 | Changing a place while the bindings of a `match`, `if let` or `while let` arm borrow from it: moving it, assigning to it, borrowing it `&mut` (also through a `&mut self` method or by passing the matched `&mut` reference on), or, when the bindings are `&mut`, borrowing or printing it. Change it through the bindings, or after the arm |
 | E0305 | Moving a struct or enum out of a reference: `*r`, `r.field` with `r: &T`, `self.field` in a `&self` method, calling a by-value `self` method through a reference, or a `match`/`if let`/`while let` on `*r` whose pattern binds a struct or enum by value |
 | E0306 | Moving a struct or enum out of a field of a value (`p.name`, `t.0`, `f().0`), including a `match`, `if let`, `while let` or `let` pattern on a field that binds a struct or enum by value. Copy the field with `.clone()`, take the whole value apart with a pattern, or match on `&p.name` |
 | E0307 | A `match` guard that moves a variable bound by its own arm, e.g. `Some(p) if consume(p)`. Borrow it in the guard instead |
 | E0310 | A reference where references can't go: a `&` type anywhere but the whole type of a parameter (return types, fields, `let` annotations, tuples, `&&T`); `&x` anywhere but a call argument or a `match`/`if let`/`while let` scrutinee; a `let`/`var` variable or a tuple that would hold a reference |
 
-The aliasing errors arrive later in Plan 3. E0301 is reported by the borrow checker, which runs after type checking: it only appears once a program has no other errors.
+E0301 is reported by the borrow checker, which runs after type checking: it only appears once a program has no other errors.
 
 ## Patterns (E04xx)
 

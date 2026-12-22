@@ -2,7 +2,7 @@
 
 Ferro manages memory without a garbage collector, the way Rust does: every value has one owner, and other code can *borrow* it through a reference. Unlike Rust, Ferro has no lifetimes. References can't be stored or returned, so a reference never outlives the call or `match` that made it.
 
-This chapter is being written together with the feature. Moves, `.clone()` and references work today. The aliasing rules, `Box` and drops are *planned* (Plan 3; see [below](#still-to-come-planned)).
+This chapter is being written together with the feature. Moves, `.clone()`, references and the aliasing rules work today. `Box` and drops are *planned* (Plan 3; see [below](#still-to-come-planned)).
 
 ## Moves
 
@@ -251,9 +251,82 @@ if let Circle(c, _) = &s {
 
 The same happens when the value matched is already a reference, such as a `&self` receiver or a `&T` parameter. See [Matching through references](09-pattern-matching.md#matching-through-references) in chapter 9.
 
+## Aliasing
+
+A `&mut` reference is the only way to reach its place while it exists, and the place behind a `&` reference doesn't change while it exists. These are Rust's borrowing rules. Since references in Ferro live only for one call or one `match` arm, the compiler checks them without lifetimes, in two places.
+
+Two places *overlap* when one is part of the other: `p` and `p.x` overlap, `p.x` and `p.y` don't, and `r.x` (with `r: &Point`) is part of `*r`. A reference passed as an argument borrows what it points to, with its own mutability.
+
+### Within one call (E0303)
+
+The borrows that a call's arguments pass to it last until the call returns. While they last, the other arguments of the same call may not conflict with them:
+
+- a place borrowed `&mut` can't be used by another argument at all: not borrowed again, read, moved or assigned;
+- a place borrowed `&` can be borrowed `&` again and read, but not borrowed `&mut`, moved or assigned.
+
+```ferro
+fn swap(a: &mut int, b: &mut int) { ... }
+fn show(p: &Point, n: int) { ... }
+fn grow(p: &mut Point, n: int) { ... }
+
+var p = Point { x: 1, y: 2 }
+swap(&mut p.x, &mut p.y)       // fine: different fields
+show(&p, p.x)                  // fine: reading next to a `&` borrow
+swap(&mut p.x, &mut p.x)       // error[E0303]: `p.x` borrowed as mutable twice
+grow(&mut p, p.x)              // error[E0303]: `p.x` is read while `p` is borrowed `&mut`
+```
+
+This covers functions, methods, associated functions and built-ins:
+
+- **Receivers.** A method's `self` is its first argument, so `a.absorb(&mut a)` and `a.take_from(&a)` (with `&mut self`) are E0303. The other arguments may still read the receiver, because they are evaluated before the method borrows it: `p.set_x(p.x + 1)` is fine.
+- **`&mut` parameters.** Passing the same `&mut` reference twice is E0303: `swap(r, r)`.
+- **Printing.** `print`, `println` and `eprintln` borrow their arguments, so `println("{:?} {}", p, { p = q; 1 })` is E0303: `p` would be printed after it changed.
+- **Nested calls.** A borrow made inside a nested call ends when that call returns, because no function returns a reference. `add(bump(&mut n), &mut n)` is fine: `bump` is done with `n` before the second argument borrows it. Order matters the other way round: in `add(&mut n, bump(&mut n))`, the first borrow is still live when `bump` runs.
+
+To fix an E0303, copy the value you need into a variable before the call, borrow only the fields the call needs, or pass a `.clone()`.
+
+### While a match binding borrows (E0304)
+
+Matching on a reference makes the pattern's bindings borrow from the matched place: in `match &mut t { Node(l, _) => ... }`, `l` is a reference into `t`. For the rest of the arm (its guard and its body), the matched place stays borrowed:
+
+- you can't move it, assign to it or borrow it `&mut`, which includes calling a `&mut self` method on it and passing on the `&mut` reference you matched on;
+- if the bindings are `&mut` references, you can't borrow it `&` either, which includes printing it.
+
+```ferro
+type Tree enum {
+    Node(left: Point, right: Point)
+    Leaf
+}
+
+fn prune(t: &mut Tree) {
+    match t {
+        Node(l, _) => {
+            *t = Tree.Leaf     // error[E0304]: `l` still borrows from `*t`
+            l.x += 1
+        }
+        Leaf => {}
+    }
+}
+```
+
+Change the value through the bindings instead, or after the `match`. Once the arm ends, the place is free again:
+
+```ferro
+var t = Tree.Node(Point { x: 1, y: 2 }, Point { x: 3, y: 4 })
+match &mut t {
+    Node(l, r) => {
+        l.x = 100              // fine: through the bindings
+        r.y += l.x
+    }
+    Leaf => {}
+}
+t = Tree.Leaf                  // fine: the arm is over
+```
+
+The check is conservative: the whole matched place is borrowed, not just the part a binding points to. Arms whose bindings are all copies (scalar fields) don't borrow anything, so they may change the matched place. With `&` bindings, reading the matched place, borrowing it `&` again and printing it are all fine.
+
 ## Still to come (*planned*)
 
 The rest of Plan 3 adds:
 
-- **Aliasing rules.** Within one call, a place borrowed with `&mut` can't be used by any other argument. While a `match` binding borrows a place, that place can't be changed.
 - **`Box[T]`** for heap allocation and recursive types, with deterministic **drops** that free memory at the end of a scope.

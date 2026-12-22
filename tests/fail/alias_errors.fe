@@ -1,0 +1,149 @@
+// E0303: the arguments of one call borrow overlapping places in
+// conflicting ways. E0304: an arm changes the place its bindings borrow.
+type Point struct {
+    x: int
+    y: int
+}
+
+type Line struct {
+    a: Point
+    b: Point
+}
+
+type Tree enum {
+    Node(left: Point, right: Point)
+    Leaf
+}
+
+impl Point {
+    fn sum(&self) -> int { self.x + self.y }
+    fn shift(&mut self, d: int) { self.x += d }
+    fn absorb(&mut self, other: &mut Point) { self.x += other.x }
+    fn take_from(&mut self, other: &Point) { self.x += other.x }
+    fn merge(into: &mut Point, from: &mut Point) { into.x += from.x }
+}
+
+fn swap(a: &mut int, b: &mut int) {}
+fn both(a: &mut Point, b: &Point) {}
+fn mut_and_int(p: &mut Point, n: int) {}
+fn shared_and_owned(p: &Point, q: Point) {}
+fn whole_and_field(l: &mut Line, p: &mut Point) {}
+fn set(n: &mut int, v: int) {}
+fn take(t: Tree) {}
+fn touch(t: &mut Tree) {}
+
+// ----- E0303 -------------------------------------------------------------
+
+fn mut_mut() {
+    var a = 1
+    swap(&mut a, &mut a) // error: E0303 @ 39
+}
+
+fn mut_shared() {
+    var p = Point { x: 1, y: 2 }
+    both(&mut p, &p) // error: E0303 @ 44
+}
+
+fn mut_read() {
+    var p = Point { x: 1, y: 2 }
+    mut_and_int(&mut p, p.x) // error: E0303 @ 49
+}
+
+fn shared_move() {
+    let p = Point { x: 1, y: 2 }
+    shared_and_owned(&p, p) // error: E0303 @ 54
+}
+
+fn receiver_mut_mut() {
+    var a = Point { x: 1, y: 2 }
+    a.absorb(&mut a) // error: E0303 @ 59
+}
+
+fn receiver_mut_shared() {
+    var a = Point { x: 1, y: 2 }
+    a.take_from(&a) // error: E0303 @ 64
+}
+
+fn same_param_twice(n: &mut int) {
+    swap(n, n) // error: E0303 @ 68
+}
+
+fn field_prefix() {
+    var l = Line { a: Point { x: 1, y: 2 }, b: Point { x: 3, y: 4 } }
+    whole_and_field(&mut l, &mut l.a) // error: E0303 @ 73
+}
+
+fn assign_in_argument() {
+    var a = 1
+    set(&mut a, { a = 5; 6 }) // error: E0303 @ 78
+}
+
+fn print_then_assign() {
+    var p = Point { x: 1, y: 2 }
+    let q = Point { x: 3, y: 4 }
+    println("{:?} {}", p, { p = q; 1 }) // error: E0303 @ 84
+}
+
+fn assoc_call(r: &mut Point) {
+    Point.merge(r, r) // error: E0303 @ 88
+}
+
+// ----- E0304 -------------------------------------------------------------
+
+fn assign_in_arm(t: &mut Tree) {
+    match t {
+        Tree.Node(l, _) => {
+            *t = Tree.Leaf // error: E0304 @ 96
+            l.x += 1
+        }
+        Tree.Leaf => {}
+    }
+}
+
+fn move_in_arm() {
+    let t = Tree.Node(Point { x: 1, y: 2 }, Point { x: 3, y: 4 })
+    if let Tree.Node(l, _) = &t {
+        take(t) // error: E0304 @ 106
+        println("{}", l.x)
+    }
+}
+
+fn mut_borrow_in_arm() {
+    var t = Tree.Node(Point { x: 1, y: 2 }, Point { x: 3, y: 4 })
+    match &t {
+        Tree.Node(l, r) => touch(&mut t) // error: E0304 @ 114
+        Tree.Leaf => {}
+    }
+}
+
+fn shared_borrow_under_mut(t: &mut Tree) {
+    while let Tree.Node(l, _) = t {
+        l.x += 1
+        println("{:?}", t) // error: E0304 @ 122
+        return
+    }
+}
+
+fn mut_self_call_in_arm() {
+    var l = Line { a: Point { x: 1, y: 2 }, b: Point { x: 3, y: 4 } }
+    match &l {
+        Line { a, b } => l.a.shift(a.x) // error: E0304 @ 130
+    }
+}
+
+fn pass_mut_ref_in_arm(t: &mut Tree) {
+    if let Tree.Node(l, _) = t {
+        l.x += 1
+        touch(t) // error: E0304 @ 137
+    }
+}
+
+fn shared_under_mut_match() {
+    var t = Tree.Leaf
+    match &mut t {
+        Tree.Node(l, _) => println("{:?} {:?}", l, &t) // error: E0304 @ 144
+        Tree.Leaf => {}
+    }
+}
+
+fn main() {}
