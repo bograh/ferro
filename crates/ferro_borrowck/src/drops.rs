@@ -1,0 +1,321 @@
+//! Drop elaboration: decides which of the drops that lowering emitted
+//! actually run.
+//!
+//! Lowering drops every local that needs it at every exit from its scope,
+//! whether or not it still holds a value there. Using the initialization
+//! dataflow, each drop of a whole local `L` is
+//!
+//! - removed if `L` holds no value on any path that reaches it (it was
+//!   moved, or never assigned);
+//! - kept as it is if `L` holds a value on every path;
+//! - otherwise guarded by a *drop flag*: a new `bool` local that is true
+//!   exactly while `L` holds a value.
+//!
+//! A flag is set to true after each assignment of all of `L`, and to false
+//! at entry (unless `L` is a parameter) and after each move, consume or
+//! drop of `L`. A call that assigns `L` sets the flag at the start of the
+//! block it returns to, which has the call as its only predecessor. A
+//! call that moves `L` into an argument clears the flag before the call.
+//!
+//! Drops of parts of a local (`p.b` before `p.b = v`, the residue of a
+//! pattern) are kept as they are: E0301 guarantees the local holds a
+//! value there.
+
+use std::collections::HashMap;
+
+use ferro_fir::*;
+
+use crate::init::{Effect, InitAnalysis, InitState, statement_effects, terminator_effects};
+
+/// Elaborates the drops of every function. Runs after `check`, on a
+/// program without errors.
+pub fn elaborate_drops(m: &mut FirModule) {
+    for f in &mut m.fns {
+        elaborate_fn(f);
+    }
+}
+
+/// What happens to one `Drop` of a whole local.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    Remove,
+    Keep,
+    Flag,
+}
+
+fn elaborate_fn(f: &mut FirFn) {
+    let decisions = decide(f);
+    let mut flags: HashMap<Local, Local> = HashMap::new();
+    let mut order: Vec<_> = decisions.iter().collect();
+    order.sort_by_key(|(k, _)| **k);
+    for (&(bb, i), &d) in order {
+        if d == Decision::Flag
+            && let StatementKind::Drop { place, .. } = &f.blocks[bb].stmts[i].kind
+            && !flags.contains_key(&place.local)
+        {
+            f.locals.push(LocalDecl {
+                ty: Ty::BOOL,
+                name: None,
+            });
+            flags.insert(place.local, Local(f.locals.len() as u32 - 1));
+        }
+    }
+    // Where a call returns, the flag of its destination is set.
+    let mut call_inits: HashMap<usize, Local> = HashMap::new();
+    for bb in &f.blocks {
+        if let Terminator::Call {
+            dest,
+            target: Some(t),
+            ..
+        } = &bb.term
+            && dest.proj.is_empty()
+            && flags.contains_key(&dest.local)
+        {
+            call_inits.insert(t.0 as usize, dest.local);
+        }
+    }
+    let param_count = f.param_count;
+    for (bb, block) in f.blocks.iter_mut().enumerate() {
+        let old = std::mem::take(&mut block.stmts);
+        let mut stmts = vec![];
+        if bb == 0 {
+            let mut entry: Vec<(Local, Local)> = flags.iter().map(|(&l, &f)| (l, f)).collect();
+            entry.sort_by_key(|(l, _)| l.0);
+            let span = old.first().map(|s| s.span).unwrap_or_default();
+            for (l, flag) in entry {
+                let is_param = (1..=param_count).contains(&(l.0 as usize));
+                stmts.push(set_flag(flag, is_param, span));
+            }
+        }
+        if let Some(l) = call_inits.get(&bb) {
+            let span = old.first().map(|s| s.span).unwrap_or_default();
+            stmts.push(set_flag(flags[l], true, span));
+        }
+        for (i, mut s) in old.into_iter().enumerate() {
+            if let Some(d) = decisions.get(&(bb, i)) {
+                let StatementKind::Drop { place, flag } = &mut s.kind else {
+                    unreachable!("decisions are about drops");
+                };
+                match d {
+                    Decision::Remove => continue,
+                    Decision::Keep => {}
+                    Decision::Flag => *flag = Some(flags[&place.local]),
+                }
+            }
+            let updates = flag_updates(&statement_effects(&s), &flags);
+            let span = s.span;
+            stmts.push(s);
+            for (flag, value) in updates {
+                stmts.push(set_flag(flag, value, span));
+            }
+        }
+        // Moves into call arguments clear their flags before the call.
+        let span = crate::init::terminator_span(&block.term);
+        for (flag, value) in flag_updates(&terminator_effects(&block.term), &flags) {
+            if !value {
+                stmts.push(set_flag(flag, false, span));
+            }
+        }
+        block.stmts = stmts;
+    }
+}
+
+/// The decision for every `Drop` of a whole local, by (block, statement
+/// index). Drops in blocks that can't be reached are removed.
+fn decide(f: &FirFn) -> HashMap<(usize, usize), Decision> {
+    let analysis = InitAnalysis::compute(f);
+    let mut decisions = HashMap::new();
+    for (bb, block) in f.blocks.iter().enumerate() {
+        let mut state: Option<InitState> = analysis.entry(BlockId(bb as u32)).cloned();
+        for (i, s) in block.stmts.iter().enumerate() {
+            if let StatementKind::Drop { place, .. } = &s.kind
+                && place.proj.is_empty()
+            {
+                let d = match &state {
+                    None => Decision::Remove,
+                    Some(state) => {
+                        let init = state.local(place.local);
+                        if !init.maybe_init {
+                            Decision::Remove
+                        } else if init.maybe_uninit {
+                            Decision::Flag
+                        } else {
+                            Decision::Keep
+                        }
+                    }
+                };
+                decisions.insert((bb, i), d);
+            }
+            if let Some(state) = &mut state {
+                for e in statement_effects(s) {
+                    state.apply(e, s.span);
+                }
+            }
+        }
+    }
+    decisions
+}
+
+/// The values the flags of `flags` must have after `effects`: the last
+/// effect on each flagged local decides.
+fn flag_updates(effects: &[Effect], flags: &HashMap<Local, Local>) -> Vec<(Local, bool)> {
+    let mut out: Vec<(Local, bool)> = vec![];
+    for e in effects {
+        let (l, value) = match *e {
+            Effect::Init(l) => (l, true),
+            Effect::Move(l) | Effect::Drop(l) => (l, false),
+            Effect::Use(_) => continue,
+        };
+        let Some(&flag) = flags.get(&l) else {
+            continue;
+        };
+        out.retain(|(f, _)| *f != flag);
+        out.push((flag, value));
+    }
+    out
+}
+
+fn set_flag(flag: Local, value: bool, span: ferro_diag::Span) -> Statement {
+    Statement {
+        kind: StatementKind::Assign(Place::local(flag), Rvalue::Use(Operand::bool(value))),
+        span,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ferro_diag::{Diagnostics, SourceFile};
+    use ferro_syntax::{Interner, parse};
+
+    use super::*;
+
+    /// The elaborated FIR of function `index` of `src`.
+    fn elaborated(src: &str, index: usize) -> String {
+        let file = SourceFile::new("t.fe", src);
+        let mut interner = Interner::new();
+        let mut diags = Diagnostics::new();
+        let m = parse(&file, &mut interner, &mut diags);
+        let t = ferro_sema::check(&m, &interner, &mut diags);
+        assert!(!diags.has_errors(), "{:?}", diags.into_vec());
+        let mut fir = ferro_fir::lower_module(&m, &t, &interner);
+        crate::check(&fir, &mut diags);
+        assert!(!diags.has_errors(), "{:?}", diags.into_vec());
+        elaborate_drops(&mut fir);
+        ferro_fir::validate(&fir).unwrap();
+        pretty_fn(&fir, &fir.fns[index])
+    }
+
+    #[test]
+    fn drops_at_scope_end_are_unconditional() {
+        // Locals are dropped in reverse order; the temporary moved into
+        // the tuple needs no drop.
+        let src = "fn f() {\n    let a = Box.new(1)\n    let b = (Box.new(2), 3)\n}\nfn main() {}";
+        let expected = "\
+fn f() -> () {
+    let _1: Box[i64] // a
+    let _2: (Box[i64], i64) // b
+    let _3: Box[i64]
+  bb0:
+    _1 = box_new(1)
+    _3 = box_new(2)
+    _2 = (Box[i64], i64) { move _3, 3 }
+    _0 = ()
+    drop _2
+    drop _1
+    return
+}
+";
+        assert_eq!(elaborated(src, 0), expected);
+    }
+
+    #[test]
+    fn moved_values_are_not_dropped() {
+        // `b` is moved into `take` and the parameter `a` into the return
+        // value: neither is dropped.
+        let src = "fn take(b: Box[int]) {}
+fn f(a: Box[int]) -> Box[int] {
+    let b = Box.new(1)
+    take(b)
+    a
+}
+fn main() {}";
+        let expected = "\
+fn f(_1: Box[i64]) -> Box[i64] {
+    let _2: Box[i64] // b
+    let _3: ()
+  bb0:
+    _2 = box_new(1)
+    _3 = take(move _2) -> bb1
+  bb1:
+    _0 = move _1
+    return
+}
+";
+        assert_eq!(elaborated(src, 1), expected);
+    }
+
+    #[test]
+    fn conditional_moves_need_flags() {
+        // `a` is moved on one path only: its drop at the end of the block
+        // runs if the flag `_3` says it still holds a value. The flag is
+        // cleared before the call that moves `a`.
+        let src = "fn take(b: Box[int]) {}
+fn f(c: bool) {
+    let a = Box.new(1)
+    if c { take(a) }
+}
+fn main() {}";
+        let expected = "\
+fn f(_1: bool) -> () {
+    let _2: Box[i64] // a
+    let _3: bool
+  bb0:
+    _3 = false
+    _2 = box_new(1)
+    _3 = true
+    branch _1 -> bb1, bb2
+  bb1:
+    _3 = false
+    _0 = take(move _2) -> bb4
+  bb2:
+    _0 = ()
+    goto bb3
+  bb3:
+    drop _2 if _3
+    _3 = false
+    return
+  bb4:
+    goto bb3
+}
+";
+        assert_eq!(elaborated(src, 1), expected);
+    }
+
+    #[test]
+    fn reassignment_drops_the_old_value() {
+        // In the loop, `a` may have been moved by `take`: the assignment
+        // drops the old value only if the flag is set, then sets it. A call
+        // that assigns `a` sets the flag where it returns.
+        let src = "fn take(b: Box[int]) {}
+fn make() -> Box[int] { Box.new(0) }
+fn f(c: bool) {
+    var a = make()
+    while c {
+        if c { take(a) }
+        a = Box.new(2)
+    }
+}
+fn main() {}";
+        let got = elaborated(src, 2);
+        assert!(
+            got.contains("_2 = make() -> bb1\n  bb1:\n    _6 = true\n"),
+            "{got}"
+        );
+        assert!(
+            got.contains("drop _2 if _6\n    _6 = false\n    _2 = move _5\n    _6 = true\n"),
+            "{got}"
+        );
+        // After the loop, `a` always holds a value.
+        assert!(got.contains("    drop _2\n"), "{got}");
+    }
+}

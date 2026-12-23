@@ -1,0 +1,188 @@
+// Boxes: `Box.new`, `*b`, `Box.into_inner`, boxes inside other values,
+// auto-deref, deep `.clone()`, `{:?}`, and recursive types.
+type Point struct {
+    x: int
+    y: int
+}
+
+impl Point {
+    fn sum(&self) -> int {
+        self.x + self.y
+    }
+
+    fn shift(&mut self, d: int) {
+        self.x += d
+        self.y += d
+    }
+}
+
+type Holder struct {
+    label: char
+    at: Box[Point]
+}
+
+type Slot enum {
+    Full(value: Box[int])
+    Empty
+}
+
+// A singly linked list and a binary tree, through boxes.
+type List enum {
+    Cons(head: int, tail: Box[List])
+    Nil
+}
+
+type Tree enum {
+    Leaf
+    Node(left: Box[Tree], val: int, right: Box[Tree])
+}
+
+fn range_list(lo: int, hi: int) -> List {
+    if lo >= hi {
+        return Nil
+    }
+    Cons(lo, Box.new(range_list(lo + 1, hi)))
+}
+
+fn sum_list(l: &List) -> int {
+    match l {
+        Cons(head, tail) => head + sum_list(&**tail)
+        Nil => 0
+    }
+}
+
+fn insert(t: Tree, v: int) -> Tree {
+    match t {
+        Leaf => Node(Box.new(Leaf), v, Box.new(Leaf))
+        Node(l, x, r) => {
+            if v < x {
+                Node(Box.new(insert(Box.into_inner(l), v)), x, r)
+            } else {
+                Node(l, x, Box.new(insert(Box.into_inner(r), v)))
+            }
+        }
+    }
+}
+
+impl Tree {
+    // `l.sum()` calls `sum` on the tree inside the box `*l`.
+    fn sum(&self) -> int {
+        match self {
+            Leaf => 0
+            Node(l, v, r) => l.sum() + v + r.sum()
+        }
+    }
+
+    fn depth(&self) -> int {
+        match self {
+            Leaf => 0
+            Node(l, _, r) => {
+                let (a, b) = (l.depth(), r.depth())
+                if a > b { a + 1 } else { b + 1 }
+            }
+        }
+    }
+}
+
+// Through a reference to a box.
+fn bump(b: &mut Box[int]) {
+    **b += 1
+}
+
+fn get_x(h: &Holder) -> int {
+    h.at.x
+}
+
+// `h.at.clone()` is a new box; `(*h.at).clone()` a new point.
+fn clone_at(h: &Holder) -> (Box[Point], Point) {
+    (h.at.clone(), (*h.at).clone())
+}
+
+fn main() {
+    // `*b` reads and writes the contents; `{}` and `{:?}` print them.
+    var b = Box.new(41)
+    *b += 1
+    println("{} {:?}", b, b)
+    bump(&mut b)
+    println("{}", *b * 2)
+    let small: Box[u8] = Box.new(200)
+    println("{}", *small)
+
+    // `Box.into_inner` takes the value out and frees the box.
+    let n = Box.into_inner(b)
+    println("unboxed {}", n)
+    let p = Box.into_inner(Box.new(Point { x: 1, y: 2 }))
+    println("{:?}", p)
+
+    // Field access and method calls go through boxes and references.
+    var bp = Box.new(Point { x: 3, y: 4 })
+    bp.x = 10
+    bp.shift(1)
+    println("{} {} {:?}", bp.x, bp.sum(), bp)
+    var bb = Box.new(Box.new(Point { x: 5, y: 5 }))
+    bb.y = 6
+    (**bb).x += 1
+    println("{} {:?}", bb.sum(), bb)
+
+    // Boxes inside structs, enums and tuples.
+    var h = Holder { label: 'h', at: Box.new(Point { x: 7, y: 8 }) }
+    h.at.y = 9
+    h.at = Box.new(Point { x: 0, y: 1 })
+    println("{:?} {}", h, get_x(&h))
+    let slots = (Slot.Full(Box.new(3)), Slot.Empty, Box.new((1, 'a')))
+    println("{:?}", slots)
+    match &slots.0 {
+        Full(v) => println("full {}", **v)
+        Empty => println("empty")
+    }
+    let Holder { label, at } = h
+    println("{} {:?}", label, at)
+
+    // `.clone()` copies the contents: the copies change independently.
+    var orig = Holder { label: 'o', at: Box.new(Point { x: 1, y: 1 }) }
+    var copy = orig.clone()
+    copy.at.x = 100
+    orig.at.y = 50
+    println("{:?} {:?}", orig, copy)
+    let boxed = Box.new(Box.new(7))
+    var deep = boxed.clone()
+    **deep = 8
+    println("{} {}", boxed, deep)
+    println("{:?}", clone_at(&orig))
+
+    // Recursive types.
+    let l = range_list(1, 11)
+    println("list sum {}", sum_list(&l))
+    println("{:?}", range_list(0, 3))
+    var t = Tree.Leaf
+    var i = 0
+    while i < 7 {
+        t = insert(t, (i * 5) % 7)
+        i += 1
+    }
+    println("tree sum {} depth {}", t.sum(), t.depth())
+    let t2 = t.clone()
+    println("{:?}", insert(t2, 10))
+    println("{}", t.sum())
+}
+
+// expect:
+// 42 42
+// 86
+// 200
+// unboxed 43
+// Point { x: 1, y: 2 }
+// 11 16 Point { x: 11, y: 5 }
+// 12 Point { x: 6, y: 6 }
+// Holder { label: 'h', at: Point { x: 0, y: 1 } } 0
+// (Full(3), Empty, (1, 'a'))
+// full 3
+// h Point { x: 0, y: 1 }
+// Holder { label: 'o', at: Point { x: 1, y: 50 } } Holder { label: 'o', at: Point { x: 100, y: 1 } }
+// 7 8
+// (Point { x: 1, y: 50 }, Point { x: 1, y: 50 })
+// list sum 55
+// Cons(0, Cons(1, Cons(2, Nil)))
+// tree sum 21 depth 5
+// Node(Leaf, 0, Node(Node(Node(Leaf, 1, Node(Leaf, 2, Leaf)), 3, Node(Leaf, 4, Leaf)), 5, Node(Leaf, 6, Node(Leaf, 10, Leaf))))
+// 21

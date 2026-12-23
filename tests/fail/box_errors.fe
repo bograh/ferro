@@ -1,0 +1,55 @@
+// Box misuse found by the type checker: wrong type arguments (E0236),
+// moving out of a box (E0306), and boxes of references (E0310).
+type Point struct { x: int, y: int }
+type Shape enum { Circle(c: Point), Empty }
+
+impl Point {
+    fn into_x(self) -> int { self.x }
+}
+
+type Holder struct {
+    a: Box // error: E0236 @ 11
+    b: Box[int, int] // error: E0236 @ 12
+    c: Point[int] // error: E0236 @ 13
+    d: Box[&int] // error: E0310 @ 14
+}
+
+fn take(p: Point) {}
+
+fn refs(r: &mut Box[Point], s: Box[(int, &Point)]) {} // error: E0310 @ 19
+
+fn moves(b: Box[Point], s: Box[Shape], h: Box[Box[Point]]) {
+    take(*b) // error: E0306 @ 22
+    let p = *b // error: E0306 @ 23
+    let x = b.into_x() // error: E0306 @ 24
+    let inner = *h // error: E0306 @ 25
+    match *s { // error: E0306 @ 26
+        Circle(c) => take(c)
+        Empty => {}
+    }
+}
+
+// Patterns don't look into boxes: a name of a variant of the boxed enum is
+// an error, not a binding that matches everything.
+fn patterns(s: Box[Shape], r: &Box[Shape]) -> int {
+    let a = match &s {
+        Empty => 0 // error: E0202 @ 36
+    }
+    let b = match r {
+        Empty => 0 // error: E0202 @ 39
+        Circle(p) => p.x // error: E0202 @ 40
+    }
+    match s {
+        Empty => 0 // error: E0202 @ 43
+    }
+}
+
+fn main() {
+    let b: Box[&int] = Box.new(1) // error: E0310 @ 48
+    let n: int = *Box.new(2)
+    let m = *n // error: E0219 @ 50
+    let q = Box.into_inner(n) // error: E0202 @ 51
+    let r = Box.make(1) // error: E0225 @ 52
+    take(*Box.new(Point { x: 1, y: 2 })) // error: E0306 @ 53
+    let z = Box.new(Point { x: 1, y: 2 }).into_x() // error: E0306 @ 54
+}

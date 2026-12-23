@@ -35,12 +35,40 @@ impl Validator<'_> {
         if f.blocks.is_empty() {
             return Err("no basic blocks".into());
         }
+        self.call_targets()?;
         for (i, bb) in f.blocks.iter().enumerate() {
             for s in &bb.stmts {
                 self.statement(s).map_err(|e| format!("bb{i}: {e}"))?;
             }
             self.terminator(&bb.term)
                 .map_err(|e| format!("bb{i}: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// The block a call returns to must have the call as its only
+    /// predecessor: drop elaboration sets drop flags for the call's
+    /// destination at its start.
+    fn call_targets(&self) -> Result<(), String> {
+        let mut preds = vec![0usize; self.f.blocks.len()];
+        for bb in &self.f.blocks {
+            for s in bb.term.successors() {
+                if let Some(n) = preds.get_mut(s.0 as usize) {
+                    *n += 1;
+                }
+            }
+        }
+        for (i, bb) in self.f.blocks.iter().enumerate() {
+            if let Terminator::Call {
+                target: Some(t), ..
+            } = bb.term
+                && preds.get(t.0 as usize).is_some_and(|&n| n != 1)
+            {
+                return Err(format!(
+                    "bb{i}: call returns to bb{}, which has other predecessors",
+                    t.0
+                ));
+            }
         }
         Ok(())
     }
@@ -70,7 +98,24 @@ impl Validator<'_> {
     fn operand_ty(&self, op: &Operand) -> Result<Ty, String> {
         match op {
             Operand::Copy(p) => self.place_ty(p),
+            Operand::Move(p) => {
+                self.whole_local("move", p)?;
+                self.place_ty(p)
+            }
             Operand::Const(_, ty) => Ok(*ty),
+        }
+    }
+
+    /// Moves and consumes take a whole local: sema rejects moving out of a
+    /// field or through a reference.
+    fn whole_local(&self, what: &str, p: &Place) -> Result<(), String> {
+        if p.proj.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "{what} of `{}`, which is not a whole local",
+                crate::pretty::place(p)
+            ))
         }
     }
 
@@ -82,8 +127,10 @@ impl Validator<'_> {
         }
     }
 
+    /// A value of type `!` (`g(1, return n)`) is never made, so it may
+    /// stand wherever a value of another type is expected.
     fn expect_ty(&self, what: &str, found: Ty, expected: Ty) -> Result<(), String> {
-        if found == expected {
+        if found == expected || found == Ty::NEVER {
             Ok(())
         } else {
             Err(format!(
@@ -136,6 +183,19 @@ impl Validator<'_> {
                     )?;
                 }
                 Ok(*ty)
+            }
+            Rvalue::Clone(place) => self.place_ty(place),
+            Rvalue::BoxNew(op) => {
+                let inner = self.operand_ty(op)?;
+                self.m.tcx.lookup(&TyKind::Box(inner)).ok_or_else(|| {
+                    format!("box type of `{}` was never interned", self.ty_name(inner))
+                })
+            }
+            Rvalue::BoxInner(op) => {
+                let ty = self.operand_ty(op)?;
+                self.m.tcx.box_inner(ty).ok_or_else(|| {
+                    format!("contents of `{}`, which is not a box", self.ty_name(ty))
+                })
             }
             Rvalue::Discriminant(place) => {
                 let ty = self.place_ty(place)?;
@@ -190,7 +250,28 @@ impl Validator<'_> {
     }
 
     fn statement(&self, s: &Statement) -> Result<(), String> {
-        let StatementKind::Assign(place, rv) = &s.kind;
+        let (place, rv) = match &s.kind {
+            StatementKind::Assign(place, rv) => (place, rv),
+            StatementKind::Consume(place) => {
+                self.whole_local("consume", place)?;
+                return self.place_ty(place).map(|_| ());
+            }
+            StatementKind::Drop { place, flag } => {
+                let ty = self.place_ty(place)?;
+                if !self.m.tcx.needs_drop(ty) {
+                    return Err(format!(
+                        "drop of `{}`, whose type `{}` needs no drop",
+                        crate::pretty::place(place),
+                        self.ty_name(ty)
+                    ));
+                }
+                if let Some(f) = flag {
+                    let flag_ty = self.place_ty(&Place::local(*f))?;
+                    self.expect_ty("drop flag", flag_ty, Ty::BOOL)?;
+                }
+                return Ok(());
+            }
+        };
         let place_ty = self.place_ty(place)?;
         let rv_ty = self.rvalue_ty(rv)?;
         if place_ty == Ty::NEVER {
@@ -267,6 +348,41 @@ impl Validator<'_> {
                     Callee::Panic { .. } => {
                         if target.is_some() {
                             return Err("panic call must not return".into());
+                        }
+                        Ok(())
+                    }
+                    Callee::MemSwap | Callee::MemReplace => {
+                        let swap = matches!(callee, Callee::MemSwap);
+                        let name = if swap {
+                            "std.mem.swap"
+                        } else {
+                            "std.mem.replace"
+                        };
+                        let [a, b] = args.as_slice() else {
+                            return Err(format!("`{name}` takes 2 arguments"));
+                        };
+                        let a_ty = self.operand_ty(a)?;
+                        if a_ty == Ty::NEVER {
+                            // `std.mem.replace(return 3, x)` is never called.
+                            self.operand_ty(b)?;
+                            return Ok(());
+                        }
+                        let TyKind::Ref(true, value_ty) = *self.m.tcx.kind(a_ty) else {
+                            return Err(format!(
+                                "first argument to `{name}` has type `{}`, expected a `&mut`",
+                                self.ty_name(a_ty)
+                            ));
+                        };
+                        let second = format!("second argument to `{name}`");
+                        if swap {
+                            self.expect_ty(&second, self.operand_ty(b)?, a_ty)?;
+                            self.expect_ty("call destination", dest_ty, Ty::UNIT)?;
+                        } else {
+                            self.expect_ty(&second, self.operand_ty(b)?, value_ty)?;
+                            self.expect_ty("call destination", dest_ty, value_ty)?;
+                        }
+                        if target.is_none() {
+                            return Err(format!("call to `{name}` has no return block"));
                         }
                         Ok(())
                     }
@@ -365,6 +481,203 @@ mod tests {
             validate(&module(f)),
             Err(
                 "invalid FIR in `main`: bb0: projection Field(0) does not apply to `i64` in `_1.0`"
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn moves_take_whole_locals() {
+        // `_2: (i64, i64)`, moved whole: fine.
+        let mut m = module(unit_fn(vec![], Terminator::Return));
+        let pair = m.tcx.intern(TyKind::Tuple(vec![Ty::I64, Ty::I64]));
+        m.fns[0].locals.push(LocalDecl {
+            ty: pair,
+            name: None,
+        });
+        let whole = Place::local(Local(2));
+        let part = whole.project(Proj::Field(0));
+        let consume = |p: &Place| Statement {
+            kind: StatementKind::Consume(p.clone()),
+            span: Span::new(0, 0),
+        };
+        m.fns[0].blocks[0].stmts = vec![
+            assign(1, Rvalue::Clone(part.clone())),
+            assign(2, Rvalue::Use(Operand::Move(whole.clone()))),
+            consume(&whole),
+        ];
+        assert_eq!(validate(&m), Ok(()));
+        m.fns[0].blocks[0].stmts = vec![assign(1, Rvalue::Use(Operand::Move(part.clone())))];
+        assert_eq!(
+            validate(&m),
+            Err("invalid FIR in `main`: bb0: move of `_2.0`, which is not a whole local".into())
+        );
+        m.fns[0].blocks[0].stmts = vec![consume(&part)];
+        assert_eq!(
+            validate(&m),
+            Err("invalid FIR in `main`: bb0: consume of `_2.0`, which is not a whole local".into())
+        );
+    }
+
+    #[test]
+    fn checks_boxes_and_drops() {
+        // `_2: Box[i64]`, `_3: bool`.
+        let mut m = module(unit_fn(vec![], Terminator::Return));
+        let box_ty = m.tcx.intern(TyKind::Box(Ty::I64));
+        let f = &mut m.fns[0];
+        for ty in [box_ty, Ty::BOOL] {
+            f.locals.push(LocalDecl { ty, name: None });
+        }
+        let b = Place::local(Local(2));
+        let drop = |place: Place, flag: Option<Local>| Statement {
+            kind: StatementKind::Drop { place, flag },
+            span: Span::new(0, 0),
+        };
+        f.blocks[0].stmts = vec![
+            assign(2, Rvalue::BoxNew(Operand::Copy(Place::local(Local(1))))),
+            assign(1, Rvalue::Use(Operand::Copy(b.project(Proj::Deref)))),
+            drop(b.clone(), Some(Local(3))),
+            assign(2, Rvalue::BoxNew(Operand::Const(Const::Int(1), Ty::I64))),
+            assign(1, Rvalue::BoxInner(Operand::Move(b.clone()))),
+        ];
+        assert_eq!(validate(&m), Ok(()));
+        m.fns[0].blocks[0].stmts = vec![drop(Place::local(Local(1)), None)];
+        assert_eq!(
+            validate(&m),
+            Err("invalid FIR in `main`: bb0: drop of `_1`, whose type `i64` needs no drop".into())
+        );
+        m.fns[0].blocks[0].stmts = vec![drop(b.clone(), Some(Local(1)))];
+        assert_eq!(
+            validate(&m),
+            Err("invalid FIR in `main`: bb0: drop flag has type `i64`, expected `bool`".into())
+        );
+        m.fns[0].blocks[0].stmts = vec![assign(
+            1,
+            Rvalue::BoxInner(Operand::Copy(Place::local(Local(1)))),
+        )];
+        assert_eq!(
+            validate(&m),
+            Err("invalid FIR in `main`: bb0: contents of `i64`, which is not a box".into())
+        );
+    }
+
+    #[test]
+    fn call_targets_have_one_predecessor() {
+        let mut f = unit_fn(vec![], Terminator::Return);
+        f.blocks = vec![
+            BasicBlock {
+                stmts: vec![],
+                term: Terminator::Call {
+                    callee: Callee::Fn(0),
+                    args: vec![],
+                    dest: Place::local(Local(0)),
+                    target: Some(BlockId(1)),
+                    span: Span::new(0, 0),
+                },
+            },
+            BasicBlock {
+                stmts: vec![],
+                term: Terminator::Goto(BlockId(1)),
+            },
+        ];
+        assert_eq!(
+            validate(&module(f)),
+            Err(
+                "invalid FIR in `main`: bb0: call returns to bb1, which has other predecessors"
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn checks_std_mem_calls() {
+        // `_2: &mut i64`, `_3: &i64`. `_1 = std.mem.replace(_2, 5)` is
+        // fine; swapping with a `&` or replacing with a `bool` is not.
+        let mut m = module(unit_fn(vec![], Terminator::Return));
+        let mut_ref = m.tcx.intern(TyKind::Ref(true, Ty::I64));
+        let shared_ref = m.tcx.intern(TyKind::Ref(false, Ty::I64));
+        let f = &mut m.fns[0];
+        for ty in [mut_ref, shared_ref] {
+            f.locals.push(LocalDecl { ty, name: None });
+        }
+        let call = |callee: Callee, args: Vec<Operand>, dest: u32| Terminator::Call {
+            callee,
+            args,
+            dest: Place::local(Local(dest)),
+            target: Some(BlockId(1)),
+            span: Span::new(0, 0),
+        };
+        let r = |l: u32| Operand::Copy(Place::local(Local(l)));
+        let five = Operand::Const(Const::Int(5), Ty::I64);
+        let with_call = |m: &FirModule, term: Terminator| {
+            let mut m = m.clone();
+            m.fns[0].blocks = vec![
+                BasicBlock {
+                    stmts: vec![],
+                    term,
+                },
+                BasicBlock {
+                    stmts: vec![assign(0, Rvalue::Use(Operand::unit()))],
+                    term: Terminator::Return,
+                },
+            ];
+            validate(&m)
+        };
+        let ok = call(Callee::MemReplace, vec![r(2), five.clone()], 1);
+        assert_eq!(with_call(&m, ok), Ok(()));
+        let ok = call(Callee::MemSwap, vec![r(2), r(2)], 0);
+        assert_eq!(with_call(&m, ok), Ok(()));
+        let shared = call(Callee::MemSwap, vec![r(3), r(2)], 0);
+        assert_eq!(
+            with_call(&m, shared),
+            Err("invalid FIR in `main`: bb0: first argument to `std.mem.swap` has type `&i64`, expected a `&mut`".into())
+        );
+        let wrong = call(Callee::MemReplace, vec![r(2), Operand::bool(true)], 1);
+        assert_eq!(
+            with_call(&m, wrong),
+            Err("invalid FIR in `main`: bb0: second argument to `std.mem.replace` has type `bool`, expected `i64`".into())
+        );
+    }
+
+    #[test]
+    fn checks_references() {
+        // `_2: &mut i64`; `_2 = &mut _1` then `*_2 = 5` is fine.
+        let mut m = module(unit_fn(vec![], Terminator::Return));
+        let ref_ty = m.tcx.intern(TyKind::Ref(true, Ty::I64));
+        let f = &mut m.fns[0];
+        f.locals.push(LocalDecl {
+            ty: ref_ty,
+            name: None,
+        });
+        let deref = Place::local(Local(2)).project(Proj::Deref);
+        f.blocks[0].stmts = vec![
+            assign(2, Rvalue::Ref(true, Place::local(Local(1)))),
+            Statement {
+                kind: StatementKind::Assign(
+                    deref,
+                    Rvalue::Use(Operand::Const(Const::Int(5), Ty::I64)),
+                ),
+                span: Span::new(0, 0),
+            },
+        ];
+        assert_eq!(validate(&m), Ok(()));
+        // A shared reference doesn't fit a `&mut` local.
+        m.tcx.intern(TyKind::Ref(false, Ty::I64));
+        m.fns[0].blocks[0].stmts[0] = assign(2, Rvalue::Ref(false, Place::local(Local(1))));
+        assert_eq!(
+            validate(&m),
+            Err(
+                "invalid FIR in `main`: bb0: assigned value has type `&i64`, expected `&mut i64`"
+                    .into()
+            )
+        );
+        // Only references can be dereferenced.
+        let bad = Place::local(Local(1)).project(Proj::Deref);
+        m.fns[0].blocks[0].stmts = vec![assign(0, Rvalue::Use(Operand::Copy(bad)))];
+        assert_eq!(
+            validate(&m),
+            Err(
+                "invalid FIR in `main`: bb0: projection Deref does not apply to `i64` in `(*_1)`"
                     .into()
             )
         );

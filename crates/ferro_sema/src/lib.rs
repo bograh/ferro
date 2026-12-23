@@ -5,6 +5,7 @@ mod check;
 mod exhaust;
 mod expr;
 pub mod format;
+mod own;
 mod pat;
 mod tables;
 mod ty;
@@ -12,6 +13,6 @@ mod ty;
 pub use check::{check, check_with};
 pub use format::FmtPiece;
 pub use tables::{
-    Builtin, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, MethodRes, Res, Tables,
+    Builtin, Coercion, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, MethodRes, Res, Tables,
 };
 pub use ty::{AdtDef, AdtId, AdtKind, FieldDef, FloatTy, IntTy, Ty, TyCtx, TyKind, VariantDef};

@@ -1,0 +1,84 @@
+type Point struct {
+    x: int
+    y: int
+}
+
+type Line struct {
+    a: Point
+    b: Point
+}
+
+impl Point {
+    fn sum(&self) -> int { self.x + self.y }
+    fn shift(&mut self) { self.x += 1 }
+}
+
+// E0310: reference types anywhere but the whole type of a parameter.
+type Holder struct {
+    p: &Point // error: E0310 @ 18
+}
+
+type Slot enum {
+    Full(r: &mut int) // error: E0310 @ 22
+    Empty
+}
+
+fn first(l: &Line) -> &Point { // error: E0310 @ 26
+    panic("no")
+}
+
+fn pair(t: (int, &int)) {} // error: E0310 @ 30
+
+fn double(r: &&int) {} // error: E0310 @ 32
+
+fn take(r: &int) {}
+
+fn take_mut(r: &mut int) {}
+
+// E0310: references that would escape.
+fn escapes(p: &Point, l: &Line) {
+    var x = 1
+    let pt = Point { x: 1, y: 2 }
+    let a = &x // error: E0310 @ 42
+    let b: &int = p // error: E0310 @ 43
+    let c = p // error: E0310 @ 44
+    var d = p // error: E0310 @ 45
+    let Line { a: e, .. } = l // error: E0310 @ 46
+    let _ = (1, &x) // error: E0310 @ 47
+    let _ = (p, 1) // error: E0310 @ 48
+    let _ = (&pt).sum() // error: E0310 @ 49
+    let _ = { &x } // error: E0310 @ 50
+    match &&x { // error: E0310 @ 51
+        _ => {}
+    }
+    // Allowed: call arguments, scrutinees, and match bindings.
+    take(&x)
+    match l {
+        Line { a: q, .. } => take(&q.x)
+    }
+}
+
+// E0302: mutation needs a mutable place.
+fn mutation(r: &int, m: &mut int, p: &Point, s: &Line) {
+    let (x, q) = (1, Point { x: 0, y: 0 })
+    take_mut(&mut x) // error: E0302 @ 64
+    *r = 1 // error: E0302 @ 65
+    *r += 1 // error: E0302 @ 66
+    p.x = 2 // error: E0302 @ 67
+    take_mut(&mut *r) // error: E0302 @ 68
+    take_mut(&mut p.y) // error: E0302 @ 69
+    p.shift() // error: E0302 @ 70
+    s.a.shift() // error: E0302 @ 71
+    take_mut(&mut q.x) // error: E0302 @ 72
+    match s {
+        Line { a, .. } => a.x = 3 // error: E0302 @ 74
+    }
+    let _ = *x // error: E0219 @ 76
+    // Allowed: through `&mut`, and on `var`s.
+    *m = 5
+    take_mut(m)
+    var y = 2
+    take_mut(&mut y)
+}
+
+fn main() {}

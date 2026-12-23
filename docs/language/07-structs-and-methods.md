@@ -11,7 +11,7 @@ type Point struct {
 }
 ```
 
-Write one field per line, or separate fields with commas: `type Point struct { x: int, y: int }`. A field can have any type, including tuples and other structs, and a struct may use types declared later in the file. A struct can't contain itself, directly or through other structs or tuples (E0229): its size would be infinite. Recursive data will be possible with `Box[T]`, which comes with ownership.
+Write one field per line, or separate fields with commas: `type Point struct { x: int, y: int }`. A field can have any type, including tuples and other structs, and a struct may use types declared later in the file. A struct can't contain itself, directly or through other structs or tuples (E0229): its size would be infinite. A struct can hold itself through a box, though: `next: Box[Node]` (see [Boxes](11-boxes.md#recursive-types)).
 
 A struct with no fields is written `type Empty struct {}`.
 
@@ -70,7 +70,7 @@ fn origin() -> Point {
 }
 ```
 
-For now a struct is copied when it is assigned or passed. With ownership (Plan 3), structs will **move** instead: after `let b = a`, `a` can no longer be used, and you write `a.clone()` to keep both.
+A struct **moves** when it is assigned, passed or returned: after `let b = a`, `a` can no longer be used (E0301). Write `let b = a.clone()` to keep both. See [Moves](10-ownership.md#moves).
 
 ## Printing
 
@@ -130,9 +130,9 @@ The first parameter decides what the method receives:
 |---|---|---|
 | `&self` | a reference to the value | no |
 | `&mut self` | a mutable reference to the value | yes, and the caller sees the change |
-| `self` | its own copy of the value | only its copy |
+| `self` | the value itself, moved in | only its own value |
 
-You never write `&` at the call site: `c.bump()` borrows `c` automatically. Calling a `&mut self` method needs a value you're allowed to modify, so `c` must be a `var` (E0302 otherwise). Inside a method, `self.field` reads and writes go through the reference; assigning a field through `&self` is E0208, and calling a `&mut self` method from a `&self` method is E0302. A by-value `self`, like any parameter, is immutable and can't be declared with `var`; to change it, copy it into a variable first (`var s = self`), which is what the E0208 and E0302 hints suggest.
+You never write `&` at the call site: `c.bump()` borrows `c` automatically. Calling a `&mut self` method needs a value you're allowed to modify, so `c` must be a `var` (E0302 otherwise). Inside a method, `self.field` reads and writes go through the reference; assigning a field through `&self`, and calling a `&mut self` method from a `&self` method, are E0302. A by-value `self` takes the value, so the caller can't use it after the call (call it on `c.clone()` to keep `c`). Like any parameter, `self` is immutable and can't be declared with `var`; to change it, move it into a variable first (`var s = self`), which is what the E0208 and E0302 hints suggest. Functions can take references too; see [chapter 10](10-ownership.md).
 
 A method can be called on any expression of the right type, including a temporary: `Counter.new(2).get()`, or `Rect { w: 2.0, h: 0.25 }.area()`.
 

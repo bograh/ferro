@@ -1,0 +1,201 @@
+// Reference arguments converted to the parameter's reference type:
+// `&mut T` to `&T`, `&Box[T]` to `&T`, `&mut Box[T]` to `&mut T` or `&T`,
+// through any number of boxes, for functions, methods and associated
+// functions.
+type Point struct {
+    x: int
+    y: int
+}
+
+impl Point {
+    fn origin() -> Point {
+        Point { x: 0, y: 0 }
+    }
+
+    fn dist(&self, other: &Point) -> int {
+        let dx = if self.x > other.x { self.x - other.x } else { other.x - self.x }
+        let dy = if self.y > other.y { self.y - other.y } else { other.y - self.y }
+        dx + dy
+    }
+
+    fn add_from(&mut self, other: &Point) {
+        self.x += other.x
+        self.y += other.y
+    }
+
+    fn sum_of(a: &Point, b: &Point) -> int {
+        a.x + a.y + b.x + b.y
+    }
+}
+
+type List enum {
+    Cons(head: int, tail: Box[List])
+    Nil
+}
+
+type Cells enum {
+    Cell(v: Box[int], next: Box[Cells])
+    End
+}
+
+fn show(p: &Point) {
+    println("({}, {})", p.x, p.y)
+}
+
+fn read(n: &int) -> int {
+    *n
+}
+
+fn both(a: &Point, b: &Point) -> int {
+    a.x + b.y
+}
+
+fn bump(n: &mut int) {
+    *n += 1
+}
+
+fn shift(p: &mut Point, d: int) {
+    p.x += d
+    p.y += d
+}
+
+// `p` is `&mut Point`; `show` takes `&Point`.
+fn show_twice(p: &mut Point) {
+    shift(p, 1)
+    show(p)
+    println("{}", both(p, p))
+    println("{}", Point.sum_of(p, p))
+}
+
+// `l: &Box[List]` is passed where `&List` is expected.
+fn sum(l: &List) -> int {
+    match l {
+        Cons(head, tail) => head + sum(tail)
+        Nil => 0
+    }
+}
+
+// `v: &mut Box[int]` is passed where `&mut int` is expected, and `next:
+// &mut Box[Cells]` where `&mut Cells` is.
+fn bump_all(c: &mut Cells) {
+    match c {
+        Cell(v, next) => {
+            bump(v)
+            bump_all(next)
+        }
+        End => {}
+    }
+}
+
+fn len(l: &List) -> int {
+    match l {
+        Cons(_, tail) => 1 + len(tail)
+        Nil => 0
+    }
+}
+
+// Shared from mutable: `tail` is `&mut Box[List]`, `len` takes `&List`.
+fn len_and_grow(l: &mut List) -> int {
+    match l {
+        Cons(_, tail) => {
+            grow(tail)
+            1 + len(tail)
+        }
+        Nil => 0
+    }
+}
+
+fn grow(l: &mut List) {
+    match l {
+        Cons(_, tail) => grow(tail)
+        Nil => *l = Cons(0, Box.new(List.Nil))
+    }
+}
+
+fn first(l: &List) -> int {
+    match l {
+        Cons(head, _) => head
+        Nil => -1
+    }
+}
+
+fn make() -> Box[int] {
+    Box.new(9)
+}
+
+fn main() {
+    // `&mut T` to `&T`.
+    var p = Point { x: 1, y: 2 }
+    show(&mut p)
+    show_twice(&mut p)
+    var n = 41
+    println("{}", read(&mut n))
+
+    // `&Box[T]` to `&T`, and `&mut Box[T]` to `&mut T` and `&T`.
+    var b = Box.new(5)
+    println("{}", read(&b))
+    bump(&mut b)
+    println("{} {}", read(&mut b), b)
+    var bb = Box.new(Box.new(Point { x: 3, y: 4 }))
+    show(&bb)
+    shift(&mut bb, 10)
+    show(&mut bb)
+
+    // Methods and associated functions.
+    let q = Box.new(Point { x: 10, y: 10 })
+    println("{}", p.dist(&q))
+    p.add_from(&q)
+    show(&p)
+    println("{}", Point.sum_of(&q, &bb))
+    var o = Box.new(Point.origin())
+    o.add_from(&mut bb)
+    show(&o)
+
+    // A temporary box is borrowed for the call, then dropped.
+    println("{} {}", read(&Box.new(7)), read(&make()))
+
+    // Recursion through boxes.
+    var l = List.Cons(1, Box.new(List.Cons(2, Box.new(List.Cons(3, Box.new(List.Nil))))))
+    println("{} {}", sum(&l), len(&l))
+    println("{} {:?}", len_and_grow(&mut l), l)
+    var cells = Cells.Cell(Box.new(1), Box.new(Cells.Cell(Box.new(2), Box.new(Cells.End))))
+    bump_all(&mut cells)
+    println("{:?}", cells)
+
+    // Arguments are evaluated left to right; the converted borrow of a
+    // nested call ends with that call.
+    var c = Box.new(1)
+    let r = read(&c) + {
+        *c += 1
+        read(&c)
+    }
+    println("{} {}", r, c)
+
+    // Matching on a box's contents, then passing the binding on.
+    let lb = Box.new(List.Cons(4, Box.new(List.Nil)))
+    match &*lb {
+        Cons(_, tail) => println("{} {}", first(tail), first(&lb))
+        Nil => {}
+    }
+}
+
+// expect:
+// (1, 2)
+// (2, 3)
+// 5
+// 10
+// 41
+// 5
+// 6 6
+// (3, 4)
+// (13, 14)
+// 15
+// (12, 13)
+// 47
+// (13, 14)
+// 7 9
+// 6 3
+// 4 Cons(1, Cons(2, Cons(3, Cons(0, Nil))))
+// Cell(2, Cell(3, End))
+// 3 2
+// -1 4

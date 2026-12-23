@@ -1,0 +1,30 @@
+// A `&mut` reached through a `&` reference can still be read, and passed
+// on as `&`.
+fn read(r: &int) -> int { *r }
+type P struct { v: int }
+impl P {
+    fn get(&self) -> int { self.v }
+    fn bump(&mut self) { self.v += 1 }
+}
+fn f(n: &mut int, p: &mut P) {
+    match &n {
+        q => println("{} {}", **q, read(*q))
+    }
+    match &p {
+        t => println("{} {} {}", (**t).v, (*t).get(), t.get())
+    }
+    match p {
+        u => u.bump()
+    }
+}
+fn main() {
+    var x = 4
+    var p = P { v: 7 }
+    f(&mut x, &mut p)
+    println("{}", p.v)
+}
+
+// expect:
+// 4 4
+// 7 7 7
+// 8

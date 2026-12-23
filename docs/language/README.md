@@ -38,8 +38,10 @@ $ ferro run fib.fe
 7. [Structs and methods](07-structs-and-methods.md): declaring structs, literals, fields, `impl`, methods, `Self`
 8. [Enums](08-enums.md): declaring enums, variants with fields, building enum values
 9. [Pattern matching](09-pattern-matching.md): `match`, pattern forms, guards, `|`, `if let`, `while let`, patterns in `let`, exhaustiveness
-10. [The `ferro` tool](10-the-ferro-tool.md): `run`, `build`, `check`, and their flags
-11. [Error reference](11-errors.md): every compiler error code and what it means
+10. [Ownership and references](10-ownership.md): moves, `.clone()`, `&T` and `&mut T`, `&`, `*`, automatic dereferencing, reference conversions at calls, where references can be, matching on references, aliasing rules, `std.mem.swap` and `std.mem.replace`, drops
+11. [Boxes](11-boxes.md): `Box[T]`, `*b`, `Box.into_inner`, recursive types, a binary search tree, deep `.clone()`
+12. [The `ferro` tool](12-the-ferro-tool.md): `run`, `build`, `check`, and their flags
+13. [Error reference](13-errors.md): every compiler error code and what it means
 
 ## Status
 
@@ -56,8 +58,12 @@ $ ferro run fib.fe
 | Enums with data | Implemented |
 | `match`, `if let`, `while let`, all pattern forms | Implemented |
 | Exhaustiveness and unreachable-arm checking | Implemented |
-| Ownership, borrows (`&T`, `&mut T`), `Box` | Planned (Plan 3) |
-| `String`, `Vec`, `Option`, `Result`, `?`, `for` | Planned (Plan 4) |
+| Ownership: moves, use-after-move checks, `.clone()` | Implemented |
+| References (`&T`, `&mut T`) as parameters, `&`/`*`, auto-deref, matching on references, conversions at calls | Implemented |
+| Aliasing checks | Implemented |
+| `Box[T]`, recursive types, deterministic drops | Implemented |
+| `std.mem.swap`, `std.mem.replace` | Implemented |
+| `String`, `Vec`, `Option`, `Result`, `?`, `for`, `std.mem.take` | Planned (Plan 4) |
 | Traits, generics, closures | Planned (v0.2) |
 | Packages, `ferro test`, `ferro fmt` | Planned (v0.3) |
 | Goroutines and channels | Planned (v0.4) |

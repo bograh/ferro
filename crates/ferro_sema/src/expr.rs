@@ -9,7 +9,13 @@ use ferro_syntax::ast::*;
 use crate::LocalId;
 use crate::check::{Checker, LoopCx, LoopKind};
 use crate::format::parse_format;
-use crate::{Builtin, FmtPiece, MethodRes, Res, Ty, TyKind};
+use crate::{Builtin, Coercion, FmtPiece, MethodRes, Res, Ty, TyKind};
+
+/// The functions of `std`, for hints.
+const STD_FNS: &str = "call its functions by their full path: `std.mem.swap(&mut a, &mut b)`, `std.mem.replace(&mut place, value)`";
+
+/// The functions of `std.mem`, for hints.
+const STD_MEM_FNS: &str = "`swap(&mut a, &mut b)` and `replace(&mut place, value)`";
 
 /// See `Checker::place_mutability`.
 pub(crate) enum PlaceMut {
@@ -82,10 +88,14 @@ impl Checker<'_> {
             ExprKind::Unit => Ty::UNIT,
             ExprKind::Name(sym) => self.name_expr(e, *sym, expected),
             ExprKind::Unary(op, a) => self.unary(e, *op, *a, expected),
+            ExprKind::Ref(mutable, a) => self.ref_expr(*mutable, *a, expected),
+            ExprKind::Deref(a) => self.deref_expr(e, *a),
             ExprKind::Binary(op, a, b) => self.binary(e, *op, *a, *b, expected),
             ExprKind::Assign(op, lhs, rhs) => self.assign(*op, *lhs, *rhs),
             ExprKind::Call(callee, args) => self.call(e, *callee, args, expected),
-            ExprKind::MethodCall(recv, name, args) => self.method_call(e, *recv, *name, args),
+            ExprKind::MethodCall(recv, name, args) => {
+                self.method_call(e, *recv, *name, args, expected)
+            }
             ExprKind::Tuple(elems) => {
                 let hints: Vec<Option<Ty>> = match expected.and_then(|t| self.t.tcx.tuple_elems(t))
                 {
@@ -408,8 +418,9 @@ impl Checker<'_> {
     }
 
     /// Whether the place expression `e` may be assigned or mutably
-    /// borrowed. Fields reached through a reference take the reference's
-    /// mutability; otherwise the root variable decides.
+    /// borrowed. Places reached through references (`*r`, or a field
+    /// through auto-deref) are mutable only if every reference on the way
+    /// is `&mut`; otherwise the root variable decides.
     pub(crate) fn place_mutability(&self, e: ExprId) -> PlaceMut {
         match &self.m.expr(e).kind {
             ExprKind::Name(_) => match self.t.res.get(&e) {
@@ -417,33 +428,135 @@ impl Checker<'_> {
                 _ => PlaceMut::NotPlace,
             },
             ExprKind::TupleField(base, _, _) | ExprKind::Field(base, _) => {
-                match self.t.tcx.pointee(self.t.ty(*base)) {
-                    Some((_, mutable)) => PlaceMut::BehindRef(mutable),
+                match self.t.tcx.deref_mutability(self.t.ty(*base)) {
+                    Some(mutable) => PlaceMut::BehindRef(mutable && !self.behind_shared(*base)),
                     None => self.place_mutability(*base),
                 }
             }
+            ExprKind::Deref(base) => match self.t.tcx.pointee(self.t.ty(*base)) {
+                Some((_, mutable)) => PlaceMut::BehindRef(mutable && !self.behind_shared(*base)),
+                // A box's contents belong to the box.
+                None if self.t.tcx.box_inner(self.t.ty(*base)).is_some() => {
+                    self.place_mutability(*base)
+                }
+                None => PlaceMut::NotPlace,
+            },
             _ => PlaceMut::NotPlace,
         }
     }
 
-    /// A short description of a place for messages: `p`, `self.x`, `t.0`.
-    fn place_text(&self, e: ExprId) -> String {
+    /// Whether the place `e` is reached through a `&` reference, so that
+    /// a `&mut` stored there only allows reading: `*q` for `q: &&mut T`.
+    /// A local holding a `&mut` (even one that isn't `var`) does not count.
+    pub(crate) fn behind_shared(&self, e: ExprId) -> bool {
+        matches!(self.place_mutability(e), PlaceMut::BehindRef(false))
+    }
+
+    /// True for the expression forms that can name a place: `x`, `x.f`,
+    /// `x.0` and `*r`.
+    fn is_place_form(&self, e: ExprId) -> bool {
+        matches!(
+            self.m.expr(e).kind,
+            ExprKind::Name(_) | ExprKind::Field(..) | ExprKind::TupleField(..) | ExprKind::Deref(_)
+        )
+    }
+
+    /// A short description of a place for messages: `p`, `self.x`, `t.0`,
+    /// `*r`.
+    pub(crate) fn place_text(&self, e: ExprId) -> String {
         match &self.m.expr(e).kind {
             ExprKind::Name(sym) => self.name(*sym).to_string(),
             ExprKind::Field(base, name) => {
-                format!("{}.{}", self.place_text(*base), self.name(name.sym))
+                format!("{}.{}", self.base_text(*base), self.name(name.sym))
             }
-            ExprKind::TupleField(base, i, _) => format!("{}.{i}", self.place_text(*base)),
+            ExprKind::TupleField(base, i, _) => format!("{}.{i}", self.base_text(*base)),
+            ExprKind::Deref(base) => format!("*{}", self.place_text(*base)),
             _ => "this value".to_string(),
+        }
+    }
+
+    /// `place_text` of the base of a field access: `(*r).x` needs the
+    /// parentheses.
+    fn base_text(&self, base: ExprId) -> String {
+        match self.m.expr(base).kind {
+            ExprKind::Deref(_) => format!("({})", self.place_text(base)),
+            _ => self.place_text(base),
+        }
+    }
+
+    /// The root variable of a place expression, if it has one: `p` for
+    /// `p.x.y` and `*p`.
+    fn place_root(&self, e: ExprId) -> Option<LocalId> {
+        match &self.m.expr(e).kind {
+            ExprKind::Name(_) => match self.t.res.get(&e) {
+                Some(Res::Local(l)) => Some(*l),
+                _ => None,
+            },
+            ExprKind::Field(base, _) | ExprKind::TupleField(base, _, _) | ExprKind::Deref(base) => {
+                self.place_root(*base)
+            }
+            _ => None,
+        }
+    }
+
+    /// A hint for mutating through a `&` reference: methods should take
+    /// `&mut self`, functions `&mut T`.
+    pub(crate) fn behind_ref_hint(&self, e: ExprId) -> String {
+        let root = self.place_root(e);
+        let is_param = root.is_some_and(|l| self.t.fns.iter().any(|f| f.params.contains(&l)));
+        match root {
+            Some(l) if is_param && self.name(self.t.local(l).name) == "self" => {
+                "take `&mut self` to modify the value in a method".to_string()
+            }
+            Some(l) if is_param => format!(
+                "give `{}` a `&mut` type to modify what it points to",
+                self.name(self.t.local(l).name)
+            ),
+            _ => "a `&` reference only allows reading; borrow with `&mut` to modify".to_string(),
+        }
+    }
+
+    /// `&a` or `&mut a`. The expected pointee type flows into `a`, so
+    /// `f(&1)` works for an `&u8` parameter. `&mut` needs a place that may
+    /// be mutated (E0302); a value that isn't a place is borrowed from a
+    /// temporary.
+    fn ref_expr(&mut self, mutable: bool, a: ExprId, expected: Option<Ty>) -> Ty {
+        let hint = expected.and_then(|t| self.t.tcx.pointee(t)).map(|(t, _)| t);
+        let ty = self.expr_with(a, hint);
+        if mutable {
+            self.check_mut_borrow(a, false);
+        }
+        if matches!(ty, Ty::ERROR | Ty::NEVER) {
+            return ty;
+        }
+        self.t.tcx.intern(TyKind::Ref(mutable, ty))
+    }
+
+    /// `*a`: the value `a` points to, or the contents of box `a` (E0219
+    /// for other types).
+    fn deref_expr(&mut self, e: ExprId, a: ExprId) -> Ty {
+        let ty = self.expr(a);
+        if matches!(ty, Ty::ERROR | Ty::NEVER) {
+            return ty;
+        }
+        match self.t.tcx.deref_target(ty) {
+            Some(inner) => inner,
+            None => {
+                let span = self.span(e);
+                let msg = format!("type `{}` cannot be dereferenced", self.ty_name(ty));
+                self.err(
+                    Diagnostic::error("E0219", msg)
+                        .primary(span, "`*` needs a reference or a box")
+                        .hint("only `&T`, `&mut T` and `Box[T]` values can be dereferenced"),
+                );
+                Ty::ERROR
+            }
         }
     }
 
     fn assign(&mut self, op: Option<BinOp>, lhs: ExprId, rhs: ExprId) -> Ty {
         let lhs_span = self.span(lhs);
-        let is_place = matches!(
-            self.m.expr(lhs).kind,
-            ExprKind::Name(_) | ExprKind::Field(..) | ExprKind::TupleField(..)
-        );
+        let is_place = self.is_place_form(lhs);
         let lhs_ty = if is_place { self.expr(lhs) } else { Ty::ERROR };
         match self.place_mutability(lhs) {
             PlaceMut::NotPlace if !is_place || lhs_ty != Ty::ERROR => {
@@ -473,9 +586,9 @@ impl Checker<'_> {
                     self.place_text(lhs)
                 );
                 self.err(
-                    Diagnostic::error("E0208", msg)
-                        .primary(lhs_span, "cannot assign")
-                        .hint("take `&mut self` to modify fields in a method"),
+                    Diagnostic::error("E0302", msg)
+                        .primary(lhs_span, "cannot assign through a `&` reference")
+                        .hint(self.behind_ref_hint(lhs)),
                 );
             }
             _ => {}
@@ -660,6 +773,7 @@ impl Checker<'_> {
                 let msg = format!("cannot find value `{}` in this scope", self.name(sym));
                 let d = Diagnostic::error("E0201", msg).primary(span, "not found in this scope");
                 let d = self.variant_hint(d, sym);
+                let d = self.std_hint(d, sym);
                 self.err(d);
                 Ty::ERROR
             }
@@ -694,6 +808,7 @@ impl Checker<'_> {
                 let msg = format!("cannot find function `{}` in this scope", self.name(sym));
                 let d = Diagnostic::error("E0201", msg).primary(span, "not found in this scope");
                 let d = self.variant_hint(d, sym);
+                let d = self.std_hint(d, sym);
                 self.err(d);
                 Ty::ERROR
             }
@@ -732,13 +847,64 @@ impl Checker<'_> {
         for (i, a) in args.iter().enumerate() {
             match params.get(i) {
                 Some(&p) => {
-                    self.expect(*a, p);
+                    self.expect_arg(*a, p);
                 }
                 None => {
                     self.expr(*a);
                 }
             }
         }
+    }
+
+    /// Checks call argument `a` against parameter type `param`. A
+    /// reference argument may be passed as a different reference type
+    /// (see `ref_coercion`); the conversion is recorded for lowering.
+    fn expect_arg(&mut self, a: ExprId, param: Ty) -> Ty {
+        let ty = self.expr_with(a, Some(param));
+        if let Some(boxes) = self.ref_coercion(ty, param, false) {
+            self.t.coercions.insert(a, Coercion { boxes, to: param });
+            return ty;
+        }
+        if self.ref_coercion(ty, param, true).is_some() {
+            let span = self.span(a);
+            let msg = format!(
+                "expected `{}`, found `{}`",
+                self.ty_name(param),
+                self.ty_name(ty)
+            );
+            self.err(
+                Diagnostic::error("E0202", "mismatched types")
+                    .primary(span, msg)
+                    .hint("a `&` reference only allows reading, so it can't be passed as `&mut`; borrow with `&mut` instead"),
+            );
+            return ty;
+        }
+        let span = self.span(a);
+        self.coerce(ty, param, span);
+        ty
+    }
+
+    /// If a value of reference type `found` can be passed where the
+    /// reference type `expected` is wanted, the number of boxes to look
+    /// through: `&mut T` becomes `&T`, and a reference to a box becomes a
+    /// reference to its contents (`&Box[T]` to `&T`, `&mut Box[T]` to
+    /// `&mut T` or `&T`), through any number of boxes. With
+    /// `ignore_mutability`, also `&T` to `&mut T`, for the error message.
+    fn ref_coercion(&self, found: Ty, expected: Ty, ignore_mutability: bool) -> Option<u32> {
+        if found == expected {
+            return None;
+        }
+        let (mut inner, from_mut) = self.t.tcx.pointee(found)?;
+        let (target, to_mut) = self.t.tcx.pointee(expected)?;
+        if to_mut && !from_mut && !ignore_mutability {
+            return None;
+        }
+        let mut boxes = 0;
+        while inner != target {
+            inner = self.t.tcx.box_inner(inner)?;
+            boxes += 1;
+        }
+        Some(boxes)
     }
 
     /// Adds "did you mean `E.V`?" when some enum has a variant named `sym`.
@@ -853,7 +1019,21 @@ impl Checker<'_> {
         self.type_by_name.get(&sym).copied()
     }
 
-    fn method_call(&mut self, e: ExprId, recv: ExprId, name: Ident, args: &[ExprId]) -> Ty {
+    fn method_call(
+        &mut self,
+        e: ExprId,
+        recv: ExprId,
+        name: Ident,
+        args: &[ExprId],
+        expected: Option<Ty>,
+    ) -> Ty {
+        if let Some(module) = self.std_module(recv) {
+            return self.std_call(e, recv, module, name, args, expected);
+        }
+        if self.is_box_name(recv) {
+            self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
+            return self.box_call(e, name, args, expected);
+        }
         if let Some(owner) = self.type_name_expr(recv) {
             // On an enum, a name that isn't an associated function is a
             // variant (and E0234 if it doesn't exist either).
@@ -873,7 +1053,10 @@ impl Checker<'_> {
         }
         let method = self.name(name.sym).to_string();
         let self_ty = self.t.tcx.auto_deref(recv_ty);
-        if let Some(&id) = self.methods.get(&(self_ty, name.sym)) {
+        // A box is cloned as a whole, with its contents, as in Rust.
+        let clone_ty = self.t.tcx.strip_refs(recv_ty);
+        let clones_box = method == "clone" && self.t.tcx.box_inner(clone_ty).is_some();
+        if !clones_box && let Some(&id) = self.methods.get(&(self_ty, name.sym)) {
             let info = self.t.fn_info(id).clone();
             let Some(receiver) = info.receiver else {
                 self.check_args_only(args);
@@ -887,12 +1070,17 @@ impl Checker<'_> {
                 return Ty::ERROR;
             };
             if receiver == ReceiverKind::RefMut {
-                self.check_mut_receiver(recv);
+                self.check_mut_borrow(recv, true);
             }
             let what = format!("method `{method}`");
             self.check_call_args(e, &what, &info.sig.params[1..], args);
             self.t.method.insert(e, MethodRes::Method(id));
             return info.sig.ret;
+        }
+        if method == "clone" {
+            self.check_call_args(e, "method `clone`", &[], args);
+            self.t.method.insert(e, MethodRes::Clone);
+            return clone_ty;
         }
         if let Some(target) = method
             .strip_prefix("as_")
@@ -918,6 +1106,213 @@ impl Checker<'_> {
         );
         self.err(Diagnostic::error("E0225", msg).primary(name.span, "method not found"));
         Ty::ERROR
+    }
+
+    /// True if `e` is the name `Box` (and not a variable called `Box`).
+    fn is_box_name(&self, e: ExprId) -> bool {
+        let ExprKind::Name(sym) = self.m.expr(e).kind else {
+            return false;
+        };
+        self.name(sym) == "Box" && !self.scopes.iter().any(|s| s.contains_key(&sym))
+    }
+
+    /// `Box.new(x)` or `Box.into_inner(b)`. The expected type flows into
+    /// the argument: `let b: Box[u8] = Box.new(1)` boxes a `u8`.
+    fn box_call(&mut self, e: ExprId, name: Ident, args: &[ExprId], expected: Option<Ty>) -> Ty {
+        let method = self.name(name.sym).to_string();
+        let (res, hint) = match method.as_str() {
+            "new" => (
+                MethodRes::BoxNew,
+                expected.and_then(|t| self.t.tcx.box_inner(t)),
+            ),
+            "into_inner" => (
+                MethodRes::BoxInner,
+                expected
+                    .filter(|t| !matches!(*t, Ty::ERROR | Ty::NEVER))
+                    .map(|t| self.t.tcx.intern(TyKind::Box(t))),
+            ),
+            _ => {
+                self.check_args_only(args);
+                let msg = format!("no associated function named `{method}` found for type `Box`");
+                self.err(
+                    Diagnostic::error("E0225", msg)
+                        .primary(name.span, "not found")
+                        .hint("`Box` has `Box.new(value)` and `Box.into_inner(box)`"),
+                );
+                return Ty::ERROR;
+            }
+        };
+        if args.len() != 1 {
+            self.check_args_only(args);
+            let msg = format!(
+                "function `Box.{method}` takes 1 argument(s) but {} were supplied",
+                args.len()
+            );
+            let span = self.span(e);
+            self.err(Diagnostic::error("E0203", msg).primary(span, ""));
+            return Ty::ERROR;
+        }
+        let ty = self.expr_with(args[0], hint);
+        if ty == Ty::ERROR {
+            return Ty::ERROR;
+        }
+        self.t.method.insert(e, res);
+        match res {
+            // `Box.new(return 3)`: no box is made.
+            MethodRes::BoxNew if ty == Ty::NEVER => Ty::NEVER,
+            MethodRes::BoxNew => self.t.tcx.intern(TyKind::Box(ty)),
+            _ => match self.t.tcx.box_inner(ty) {
+                Some(inner) => inner,
+                None if ty == Ty::NEVER => Ty::NEVER,
+                None => {
+                    self.t.method.remove(&e);
+                    let span = self.span(args[0]);
+                    let msg = format!("expected `Box[_]`, found `{}`", self.ty_name(ty));
+                    self.err(Diagnostic::error("E0202", "mismatched types").primary(span, msg));
+                    Ty::ERROR
+                }
+            },
+        }
+    }
+
+    /// If `e` is `std.m` (and `std` isn't a variable), the module name
+    /// `m`. `std` isn't a value: its functions are only called by their
+    /// full path, `std.mem.swap(...)`.
+    fn std_module(&self, e: ExprId) -> Option<Ident> {
+        let ExprKind::Field(base, module) = self.m.expr(e).kind else {
+            return None;
+        };
+        let ExprKind::Name(sym) = self.m.expr(base).kind else {
+            return None;
+        };
+        let is_std = self.name(sym) == "std" && self.lookup(sym).is_none();
+        is_std.then_some(module)
+    }
+
+    /// Adds a hint about how `std` is used when an unknown name is `std`.
+    fn std_hint(&self, d: Diagnostic, sym: Symbol) -> Diagnostic {
+        if self.name(sym) == "std" {
+            d.hint(format!("`std` can't be used on its own; {STD_FNS}"))
+        } else {
+            d
+        }
+    }
+
+    /// `std.module.name(args)`. Only `std.mem` exists.
+    fn std_call(
+        &mut self,
+        e: ExprId,
+        recv: ExprId,
+        module: Ident,
+        name: Ident,
+        args: &[ExprId],
+        expected: Option<Ty>,
+    ) -> Ty {
+        self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
+        if let ExprKind::Field(base, _) = self.m.expr(recv).kind {
+            self.t.expr_ty[base.0 as usize] = Ty::UNIT;
+        }
+        if self.name(module.sym) != "mem" {
+            self.check_args_only(args);
+            let msg = format!("cannot find module `std.{}`", self.name(module.sym));
+            self.err(
+                Diagnostic::error("E0201", msg)
+                    .primary(module.span, "not found in `std`")
+                    .hint(format!(
+                        "the only module of `std` so far is `std.mem`; {STD_FNS}"
+                    )),
+            );
+            return Ty::ERROR;
+        }
+        self.mem_call(e, name, args, expected)
+    }
+
+    /// `std.mem.swap(&mut a, &mut b)` or `std.mem.replace(&mut a, v)`.
+    /// The value type `T` comes from the first argument, which must be a
+    /// `&mut T`; the second is a `&mut T` for `swap` and a `T` for
+    /// `replace`, which returns a `T`.
+    fn mem_call(&mut self, e: ExprId, name: Ident, args: &[ExprId], expected: Option<Ty>) -> Ty {
+        let method = self.name(name.sym).to_string();
+        let res = match method.as_str() {
+            "swap" => MethodRes::MemSwap,
+            "replace" => MethodRes::MemReplace,
+            _ => {
+                self.check_args_only(args);
+                let msg = format!("cannot find function `std.mem.{method}`");
+                let hint = if method == "take" {
+                    "`std.mem.take` is planned: it comes with `String`, `Vec` and `Option`. Use `std.mem.replace(&mut place, new_value)` for now".to_string()
+                } else {
+                    format!("`std.mem` has {STD_MEM_FNS}")
+                };
+                self.err(
+                    Diagnostic::error("E0225", msg)
+                        .primary(name.span, "not found in `std.mem`")
+                        .hint(hint),
+                );
+                return Ty::ERROR;
+            }
+        };
+        // Recorded even if the arguments are wrong, so that `&mut` in them
+        // counts as a call argument (E0310).
+        self.t.method.insert(e, res);
+        let result = |value: Ty| {
+            if res == MethodRes::MemSwap {
+                Ty::UNIT
+            } else {
+                value
+            }
+        };
+        if args.len() != 2 {
+            self.check_args_only(args);
+            let msg = format!(
+                "function `std.mem.{method}` takes 2 argument(s) but {} were supplied",
+                args.len()
+            );
+            let span = self.span(e);
+            self.err(Diagnostic::error("E0203", msg).primary(span, ""));
+            return result(Ty::ERROR);
+        }
+        // `std.mem.replace(&mut x, 1)` where a `u8` is expected: `x` is one.
+        let hint = expected
+            .filter(|t| res == MethodRes::MemReplace && !matches!(*t, Ty::ERROR | Ty::NEVER))
+            .map(|t| self.t.tcx.intern(TyKind::Ref(true, t)));
+        let first = self.expr_with(args[0], hint);
+        let value_ty = match self.t.tcx.pointee(first) {
+            Some((t, true)) => t,
+            _ if matches!(first, Ty::ERROR | Ty::NEVER) => Ty::ERROR,
+            found => {
+                let span = self.span(args[0]);
+                let wanted = match found {
+                    Some((t, false)) => format!("&mut {}", self.ty_name(t)),
+                    _ => "&mut _".to_string(),
+                };
+                let msg = format!("expected `{wanted}`, found `{}`", self.ty_name(first));
+                self.err(
+                    Diagnostic::error("E0202", "mismatched types")
+                        .primary(span, msg)
+                        .hint(format!(
+                            "`std.mem.{method}` changes the value, so it needs a mutable borrow: `&mut x`"
+                        )),
+                );
+                Ty::ERROR
+            }
+        };
+        if value_ty == Ty::ERROR {
+            self.expr(args[1]);
+            // `std.mem.replace(return 3, x)`: the call never happens.
+            return result(if first == Ty::NEVER {
+                Ty::NEVER
+            } else {
+                Ty::ERROR
+            });
+        }
+        if res == MethodRes::MemSwap {
+            let param = self.t.tcx.intern(TyKind::Ref(true, value_ty));
+            self.expect_arg(args[1], param);
+        } else {
+            self.expect(args[1], value_ty);
+        }
+        result(value_ty)
     }
 
     /// `Type.f(args)`: an associated function call.
@@ -957,20 +1352,26 @@ impl Checker<'_> {
         info.sig.ret
     }
 
-    /// A `&mut self` method needs a receiver that may be mutated (E0302).
-    fn check_mut_receiver(&mut self, recv: ExprId) {
+    /// `&mut e`, and the receiver of a `&mut self` method, need a place
+    /// that may be mutated (E0302). A receiver that is a reference is
+    /// reborrowed (`r.bump()` borrows `*r`), so only the references
+    /// matter. Values that aren't places (temporaries) may always be
+    /// borrowed.
+    fn check_mut_borrow(&mut self, recv: ExprId, is_receiver: bool) {
         let span = self.span(recv);
         let recv_ty = self.t.ty(recv);
-        if let Some((_, mutable)) = self.t.tcx.pointee(recv_ty) {
-            if !mutable {
+        if is_receiver && let Some(mutable) = self.t.tcx.deref_mutability(recv_ty) {
+            // `(*q).shift()` with `q: &&mut Point` reborrows `**q`, which
+            // is behind the outer `&`.
+            if !mutable || self.behind_shared(recv) {
                 let msg = format!(
                     "cannot borrow `*{}` as mutable, as it is behind a `&` reference",
                     self.place_text(recv)
                 );
                 self.err(
                     Diagnostic::error("E0302", msg)
-                        .primary(span, "")
-                        .hint("take `&mut self` instead"),
+                        .primary(span, "behind a `&` reference")
+                        .hint(self.behind_ref_hint(recv)),
                 );
             }
             return;
@@ -984,7 +1385,7 @@ impl Checker<'_> {
                 );
                 self.err(
                     Diagnostic::error("E0302", msg)
-                        .primary(span, "")
+                        .primary(span, "cannot borrow as mutable")
                         .secondary(info.span, "declared here")
                         .hint(self.immutable_hint(l)),
                 );
@@ -994,7 +1395,11 @@ impl Checker<'_> {
                     "cannot borrow `{}` as mutable, as it is behind a `&` reference",
                     self.place_text(recv)
                 );
-                self.err(Diagnostic::error("E0302", msg).primary(span, ""));
+                self.err(
+                    Diagnostic::error("E0302", msg)
+                        .primary(span, "behind a `&` reference")
+                        .hint(self.behind_ref_hint(recv)),
+                );
             }
             // Temporaries, `var`s and places behind `&mut` are fine.
             _ => {}
@@ -1097,10 +1502,11 @@ impl Checker<'_> {
         Ty::UNIT
     }
 
-    /// Types that `{}` can print: numbers, `bool` and `char`.
+    /// Types that `{}` can print: numbers, `bool` and `char`, and
+    /// references to them (which print what they point to).
     fn displayable(&self, ty: Ty) -> bool {
         matches!(
-            self.t.tcx.kind(ty),
+            self.t.tcx.kind(self.t.tcx.auto_deref(ty)),
             TyKind::Int(_)
                 | TyKind::Float(_)
                 | TyKind::Bool

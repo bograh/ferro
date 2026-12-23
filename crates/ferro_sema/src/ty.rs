@@ -1,7 +1,7 @@
 //! Interned semantic types. A `Ty` is a small copyable id into a `TyCtx`;
 //! two types are equal exactly when their ids are equal.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ferro_diag::Span;
 use ferro_syntax::Symbol;
@@ -109,9 +109,12 @@ pub enum TyKind {
     Tuple(Vec<Ty>),
     /// A user-defined struct.
     Adt(AdtId),
-    /// `&T` (`false`) or `&mut T` (`true`). In this version only method
-    /// receivers have reference types.
+    /// `&T` (`false`) or `&mut T` (`true`). References are values, but
+    /// they may only live in parameters and pattern bindings (E0310).
     Ref(bool, Ty),
+    /// `Box[T]`: a `T` on the heap, owned by the box. It is freed when the
+    /// box is dropped.
+    Box(Ty),
     Never,
     Error,
 }
@@ -298,9 +301,96 @@ impl TyCtx {
         }
     }
 
-    /// `ty` with one level of reference removed, if it is a reference.
-    pub fn auto_deref(&self, ty: Ty) -> Ty {
-        self.pointee(ty).map_or(ty, |(inner, _)| inner)
+    /// For `Box[T]`, the contents type `T`; otherwise `None`.
+    pub fn box_inner(&self, ty: Ty) -> Option<Ty> {
+        match self.kind(ty) {
+            TyKind::Box(inner) => Some(*inner),
+            _ => None,
+        }
+    }
+
+    /// What `*v` is for a value `v` of type `ty`: the pointee of a
+    /// reference or the contents of a box.
+    pub fn deref_target(&self, ty: Ty) -> Option<Ty> {
+        self.pointee(ty)
+            .map(|(t, _)| t)
+            .or_else(|| self.box_inner(ty))
+    }
+
+    /// `ty` with every level of reference and box removed: field access
+    /// and method calls look through any number of both.
+    pub fn auto_deref(&self, mut ty: Ty) -> Ty {
+        while let Some(inner) = self.deref_target(ty) {
+            ty = inner;
+        }
+        ty
+    }
+
+    /// `ty` with every level of reference removed, but not boxes:
+    /// patterns and `.clone()` look through references only.
+    pub fn strip_refs(&self, mut ty: Ty) -> Ty {
+        while let Some((inner, _)) = self.pointee(ty) {
+            ty = inner;
+        }
+        ty
+    }
+
+    /// Whether a place reached by auto-deref through `ty` may be mutated:
+    /// `None` if `ty` goes through no reference (the place's root variable
+    /// decides, also through boxes), otherwise true only if every
+    /// reference on the way is `&mut`.
+    pub fn deref_mutability(&self, mut ty: Ty) -> Option<bool> {
+        let mut result = None;
+        loop {
+            if let Some((inner, mutable)) = self.pointee(ty) {
+                result = Some(result.unwrap_or(true) && mutable);
+                ty = inner;
+            } else if let Some(inner) = self.box_inner(ty) {
+                ty = inner;
+            } else {
+                return result;
+            }
+        }
+    }
+
+    /// True if a value of type `ty` holds a reference anywhere.
+    pub fn contains_ref(&self, ty: Ty) -> bool {
+        match self.kind(ty) {
+            TyKind::Ref(..) => true,
+            TyKind::Tuple(elems) => elems.iter().any(|t| self.contains_ref(*t)),
+            TyKind::Box(inner) => self.contains_ref(*inner),
+            _ => false,
+        }
+    }
+
+    /// True if dropping a value of type `ty` must free memory: a box, or
+    /// a tuple, struct or enum that holds one anywhere.
+    pub fn needs_drop(&self, ty: Ty) -> bool {
+        self.needs_drop_inner(ty, &mut HashSet::new())
+    }
+
+    /// `seen` holds the user types already looked at. Each is looked at
+    /// once, so this is linear in the number of types, not in the number
+    /// of paths through them (`T2 { a: T1, b: T1 }` looks at `T1` once).
+    fn needs_drop_inner(&self, ty: Ty, seen: &mut HashSet<AdtId>) -> bool {
+        match self.kind(ty) {
+            TyKind::Box(_) => true,
+            TyKind::Tuple(elems) => elems.iter().any(|t| self.needs_drop_inner(*t, seen)),
+            TyKind::Adt(id) => {
+                // A type seen before either needs no drop (otherwise the
+                // search would have stopped there) or is being looked at:
+                // a type that contains itself does so through a box, which
+                // answers the question on its own.
+                if !seen.insert(*id) {
+                    return false;
+                }
+                self.adt(*id)
+                    .all_field_tys()
+                    .into_iter()
+                    .any(|t| self.needs_drop_inner(t, seen))
+            }
+            _ => false,
+        }
     }
 
     pub fn kind(&self, ty: Ty) -> &TyKind {
@@ -315,7 +405,8 @@ impl TyCtx {
     }
 
     /// True for types whose values are copied rather than moved: scalars,
-    /// `()`, and tuples made only of such types.
+    /// `()`, references, and tuples made only of such types. Structs,
+    /// enums and boxes are moved.
     pub fn is_copy(&self, ty: Ty) -> bool {
         match self.kind(ty) {
             TyKind::Int(_)
@@ -324,9 +415,10 @@ impl TyCtx {
             | TyKind::Char
             | TyKind::Unit
             | TyKind::Never
-            | TyKind::Error => true,
+            | TyKind::Error
+            | TyKind::Ref(..) => true,
             TyKind::Tuple(elems) => elems.iter().all(|t| self.is_copy(*t)),
-            TyKind::Adt(_) | TyKind::Ref(..) => false,
+            TyKind::Adt(_) | TyKind::Box(_) => false,
         }
     }
 
@@ -365,6 +457,7 @@ impl TyCtx {
             TyKind::Adt(id) => self.adt(*id).name.clone(),
             TyKind::Ref(false, inner) => format!("&{}", self.display(*inner)),
             TyKind::Ref(true, inner) => format!("&mut {}", self.display(*inner)),
+            TyKind::Box(inner) => format!("Box[{}]", self.display(*inner)),
             TyKind::Never => "!".into(),
             TyKind::Error => "{error}".into(),
         }
@@ -401,6 +494,48 @@ mod tests {
         assert_eq!(a, b);
         assert_eq!(tcx.display(nested), "((i64, bool), (char,))");
         assert_eq!(tcx.tuple_elems(a), Some(&[Ty::I64, Ty::BOOL][..]));
+    }
+
+    #[test]
+    fn boxes() {
+        let mut tcx = TyCtx::new();
+        let b = tcx.intern(TyKind::Box(Ty::I64));
+        let r = tcx.intern(TyKind::Ref(true, b));
+        let bb = tcx.intern(TyKind::Box(b));
+        let t = tcx.intern(TyKind::Tuple(vec![Ty::BOOL, b]));
+        assert_eq!(tcx.display(bb), "Box[Box[i64]]");
+        assert_eq!(tcx.auto_deref(r), Ty::I64);
+        assert_eq!(tcx.strip_refs(r), b);
+        assert_eq!(tcx.deref_mutability(r), Some(true));
+        assert_eq!(tcx.deref_mutability(bb), None);
+        assert!(!tcx.is_copy(b) && !tcx.is_copy(t));
+        assert!(tcx.needs_drop(t) && tcx.needs_drop(bb) && !tcx.needs_drop(r));
+        assert!(!tcx.needs_drop(Ty::I64));
+    }
+
+    /// `T{n} { a: T{n-1}, b: T{n-1} }` has 2^n paths to `T0`; whether it
+    /// needs a drop must not depend on that.
+    #[test]
+    fn needs_drop_is_linear_in_nesting() {
+        let mut tcx = TyCtx::new();
+        let field = |ty| FieldDef {
+            name: "f".into(),
+            sym: Symbol(0),
+            ty,
+        };
+        let def = |fields| AdtDef {
+            name: "T".into(),
+            span: Span::default(),
+            kind: AdtKind::Struct(fields),
+        };
+        let mut ty = tcx.add_adt(def(vec![field(Ty::I64)]));
+        for _ in 0..64 {
+            ty = tcx.add_adt(def(vec![field(ty), field(ty)]));
+        }
+        assert!(!tcx.needs_drop(ty));
+        let boxed = tcx.intern(TyKind::Box(Ty::I64));
+        let top = tcx.add_adt(def(vec![field(ty), field(boxed)]));
+        assert!(tcx.needs_drop(top));
     }
 
     #[test]

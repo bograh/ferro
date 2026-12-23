@@ -1,0 +1,176 @@
+type Point struct {
+    x: int
+    y: int
+}
+
+type Line struct {
+    a: Point
+    b: Point
+}
+
+type Shape enum {
+    Circle(center: Point, r: f64)
+    Seg(line: Line)
+    Empty
+}
+
+impl Point {
+    fn sum(&self) -> int {
+        self.x + self.y
+    }
+
+    fn shift(&mut self, d: int) {
+        self.x += d
+        self.y += d
+    }
+}
+
+fn swap(a: &mut int, b: &mut int) {
+    let t = *a
+    *a = *b
+    *b = t
+}
+
+fn bump(n: &mut int) {
+    *n += 1
+}
+
+// Passes its `&mut` parameter on to another function.
+fn bump_twice(n: &mut int) {
+    bump(n)
+    bump(n)
+}
+
+fn move_point(p: &mut Point, dx: int, dy: int) {
+    p.x += dx
+    p.y = p.y + dy
+}
+
+// Auto-deref through a reference to a struct holding a struct.
+fn stretch(l: &mut Line) {
+    l.b.x *= 2
+    move_point(&mut l.a, -1, -1)
+    l.b.shift(10)
+}
+
+fn line_len(l: &Line) -> int {
+    (l.b.x - l.a.x) + (l.b.y - l.a.y)
+}
+
+// `&self` methods called through references, at any depth: matching on
+// `&p` binds `q` to a `&&Point`.
+fn total(p: &Point) -> int {
+    match &p {
+        q => p.sum() + q.sum() + q.x
+    }
+}
+
+fn describe(s: &Shape) -> int {
+    match s {
+        Circle(c, _) => c.sum()
+        Seg(l) => line_len(l)
+        Empty => 0
+    }
+}
+
+// Copy fields bind by value, other fields as `&mut`.
+fn grow(s: &mut Shape) {
+    match s {
+        Circle(c, r) => {
+            c.shift(1)
+            println("radius was {}", r)
+        }
+        Seg(line) => stretch(line)
+        Empty => {}
+    }
+}
+
+fn read(n: &int) -> int {
+    *n
+}
+
+fn read_then_set(r: &mut int) -> int {
+    *r + {
+        *r = 10
+        1
+    }
+}
+
+fn main() {
+    var a = 1
+    var b = 2
+    swap(&mut a, &mut b)
+    println("{} {}", a, b)
+
+    bump_twice(&mut a)
+    println("{}", a)
+
+    var p = Point { x: 1, y: 2 }
+    move_point(&mut p, 10, 20)
+    println("{:?}", p)
+    p.shift(1)
+    println("{}", total(&p))
+
+    var l = Line { a: Point { x: 0, y: 0 }, b: Point { x: 3, y: 4 } }
+    stretch(&mut l)
+    println("{:?} {}", l, line_len(&l))
+
+    // Matching on `&x` and `&mut x`.
+    var s = Shape.Circle(Point { x: 1, y: 1 }, 2.5)
+    println("{}", describe(&s))
+    grow(&mut s)
+    println("{:?}", s)
+    match &mut s {
+        Circle(c, _) => c.x = 100
+        _ => {}
+    }
+    if let Circle(c, r) = &s {
+        println("{} {}", c.x, r)
+    }
+    var shapes = Shape.Seg(Line { a: Point { x: 1, y: 1 }, b: Point { x: 2, y: 2 } })
+    grow(&mut shapes)
+    println("{:?}", shapes)
+    match &mut shapes {
+        Seg(Line { a, b }) => {
+            a.shift(5)
+            b.x = 0
+        }
+        _ => {}
+    }
+    println("{:?} {}", shapes, describe(&shapes))
+    // `while let` on `&mut x`, mutating through the binding.
+    var ring = Shape.Circle(Point { x: 0, y: 0 }, 1.0)
+    while let Circle(c, _) = &mut ring {
+        c.shift(2)
+        if c.x >= 5 {
+            break
+        }
+    }
+    println("{:?}", ring)
+
+    // `*r` is read before the rest of the expression runs.
+    var n = 4
+    let got = read_then_set(&mut n)
+    println("{} {}", got, n)
+
+    // Printing references prints what they point to.
+    println("{} {:?} {:?}", &a, &p, &mut b)
+    println("{}", read(&(a * 2)))
+}
+
+// expect:
+// 2 1
+// 4
+// Point { x: 11, y: 22 }
+// 82
+// Line { a: Point { x: -1, y: -1 }, b: Point { x: 16, y: 14 } } 32
+// 2
+// radius was 2.5
+// Circle(Point { x: 2, y: 2 }, 2.5)
+// 100 2.5
+// Seg(Line { a: Point { x: 0, y: 0 }, b: Point { x: 14, y: 12 } })
+// Seg(Line { a: Point { x: 5, y: 5 }, b: Point { x: 0, y: 12 } }) 2
+// Circle(Point { x: 6, y: 6 }, 1.0)
+// 5 10
+// 4 Point { x: 12, y: 23 } 1
+// 8

@@ -137,6 +137,10 @@ pub enum TypeExprKind {
     Unit,
     /// `(A, B)`; `(A,)` is a one-element tuple.
     Tuple(Vec<TypeExpr>),
+    /// `&T` (`false`) or `&mut T` (`true`).
+    Ref(bool, Box<TypeExpr>),
+    /// `Name[A, B]`: a type with type arguments, such as `Box[Node]`.
+    Generic(Ident, Vec<TypeExpr>),
 }
 
 #[derive(Debug)]
@@ -242,6 +246,10 @@ pub enum ExprKind {
     Unit,
     Name(Symbol),
     Unary(UnOp, ExprId),
+    /// `&e` (`false`) or `&mut e` (`true`).
+    Ref(bool, ExprId),
+    /// `*e`: the value a reference points to.
+    Deref(ExprId),
     Binary(BinOp, ExprId, ExprId),
     /// `lhs = rhs` (op is `None`) or `lhs op= rhs`.
     Assign(Option<BinOp>, ExprId, ExprId),

@@ -42,7 +42,7 @@ These match what Rust prints for the same values.
 panic at main.fe:3:9: message
 ```
 
-The message goes to stderr, anything already printed to stdout is flushed first, and the process exits with status **101**. `panic` takes exactly one string literal.
+The message goes to stderr, anything already printed to stdout is flushed first, and the process exits with status **101** at once, without dropping the values that are still alive. `panic` takes exactly one string literal.
 
 ## Runtime checks
 

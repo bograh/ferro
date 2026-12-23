@@ -1,0 +1,103 @@
+// E0308: a `match` guard can't change the value being matched: no
+// assignment to it, no `&mut` borrow of it, no move of it. The arm's
+// bindings may already hold (copies of) parts of it.
+type W struct {
+    b: Box[int]
+    n: int
+}
+
+impl W {
+    fn reset(&mut self) -> bool {
+        self.b = Box.new(0)
+        true
+    }
+}
+
+fn take(b: Box[int]) -> int {
+    *b
+}
+
+fn takew(w: W) -> bool {
+    true
+}
+
+fn reset(b: &mut Box[int]) -> bool {
+    *b = Box.new(9)
+    true
+}
+
+fn assign() -> int {
+    var b = Box.new(1)
+    match b {
+        x if { b = Box.new(2); true } => take(x) // error: E0308 @ 32
+        _ => 0
+    }
+}
+
+fn mut_argument() -> int {
+    var b = Box.new(1)
+    match b {
+        x if reset(&mut b) => take(x) // error: E0308 @ 40
+        _ => 0
+    }
+}
+
+fn mut_self_method() -> int {
+    var w = W { b: Box.new(1), n: 2 }
+    match w {
+        W { b, n } if w.reset() => take(b) // error: E0308 @ 48
+        _ => 0
+    }
+}
+
+fn swap() -> int {
+    var b = Box.new(1)
+    var c = Box.new(2)
+    match b {
+        x if { std.mem.swap(&mut b, &mut c); true } => take(x) // error: E0308 @ 57
+        _ => 0
+    }
+}
+
+fn move_whole() -> int {
+    let w = W { b: Box.new(1), n: 2 }
+    match w {
+        W { b, .. } if takew(w) => take(b) // error: E0308 @ 65
+        _ => 0
+    }
+}
+
+fn assign_field() -> int {
+    var w = W { b: Box.new(1), n: 2 }
+    match w {
+        W { b, .. } if { w.n = 5; true } => take(b) // error: E0308 @ 73
+        _ => 0
+    }
+}
+
+// Through a reference, and in a guard of an arm that only copies.
+fn through_ref(r: &mut W) -> int {
+    match r {
+        W { n, .. } if { r.n = 0; true } => n // error: E0308 @ 81
+        _ => 0
+    }
+}
+
+fn borrowed() -> int {
+    var v = W { b: Box.new(1), n: 2 }
+    match &mut v {
+        W { n, .. } if reset(&mut v.b) => n // error: E0308 @ 89
+        _ => 0
+    }
+}
+
+// Reading the matched value in a guard is fine.
+fn reads() -> int {
+    let w = W { b: Box.new(1), n: 2 }
+    match w {
+        W { b, .. } if w.n > 1 && *w.b > 0 => take(b)
+        _ => 0
+    }
+}
+
+fn main() {}

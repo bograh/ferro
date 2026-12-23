@@ -15,7 +15,7 @@ pub struct BlockId(pub u32);
 pub enum Proj {
     /// The n-th field of a tuple or struct (in declaration order).
     Field(u32),
-    /// The value a reference points to.
+    /// The value a reference points to, or the contents of a box.
     Deref,
     /// Field `field` of variant `variant` of an enum. Only valid when the
     /// enum holds that variant.
@@ -62,7 +62,13 @@ pub enum Const {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Operand {
+    /// Reads the place, leaving it usable. For a value that isn't Copy
+    /// this is a bitwise read that doesn't take ownership (printing, and
+    /// pattern bindings before the arm consumes the scrutinee).
     Copy(Place),
+    /// Reads the place and takes ownership of the value: the place is
+    /// uninitialized afterwards. Always of a whole local (no projections).
+    Move(Place),
     Const(Const, Ty),
 }
 
@@ -95,6 +101,14 @@ pub enum Rvalue {
     Ref(bool, Place),
     /// The index of the variant an enum place holds, as a `u32`.
     Discriminant(Place),
+    /// A copy of the value at the place, made by `.clone()`. The place is
+    /// only read. Boxes are copied with their contents.
+    Clone(Place),
+    /// `Box.new(x)`: allocates a box and moves the operand into it.
+    BoxNew(Operand),
+    /// `Box.into_inner(b)`: the contents of the box operand. The box's
+    /// memory is freed; the contents are moved out, not dropped.
+    BoxInner(Operand),
 }
 
 #[derive(Clone, Debug)]
@@ -107,6 +121,20 @@ pub struct Statement {
 #[derive(Clone, Debug)]
 pub enum StatementKind {
     Assign(Place, Rvalue),
+    /// The value of a whole local is used up by a pattern whose bindings
+    /// took it apart (a moving `match` arm, `if let`, `while let` or
+    /// `let`). It counts as a move; it generates no code.
+    Consume(Place),
+    /// Drops the value at `place`: frees every box it owns. Lowering emits
+    /// one for every local that needs dropping at every exit from its
+    /// scope; drop elaboration (in `ferro_borrowck`) then removes those
+    /// of locals that can't hold a value there, and gives a `flag` to
+    /// those that may or may not: the drop runs only if the `bool` local
+    /// `flag` is true.
+    Drop {
+        place: Place,
+        flag: Option<Local>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -121,6 +149,13 @@ pub enum Callee {
     Panic {
         message: String,
     },
+    /// `std.mem.swap(a, b)`: exchanges the values behind the two `&mut T`
+    /// arguments. Nothing is dropped.
+    MemSwap,
+    /// `std.mem.replace(dest, v)`: the result is the value behind the
+    /// `&mut T` argument `dest`, which is then overwritten with `v`
+    /// without being dropped.
+    MemReplace,
 }
 
 #[derive(Clone, Debug)]
@@ -141,6 +176,20 @@ pub enum Terminator {
     },
     Return,
     Unreachable,
+}
+
+impl Terminator {
+    /// The blocks control may go to next.
+    pub fn successors(&self) -> Vec<BlockId> {
+        match self {
+            Terminator::Goto(t) => vec![*t],
+            Terminator::Branch {
+                then_bb, else_bb, ..
+            } => vec![*then_bb, *else_bb],
+            Terminator::Call { target, .. } => target.iter().copied().collect(),
+            Terminator::Return | Terminator::Unreachable => vec![],
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -185,7 +234,7 @@ impl FirFn {
 
     pub fn operand_ty(&self, tcx: &TyCtx, op: &Operand) -> Ty {
         match op {
-            Operand::Copy(p) => self.place_ty(tcx, p),
+            Operand::Copy(p) | Operand::Move(p) => self.place_ty(tcx, p),
             Operand::Const(_, ty) => *ty,
         }
     }
@@ -196,7 +245,7 @@ pub fn project_ty(tcx: &TyCtx, ty: Ty, p: Proj) -> Option<Ty> {
     match (tcx.kind(ty), p) {
         (TyKind::Tuple(elems), Proj::Field(i)) => elems.get(i as usize).copied(),
         (TyKind::Adt(id), Proj::Field(i)) => tcx.adt(*id).fields().get(i as usize).map(|f| f.ty),
-        (TyKind::Ref(_, inner), Proj::Deref) => Some(*inner),
+        (TyKind::Ref(_, inner) | TyKind::Box(inner), Proj::Deref) => Some(*inner),
         (TyKind::Adt(id), Proj::VariantField { variant, field }) => {
             let v = tcx.adt(*id).variants().get(variant as usize)?;
             v.fields.get(field as usize).map(|f| f.ty)

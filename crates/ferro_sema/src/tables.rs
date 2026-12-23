@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use ferro_diag::Span;
 use ferro_syntax::Symbol;
-use ferro_syntax::ast::{ExprId, FnDecl, Item, Module, PatId, ReceiverKind};
+use ferro_syntax::ast::{ExprId, FnDecl, Item, Module, PatId, PatKind, ReceiverKind};
 
 use crate::{FmtPiece, Ty, TyCtx};
 
@@ -64,6 +64,33 @@ pub enum MethodRes {
     Method(FnId),
     /// `Type.f(args)`: an associated function (no receiver).
     Assoc(FnId),
+    /// `x.clone()` on a type without its own `clone` method: a copy of
+    /// the receiver, which is borrowed (through any references). A box is
+    /// cloned with its contents.
+    Clone,
+    /// `Box.new(x)`: moves `x` into a new box.
+    BoxNew,
+    /// `Box.into_inner(b)`: moves the contents out of box `b` and frees
+    /// the box.
+    BoxInner,
+    /// `std.mem.swap(a, b)`: exchanges the values behind two `&mut T`.
+    MemSwap,
+    /// `std.mem.replace(dest, v)`: stores `v` behind the `&mut T` `dest`
+    /// and returns the value that was there.
+    MemReplace,
+}
+
+/// An argument whose reference type is converted to the parameter's:
+/// `&mut T` to `&T`, and through boxes, `&Box[T]` to `&T` and
+/// `&mut Box[T]` to `&mut T` or `&T`. The argument is passed as a
+/// reborrow of the place it points to, with `boxes` more dereferences:
+/// `&*r`, `&**l` for `l: &Box[T]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Coercion {
+    /// How many boxes to look through after the reference.
+    pub boxes: u32,
+    /// The parameter type: `&T` or `&mut T`.
+    pub to: Ty,
 }
 
 #[derive(Clone, Debug)]
@@ -116,6 +143,9 @@ pub struct Tables {
     pub pat_variant: HashMap<PatId, u32>,
     /// The local introduced by each binding pattern.
     pub pat_local: HashMap<PatId, LocalId>,
+    /// Call arguments that are passed as a different reference type, by
+    /// the argument expression.
+    pub coercions: HashMap<ExprId, Coercion>,
     /// Parsed format string of each `print`/`println`/`eprintln` call, keyed by the call.
     pub fmt: HashMap<ExprId, Vec<FmtPiece>>,
     pub main_fn: Option<FnId>,
@@ -136,5 +166,40 @@ impl Tables {
 
     pub fn fn_info(&self, id: FnId) -> &FnInfo {
         &self.fns[id.0 as usize]
+    }
+
+    /// The first binding in `pat` that takes a value that isn't Copy by
+    /// value. Matching such a pattern moves the whole scrutinee; bindings
+    /// made through a reference are references, which are Copy.
+    pub fn moving_binding(&self, m: &Module, pat: PatId) -> Option<PatId> {
+        self.binding_where(m, pat, &|ty| !self.tcx.is_copy(ty))
+    }
+
+    /// The first binding in `pat` that is a `&mut` reference.
+    pub fn mut_ref_binding(&self, m: &Module, pat: PatId) -> Option<PatId> {
+        self.binding_where(m, pat, &|ty| {
+            matches!(self.tcx.kind(ty), crate::TyKind::Ref(true, _))
+        })
+    }
+
+    /// The first binding in `pat` whose type satisfies `pred`.
+    fn binding_where(&self, m: &Module, pat: PatId, pred: &dyn Fn(Ty) -> bool) -> Option<PatId> {
+        match &m.pat(pat).kind {
+            PatKind::Binding(_) => {
+                let local = self.pat_local.get(&pat)?;
+                pred(self.local(*local).ty).then_some(pat)
+            }
+            PatKind::Tuple(subs) | PatKind::Or(subs) => {
+                subs.iter().find_map(|&s| self.binding_where(m, s, pred))
+            }
+            PatKind::Variant { args, .. } => args
+                .iter()
+                .flatten()
+                .find_map(|&s| self.binding_where(m, s, pred)),
+            PatKind::Struct { fields, .. } => fields
+                .iter()
+                .find_map(|f| self.binding_where(m, f.pat, pred)),
+            PatKind::Wild | PatKind::Lit(_) | PatKind::Range(..) => None,
+        }
     }
 }

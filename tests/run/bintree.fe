@@ -1,0 +1,162 @@
+// A binary search tree of `int`s: an enum that holds itself through
+// boxes. Insertion by value (consuming the tree) and in place (through
+// `&mut`, with `std.mem.replace`); queries through `&Tree`, recursing
+// into the boxes by passing `&Box[Tree]` bindings where `&Tree` is
+// expected; an in-order walk; and a deep `.clone()`.
+type Tree enum {
+    Leaf
+    Node(left: Box[Tree], val: int, right: Box[Tree])
+}
+
+// Takes the tree and returns a new one with `v` in it.
+fn insert(t: Tree, v: int) -> Tree {
+    match t {
+        Leaf => Node(Box.new(Leaf), v, Box.new(Leaf))
+        Node(l, x, r) => {
+            if v < x {
+                Node(Box.new(insert(Box.into_inner(l), v)), x, r)
+            } else if v > x {
+                Node(l, x, Box.new(insert(Box.into_inner(r), v)))
+            } else {
+                Node(l, x, r)
+            }
+        }
+    }
+}
+
+// Inserts `v` in place: the tree behind `t` is moved out with
+// `std.mem.replace`, rebuilt by `insert`, and put back.
+fn insert_at(t: &mut Tree, v: int) {
+    let old = std.mem.replace(t, Leaf)
+    *t = insert(old, v)
+}
+
+// Inserts `v` in place without rebuilding: walks down through the `&mut`
+// bindings to the leaf where `v` belongs and replaces it.
+fn insert_in_place(t: &mut Tree, v: int) {
+    match t {
+        Node(l, x, r) => {
+            if v < x {
+                insert_in_place(l, v)
+            } else if v > x {
+                insert_in_place(r, v)
+            }
+            return
+        }
+        Leaf => {}
+    }
+    *t = Node(Box.new(Leaf), v, Box.new(Leaf))
+}
+
+fn sum(t: &Tree) -> int {
+    match t {
+        Leaf => 0
+        Node(l, v, r) => sum(l) + v + sum(r)
+    }
+}
+
+fn depth(t: &Tree) -> int {
+    match t {
+        Leaf => 0
+        Node(l, _, r) => {
+            let a = depth(l)
+            let b = depth(r)
+            if a > b { a + 1 } else { b + 1 }
+        }
+    }
+}
+
+fn size(t: &Tree) -> int {
+    match t {
+        Leaf => 0
+        Node(l, _, r) => size(l) + 1 + size(r)
+    }
+}
+
+fn contains(t: &Tree, v: int) -> bool {
+    match t {
+        Leaf => false
+        Node(l, x, r) => {
+            if v < x {
+                contains(l, v)
+            } else if v > x {
+                contains(r, v)
+            } else {
+                true
+            }
+        }
+    }
+}
+
+// Prints the values in order, smallest first.
+fn walk(t: &Tree) {
+    match t {
+        Leaf => {}
+        Node(l, v, r) => {
+            walk(l)
+            print("{} ", v)
+            walk(r)
+        }
+    }
+}
+
+// Adds `d` to every value, through `&mut`; the order is kept. The node
+// is moved out with `std.mem.replace`, taken apart, and rebuilt.
+fn shift(t: &mut Tree, d: int) {
+    if let Node(l, v, r) = std.mem.replace(t, Leaf) {
+        var left = l
+        var right = r
+        shift(&mut left, d)
+        shift(&mut right, d)
+        *t = Node(left, v + d, right)
+    }
+}
+
+fn report(name: char, t: &Tree) {
+    print("{}: ", name)
+    walk(t)
+    println("| sum {} size {} depth {}", sum(t), size(t), depth(t))
+}
+
+fn main() {
+    var t = Tree.Leaf
+    var i = 0
+    while i < 10 {
+        // 0, 7, 4, 1, 8, 5, 2, 9, 6, 3
+        t = insert(t, (i * 7) % 10)
+        i += 1
+    }
+    t = insert(t, 4)
+    report('t', &t)
+    println("{} {} {}", contains(&t, 5), contains(&t, 10), contains(&t, -1))
+
+    insert_at(&mut t, 15)
+    insert_in_place(&mut t, -3)
+    insert_in_place(&mut t, 12)
+    report('t', &t)
+
+    // A clone is deep: changing it leaves the original as it was.
+    var c = t.clone()
+    shift(&mut c, 100)
+    insert_in_place(&mut c, 0)
+    report('c', &c)
+    report('t', &t)
+
+    // Small trees print with `{:?}`, boxes showing as their contents.
+    var small = Tree.Leaf
+    insert_at(&mut small, 2)
+    insert_at(&mut small, 1)
+    insert_in_place(&mut small, 3)
+    println("{:?}", small)
+    let empty = Tree.Leaf
+    println("{:?} {} {}", empty, sum(&empty), depth(&empty))
+}
+
+// expect:
+// t: 0 1 2 3 4 5 6 7 8 9 | sum 45 size 10 depth 6
+// true false false
+// t: -3 0 1 2 3 4 5 6 7 8 9 12 15 | sum 69 size 13 depth 6
+// c: 0 97 100 101 102 103 104 105 106 107 108 109 112 115 | sum 1369 size 14 depth 6
+// t: -3 0 1 2 3 4 5 6 7 8 9 12 15 | sum 69 size 13 depth 6
+// Node(Node(Leaf, 1, Leaf), 2, Node(Leaf, 3, Leaf))
+// Leaf 0 0

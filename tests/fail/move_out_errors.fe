@@ -1,0 +1,52 @@
+// Moving anything but a whole variable: out of a reference (E0305), out
+// of a field (E0306), or of a match binding in its guard (E0307).
+type Point struct { x: int, y: int }
+type Line struct { a: Point, b: Point }
+type Shape enum { Circle(c: Point), Empty }
+
+impl Point {
+    fn into_x(self) -> int { self.x }
+}
+
+impl Line {
+    fn first(&self) -> Point {
+        self.a // error: E0305 @ 13
+    }
+}
+
+fn take(p: Point) {}
+fn check(p: Point) -> bool { true }
+
+fn through_refs(r: &Point, l: &Line, s: &Shape) {
+    take(*r) // error: E0305 @ 21
+    let a = l.a // error: E0305 @ 22
+    let x = r.into_x() // error: E0305 @ 23
+    match *s { // error: E0305 @ 24
+        Circle(c) => take(c)
+        Empty => {}
+    }
+    match s {
+        Circle(c) => take(*c) // error: E0305 @ 29
+        Empty => {}
+    }
+}
+
+fn out_of_fields(l: Line, t: (Point, int), pair: (Line, Shape)) {
+    take(l.a) // error: E0306 @ 35
+    let p = t.0 // error: E0306 @ 36
+    match pair.1 { // error: E0306 @ 37
+        Circle(c) => take(c)
+        Empty => {}
+    }
+    let Line { a, b } = pair.0 // error: E0306 @ 41
+}
+
+fn in_guards(s: Shape) {
+    match s {
+        Circle(c) if check(c) => {} // error: E0307 @ 46
+        Circle(c) if c.x > 0 => take(c)
+        _ => {}
+    }
+}
+
+fn main() {}

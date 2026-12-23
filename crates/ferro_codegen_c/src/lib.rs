@@ -7,7 +7,10 @@ use ferro_fir::*;
 
 mod types;
 
-use types::{c_type, field_name, int_c_type, variant_field_name, write_value};
+use types::{
+    box_inner_fn, box_new_fn, c_type, clone_value, drop_fn, field_name, int_c_type,
+    variant_field_name, write_value,
+};
 
 pub struct CodegenOptions {
     /// Panic on integer overflow (debug builds). When false, arithmetic wraps.
@@ -114,7 +117,13 @@ impl FnGen<'_> {
             }
             let _ = writeln!(self.out, "    {} _{i};", c_type(self.m, l.ty));
         }
+        // Code after a `!` value, as in `g(1, return n)`, is unreachable
+        // and may use the never-made value; it isn't emitted.
+        let reachable = self.reachable();
         for (i, bb) in self.f.blocks.iter().enumerate() {
+            if !reachable[i] {
+                continue;
+            }
             let _ = writeln!(self.out, "bb{i}:;");
             for s in &bb.stmts {
                 self.statement(s);
@@ -122,6 +131,19 @@ impl FnGen<'_> {
             self.terminator(&bb.term);
         }
         self.out.push_str("}\n\n");
+    }
+
+    /// Which blocks can be reached from the entry block.
+    fn reachable(&self) -> Vec<bool> {
+        let mut seen = vec![false; self.f.blocks.len()];
+        let mut work = vec![BlockId(0)];
+        while let Some(b) = work.pop() {
+            if std::mem::replace(&mut seen[b.0 as usize], true) {
+                continue;
+            }
+            work.extend(self.f.blocks[b.0 as usize].term.successors());
+        }
+        seen
     }
 
     fn loc(&self, span: Span) -> String {
@@ -149,7 +171,8 @@ impl FnGen<'_> {
 
     fn operand(&self, op: &Operand) -> String {
         match op {
-            Operand::Copy(p) => self.place(p),
+            // A move is a bitwise copy; the source is never used again.
+            Operand::Copy(p) | Operand::Move(p) => self.place(p),
             Operand::Const(c, ty) => match (c, self.m.tcx.kind(*ty)) {
                 (Const::Int(v), TyKind::Int(it)) => int_const(*it, *v),
                 (Const::Float(v), TyKind::Float(ft)) => float_const(*ft, *v),
@@ -201,6 +224,26 @@ impl FnGen<'_> {
                 format!("(({}){{ {init} }})", c_type(self.m, *ty))
             }
             Rvalue::Discriminant(place) => format!("{}.tag", self.place(place)),
+            Rvalue::Clone(place) => {
+                let ty = self.f.place_ty(&self.m.tcx, place);
+                clone_value(self.m, &self.place(place), ty)
+            }
+            Rvalue::BoxNew(op) => {
+                let inner = self.ty(op);
+                let box_ty = self
+                    .m
+                    .tcx
+                    .lookup(&TyKind::Box(inner))
+                    .expect("box type checked by validate");
+                format!("{}({})", box_new_fn(self.m, box_ty), self.operand(op))
+            }
+            Rvalue::BoxInner(op) => {
+                format!(
+                    "{}({})",
+                    box_inner_fn(self.m, self.ty(op)),
+                    self.operand(op)
+                )
+            }
             Rvalue::Variant(ty, v, ops) => {
                 let c_ty = c_type(self.m, *ty);
                 if ops.is_empty() {
@@ -261,9 +304,22 @@ impl FnGen<'_> {
     }
 
     fn statement(&mut self, s: &Statement) {
-        let StatementKind::Assign(place, rv) = &s.kind;
-        let rhs = self.rvalue(rv, s.span);
-        let _ = writeln!(self.out, "    {} = {rhs};", self.place(place));
+        match &s.kind {
+            StatementKind::Assign(place, rv) => {
+                let rhs = self.rvalue(rv, s.span);
+                let _ = writeln!(self.out, "    {} = {rhs};", self.place(place));
+            }
+            // Only the borrow checker cares about consumed values.
+            StatementKind::Consume(_) => {}
+            StatementKind::Drop { place, flag } => {
+                let ty = self.f.place_ty(&self.m.tcx, place);
+                let call = format!("{}(&{});", drop_fn(self.m, ty), self.place(place));
+                let _ = match flag {
+                    None => writeln!(self.out, "    {call}"),
+                    Some(f) => writeln!(self.out, "    if (_{}) {call}", f.0),
+                };
+            }
+        }
     }
 
     fn terminator(&mut self, t: &Terminator) {
@@ -353,6 +409,24 @@ impl FnGen<'_> {
                             c_string(message),
                             self.loc(*span)
                         );
+                    }
+                    // A bitwise exchange: both values stay owned, by the
+                    // other place.
+                    Callee::MemSwap => {
+                        let (a, b) = (self.operand(&args[0]), self.operand(&args[1]));
+                        let value_ty = self.m.tcx.deref_target(self.ty(&args[0]));
+                        let c_ty = c_type(self.m, value_ty.expect("checked by validate"));
+                        let _ = writeln!(
+                            self.out,
+                            "    {{ {c_ty} ferro_tmp = *{a}; *{a} = *{b}; *{b} = ferro_tmp; }}"
+                        );
+                        let _ = writeln!(self.out, "    {} = 0;", self.place(dest));
+                    }
+                    // The old value moves to `dest`, so it isn't dropped.
+                    Callee::MemReplace => {
+                        let (a, v) = (self.operand(&args[0]), self.operand(&args[1]));
+                        let _ = writeln!(self.out, "    {} = *{a};", self.place(dest));
+                        let _ = writeln!(self.out, "    *{a} = {v};");
                     }
                 }
                 if let Some(t) = target {

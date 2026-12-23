@@ -1,0 +1,161 @@
+// `std.mem.swap` and `std.mem.replace`: exchanging values, and moving a
+// value out of a field, a box or a `&mut` reference by putting another
+// one in its place.
+type Point struct {
+    x: int
+    y: int
+}
+
+type Named struct {
+    id: int
+    at: Box[Point]
+}
+
+type Pair struct {
+    a: Box[int]
+    b: Box[int]
+}
+
+type List enum {
+    Cons(head: int, tail: Box[List])
+    Nil
+}
+
+type Tree enum {
+    Leaf
+    Node(left: Box[Tree], val: int, right: Box[Tree])
+}
+
+fn leaf() -> Box[Tree] {
+    Box.new(Leaf)
+}
+
+fn node(l: Box[Tree], v: int, r: Box[Tree]) -> Box[Tree] {
+    Box.new(Node(l, v, r))
+}
+
+fn take(p: Point) -> int {
+    p.x * 10 + p.y
+}
+
+// Puts `v` in front through a `&mut`: the old list is moved out, and a
+// new one is put back.
+fn push_front(l: &mut List, v: int) {
+    let old = std.mem.replace(l, Nil)
+    *l = Cons(v, Box.new(old))
+}
+
+// Takes the first element off, leaving the rest in place.
+fn pop_front(l: &mut List) -> int {
+    match std.mem.replace(l, Nil) {
+        Cons(head, tail) => {
+            *l = Box.into_inner(tail)
+            head
+        }
+        Nil => -1
+    }
+}
+
+// Swaps the subtrees at every level, through the `&mut` bindings.
+fn mirror(t: &mut Tree) {
+    match t {
+        Node(l, _, r) => {
+            std.mem.swap(l, r)
+            mirror(l)
+            mirror(r)
+        }
+        Leaf => {}
+    }
+}
+
+fn swap_ends(p: &mut Pair) {
+    std.mem.swap(&mut p.a, &mut p.b)
+}
+
+fn main() {
+    // Swapping Copy values, values that own boxes, and disjoint fields.
+    var x = 1
+    var y = 2
+    std.mem.swap(&mut x, &mut y)
+    println("{} {}", x, y)
+    var p = Point { x: 1, y: 2 }
+    std.mem.swap(&mut p.x, &mut p.y)
+    println("{:?}", p)
+    var b1 = Box.new(Point { x: 1, y: 1 })
+    var b2 = Box.new(Point { x: 2, y: 2 })
+    std.mem.swap(&mut b1, &mut b2)
+    println("{:?} {:?}", b1, b2)
+    var pair = Pair { a: Box.new(10), b: Box.new(20) }
+    swap_ends(&mut pair)
+    std.mem.swap(&mut *pair.a, &mut *pair.b)
+    swap_ends(&mut pair)
+    println("{:?}", pair)
+
+    // `replace` returns the old value; the new one stays.
+    var n: u8 = 7
+    let old = std.mem.replace(&mut n, 200)
+    println("{} {}", old, n)
+
+    // Moving a field out of a struct, and a value out of a box.
+    var named = Named { id: 1, at: Box.new(Point { x: 3, y: 4 }) }
+    let at = std.mem.replace(&mut named.at, Box.new(Point { x: 0, y: 0 }))
+    println("{:?} {:?}", at, named)
+    var bp = Box.new(Point { x: 5, y: 6 })
+    let inner = std.mem.replace(&mut *bp, Point { x: 7, y: 8 })
+    println("{} {:?}", take(inner), bp)
+
+    // The result can be ignored: the old value is dropped at once.
+    std.mem.replace(&mut named.at, Box.new(Point { x: 9, y: 9 }))
+    println("{:?}", named)
+
+    // Through `&mut` parameters.
+    var l = List.Nil
+    var i = 0
+    while i < 4 {
+        push_front(&mut l, i)
+        i += 1
+    }
+    println("{:?}", l)
+    println("{} {}", pop_front(&mut l), pop_front(&mut l))
+    println("{:?}", l)
+
+    // In a loop: each iteration swaps a new box in, and drops the old.
+    var cur = Box.new(0)
+    var total = 0
+    while total < 10 {
+        let prev = std.mem.replace(&mut cur, Box.new(total + 1))
+        total += *prev
+    }
+    println("{} {}", total, cur)
+
+    // On one path only: `keep` is dropped at the end either way, and
+    // holds whatever was swapped in.
+    var keep = List.Cons(1, Box.new(List.Nil))
+    if x > y {
+        let taken = std.mem.replace(&mut keep, Nil)
+        println("took {:?}", taken)
+    }
+    println("{:?}", keep)
+
+    // Swapping subtrees through match bindings.
+    var t = Tree.Node(node(leaf(), 1, leaf()), 2, node(leaf(), 3, node(leaf(), 4, leaf())))
+    mirror(&mut t)
+    println("{:?}", t)
+}
+
+// expect:
+// 2 1
+// Point { x: 2, y: 1 }
+// Point { x: 2, y: 2 } Point { x: 1, y: 1 }
+// Pair { a: 20, b: 10 }
+// 7 200
+// Point { x: 3, y: 4 } Named { id: 1, at: Point { x: 0, y: 0 } }
+// 56 Point { x: 7, y: 8 }
+// Named { id: 1, at: Point { x: 9, y: 9 } }
+// Cons(3, Cons(2, Cons(1, Cons(0, Nil))))
+// 3 2
+// Cons(1, Cons(0, Nil))
+// 12 8
+// took Cons(1, Nil)
+// Nil
+// Node(Node(Node(Leaf, 4, Leaf), 3, Leaf), 2, Node(Leaf, 1, Leaf))

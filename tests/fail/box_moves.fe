@@ -1,0 +1,24 @@
+// E0301 for boxes: a box moves like any other owned value, and
+// `Box.into_inner` moves the box it opens.
+fn take(b: Box[int]) {}
+
+fn after_into_inner() {
+    let b = Box.new(1)
+    let n = Box.into_inner(b)
+    println("{}", *b) // error: E0301 @ 8
+}
+
+fn after_move() {
+    let b = Box.new(2)
+    let c = b
+    println("{:?}", b) // error: E0301 @ 14
+}
+
+fn in_loop() {
+    let b = Box.new(3)
+    while true {
+        take(b) // error: E0301 @ 20
+    }
+}
+
+fn main() {}

@@ -25,11 +25,11 @@ fn main() {
     println("{} {}", p.x, p.y)
     println("{:?}", p)
     var r = Rect { min: origin(), max: p, label: ('r', 1) }
-    println("{}", area(r))
+    println("{}", area(r.clone()))
     r.max.x = 10
     r.min.y -= 2
     println("{:?}", r)
-    println("{}", area(r))
+    println("{}", area(r.clone()))
     println("{:?}", Empty {})
     let sum = Point { x: r.max.x + r.min.x, y: r.max.y + r.min.y }
     println("{:?}", sum)

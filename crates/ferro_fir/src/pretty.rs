@@ -24,6 +24,7 @@ pub fn place(p: &Place) -> String {
 fn operand(op: &Operand) -> String {
     match op {
         Operand::Copy(p) => place(p),
+        Operand::Move(p) => format!("move {}", place(p)),
         Operand::Const(c, _) => match c {
             Const::Int(v) => v.to_string(),
             Const::Float(v) => format!("{v:?}"),
@@ -56,6 +57,9 @@ fn rvalue(m: &FirModule, rv: &Rvalue) -> String {
             format!("{name}({})", ops.join(", "))
         }
         Rvalue::Discriminant(p) => format!("discriminant({})", place(p)),
+        Rvalue::Clone(p) => format!("clone({})", place(p)),
+        Rvalue::BoxNew(op) => format!("box_new({})", operand(op)),
+        Rvalue::BoxInner(op) => format!("box_inner({})", operand(op)),
         Rvalue::Use(op) => operand(op),
         Rvalue::Binary(op, a, b) => format!("{} {} {}", operand(a), op.as_str(), operand(b)),
         Rvalue::Unary(op, a) => format!("{}{}", op.as_str(), operand(a)),
@@ -85,8 +89,16 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
     for (i, bb) in f.blocks.iter().enumerate() {
         let _ = writeln!(out, "  bb{i}:");
         for s in &bb.stmts {
-            let StatementKind::Assign(p, rv) = &s.kind;
-            let _ = writeln!(out, "    {} = {}", place(p), rvalue(m, rv));
+            let _ = match &s.kind {
+                StatementKind::Assign(p, rv) => {
+                    writeln!(out, "    {} = {}", place(p), rvalue(m, rv))
+                }
+                StatementKind::Consume(p) => writeln!(out, "    consume {}", place(p)),
+                StatementKind::Drop { place: p, flag } => match flag {
+                    None => writeln!(out, "    drop {}", place(p)),
+                    Some(f) => writeln!(out, "    drop {} if _{}", place(p), f.0),
+                },
+            };
         }
         let term = match &bb.term {
             Terminator::Goto(t) => format!("goto bb{}", t.0),
@@ -125,6 +137,8 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
                         format!("{kind}[{} pieces]", pieces.len())
                     }
                     Callee::Panic { message } => format!("panic[{message:?}]"),
+                    Callee::MemSwap => "std.mem.swap".to_string(),
+                    Callee::MemReplace => "std.mem.replace".to_string(),
                 };
                 let target = target.map(|t| format!(" -> bb{}", t.0)).unwrap_or_default();
                 format!("{} = {}({}){}", place(dest), name, args.join(", "), target)
@@ -333,15 +347,13 @@ fn main() -> () {
     let _1: (i64, (bool, f64)) // t
     let _2: (bool, f64)
     let _3: ()
-    let _4: (i64, (bool, f64))
-    let _5: i64 // a
+    let _4: i64 // a
   bb0:
     _2 = (bool, f64) { true, 2.5 }
     _1 = (i64, (bool, f64)) { 1, _2 }
     _1.1.1 = 0.5
     _3 = ()
-    _4 = _1
-    _5 = _4.0
+    _4 = _1.0
     _0 = ()
     return
 }
@@ -389,6 +401,231 @@ fn main() -> () {
 }
 ";
         assert_eq!(pretty_fn(&m, &m.fns[2]), expected);
+    }
+
+    #[test]
+    fn references_and_auto_deref() {
+        let src = "type P struct { x: int }
+impl P {
+    fn get(&self) -> int { self.x }
+}
+fn swap(a: &mut int, b: &mut int) {
+    let t = *a
+    *a = *b
+    *b = t
+}
+fn f(p: &mut P) -> int {
+    match &p {
+        q => q.x + q.get()
+    }
+}
+fn main() { var x = 1\n var y = 2\n swap(&mut x, &mut y) }";
+        let m = lower(src);
+        let expected = "\
+fn swap(_1: &mut i64, _2: &mut i64) -> () {
+    let _3: i64 // t
+    let _4: ()
+  bb0:
+    _3 = (*_1)
+    (*_1) = (*_2)
+    _4 = ()
+    (*_2) = _3
+    _0 = ()
+    return
+}
+";
+        assert_eq!(pretty_fn(&m, &m.fns[1]), expected);
+        let expected = "\
+fn f(_1: &mut P) -> i64 {
+    let _2: &&mut P
+    let _3: &&mut P // q
+    let _4: i64
+    let _5: i64
+    let _6: &P
+  bb0:
+    _2 = &_1
+    _3 = _2
+    _4 = (*(*_3)).0
+    _6 = &(*(*_3))
+    _5 = P.get(_6) -> bb3
+  bb1:
+    return
+  bb2:
+    unreachable
+  bb3:
+    _0 = _4 + _5
+    goto bb1
+}
+";
+        assert_eq!(pretty_fn(&m, &m.fns[2]), expected);
+        let expected = "\
+fn main() -> () {
+    let _1: i64 // x
+    let _2: i64 // y
+    let _3: &mut i64
+    let _4: &mut i64
+  bb0:
+    _1 = 1
+    _2 = 2
+    _3 = &mut _1
+    _4 = &mut _2
+    _0 = swap(_3, _4) -> bb1
+  bb1:
+    return
+}
+";
+        assert_eq!(pretty_fn(&m, &m.fns[3]), expected);
+    }
+
+    #[test]
+    fn moves_consumes_and_clones() {
+        let src = "type P struct { x: int }
+fn take(p: P) {}
+fn f(p: P, o: (P, int)) -> P {
+    println(\"{:?}\", p)
+    let q = p.clone()
+    take(p)
+    match o {
+        (a, 1) => a
+        _ => q
+    }
+}
+fn main() {}";
+        // Printing and `.clone()` only read `p`; the binding `a` is a
+        // bitwise copy, and the arm that made it consumes `o`.
+        let m = lower(src);
+        let expected = "\
+fn f(_1: P, _2: (P, i64)) -> P {
+    let _3: ()
+    let _4: P // q
+    let _5: ()
+    let _6: P // a
+    let _7: bool
+  bb0:
+    _3 = println[1 pieces](_1) -> bb1
+  bb1:
+    _4 = clone(_1)
+    _5 = take(move _1) -> bb2
+  bb2:
+    _6 = _2.0
+    _7 = _2.1 == 1
+    branch _7 -> bb5, bb4
+  bb3:
+    return
+  bb4:
+    _0 = move _4
+    goto bb3
+  bb5:
+    consume _2
+    _0 = move _6
+    goto bb3
+  bb6:
+    unreachable
+}
+";
+        assert_eq!(pretty_fn(&m, &m.fns[1]), expected);
+    }
+
+    #[test]
+    fn boxes_and_drops() {
+        let src = "fn f(b: Box[int], t: (Box[int], Box[int])) -> int {
+    var c = Box.new(*b + 1)
+    *c = 5
+    c = Box.new(6)
+    let (x, _) = t
+    Box.into_inner(x)
+}
+fn main() {}";
+        // Lowering drops every local that needs it at the end of its
+        // scope, and the old value before an assignment; the residue `t.1`
+        // is dropped before `t` is consumed. Drop elaboration (in
+        // `ferro_borrowck`) later removes the drops of moved values.
+        let m = lower(src);
+        let expected = "\
+fn f(_1: Box[i64], _2: (Box[i64], Box[i64])) -> i64 {
+    let _3: Box[i64] // c
+    let _4: i64
+    let _5: i64
+    let _6: ()
+    let _7: ()
+    let _8: Box[i64]
+    let _9: Box[i64] // x
+  bb0:
+    _5 = (*_1)
+    _4 = _5 + 1
+    _3 = box_new(_4)
+    (*_3) = 5
+    _6 = ()
+    _8 = box_new(6)
+    drop _3
+    _3 = move _8
+    _7 = ()
+    drop _8
+    _9 = _2.0
+    drop _2.1
+    consume _2
+    _0 = box_inner(move _9)
+    drop _9
+    drop _3
+    drop _2
+    drop _1
+    return
+}
+";
+        assert_eq!(pretty_fn(&m, &m.fns[0]), expected);
+    }
+
+    #[test]
+    fn coercions_and_std_mem() {
+        let src = "fn read(n: &int) -> int { *n }
+fn f(r: &mut Box[int], b: Box[int]) -> int {
+    var c = b
+    std.mem.swap(r, &mut c)
+    let old = std.mem.replace(&mut c, Box.new(1))
+    read(r) + read(&old)
+}
+fn main() {}";
+        // A converted argument is a new borrow of the place it points to
+        // (`&**r`, `&*old`); `std.mem` functions are calls.
+        let m = lower(src);
+        let expected = "\
+fn f(_1: &mut Box[i64], _2: Box[i64]) -> i64 {
+    let _3: Box[i64] // c
+    let _4: ()
+    let _5: &mut Box[i64]
+    let _6: &mut Box[i64]
+    let _7: Box[i64] // old
+    let _8: &mut Box[i64]
+    let _9: Box[i64]
+    let _10: i64
+    let _11: &i64
+    let _12: i64
+    let _13: &i64
+  bb0:
+    _3 = move _2
+    _5 = _1
+    _6 = &mut _3
+    _4 = std.mem.swap(_5, _6) -> bb1
+  bb1:
+    _8 = &mut _3
+    _9 = box_new(1)
+    _7 = std.mem.replace(_8, move _9) -> bb2
+  bb2:
+    drop _9
+    _11 = &(*(*_1))
+    _10 = read(_11) -> bb3
+  bb3:
+    _13 = &(*_7)
+    _12 = read(_13) -> bb4
+  bb4:
+    _0 = _10 + _12
+    drop _7
+    drop _3
+    drop _2
+    return
+}
+";
+        assert_eq!(pretty_fn(&m, &m.fns[1]), expected);
     }
 
     #[test]

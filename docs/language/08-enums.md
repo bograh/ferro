@@ -14,7 +14,7 @@ type Shape enum {
 
 Write one variant per line, or separate them with commas: `type Color enum { Red, Green, Blue }`. Variant fields have names, and their types can be anything, including structs, tuples and other enums. An enum may use types declared later in the file.
 
-An enum can't contain itself, directly or through its fields (E0229), because its size would be infinite. Recursive types like lists and trees will be possible with `Box[T]`, which comes with ownership.
+An enum can't contain itself, directly or through its fields (E0229), because its size would be infinite. Recursive types like lists and trees hold themselves through a box: `Cons(head: int, tail: Box[List])` (see [Boxes](11-boxes.md#recursive-types)).
 
 Two variants with the same name are E0233. Two fields with the same name inside one variant are E0228.
 

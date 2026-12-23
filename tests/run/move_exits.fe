@@ -1,0 +1,166 @@
+// Moves combined with early exits and loops: guards that `return`, an
+// `if let` whose `else` still uses the scrutinee, `break` with a moved
+// value, `continue` and `break` in `while let`, or-patterns in `while let`,
+// assignment through `&mut` bindings, and mutual recursion over boxes.
+// Every box is freed exactly once.
+type S enum {
+    A(b: Box[int], c: Box[int])
+    B(b: Box[int])
+    N
+}
+
+type L enum {
+    Cons(h: int, t: Box[L])
+    Nil
+}
+
+fn mk(n: int) -> S {
+    if n == 0 { S.N } else if n == 1 { S.B(Box.new(n)) } else { S.A(Box.new(n), Box.new(n + 1)) }
+}
+
+fn take(b: Box[int]) -> int {
+    *b
+}
+
+// Guards that return, on moving arms of a temporary scrutinee.
+fn r1(n: int) -> int {
+    match mk(n) {
+        A(x, _) if { if *x == 2 { return 1000 }; *x > 3 } => take(x)
+        B(y) | A(_, y) if { if *y == 4 { return 2000 }; true } => take(y)
+        _ => 5
+    }
+}
+
+// The `else` of an `if let` that didn't move still has the scrutinee.
+fn r2(n: int) -> int {
+    let s = mk(n)
+    if let A(x, y) = s {
+        take(x) + take(y)
+    } else {
+        match s {
+            B(z) => take(z)
+            _ => 0
+        }
+    }
+}
+
+// `break` with a value moved out of a match.
+fn r3(n: int) -> int {
+    var acc = 0
+    var i = 0
+    while i < n {
+        i += 1
+        let s = mk(i)
+        let v = loop {
+            match s {
+                A(x, _) if *x > 2 => break take(x)
+                _ => {}
+            }
+            break 0
+        }
+        acc += v
+    }
+    acc
+}
+
+// A box moved out by `break`, then used.
+fn r4(n: int) -> int {
+    let b = loop {
+        let b = Box.new(n)
+        if n > 3 {
+            break b
+        }
+        break Box.new(0)
+    }
+    *b + 1
+}
+
+fn mkl(n: int) -> L {
+    if n == 0 { L.Nil } else { Cons(n, Box.new(mkl(n - 1))) }
+}
+
+// `continue` and `break` in a `while let` on a temporary.
+fn w1() -> int {
+    var i = 1
+    var s = 0
+    while let Cons(h, _) = mkl(i) {
+        i += 1
+        if h == 2 { continue }
+        if h == 5 { break }
+        s += h
+    }
+    s
+}
+
+fn w2() -> int {
+    var i = 1
+    var s = 0
+    while let Cons(h, t) = mkl(i) {
+        i += 1
+        if h == 2 { continue }
+        if h == 5 { break }
+        s += h
+        match Box.into_inner(t) {
+            Cons(x, _) if x > 100 => return 0
+            _ => {}
+        }
+    }
+    s
+}
+
+// An or-pattern in `while let`, moving either box out.
+fn w3() -> int {
+    var n = 4
+    var s = 0
+    while let B(x) | A(_, x) = mk(n) {
+        s += take(x)
+        n -= 1
+    }
+    s
+}
+
+// Assignment through `&mut` bindings replaces (and frees) the old boxes.
+fn w4() -> int {
+    var s = mk(2)
+    match &mut s {
+        A(x, y) => {
+            *x = Box.new(10)
+            **y += 5
+        }
+        _ => {}
+    }
+    match s {
+        A(x, y) => take(x) + take(y)
+        _ => 0
+    }
+}
+
+// Mutual recursion over a boxed list.
+fn even_len(l: &L) -> bool {
+    match l {
+        Cons(_, t) => odd_len(t)
+        Nil => true
+    }
+}
+
+fn odd_len(l: &L) -> bool {
+    match l {
+        Cons(_, t) => even_len(t)
+        Nil => false
+    }
+}
+
+fn main() {
+    println("{} {} {} {} {}", r1(0), r1(1), r1(2), r1(3), r1(5))
+    println("{} {} {}", r2(1), r2(3), r3(5))
+    println("{} {}", r4(1), r4(5))
+    println("{} {} {} {}", w1(), w2(), w3(), w4())
+    println("{} {}", even_len(&mkl(4)), even_len(&mkl(3)))
+}
+
+// expect:
+// 5 1 1000 2000 5
+// 1 7 12
+// 1 6
+// 8 8 13 18
+// true false

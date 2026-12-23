@@ -1,0 +1,106 @@
+# 13. Error reference
+
+Every compiler error and warning has a code. Errors print in this format:
+
+```
+error[E0201]: cannot find value `x` in this scope
+ --> main.fe:2:5
+  |
+2 |     x
+  |     ^ not found in this scope
+```
+
+The compiler reports as many independent errors as it can in one run.
+
+Warnings (codes starting with `W`) print the same way, but with `warning[...]`. They don't stop the program from compiling. `ferro run`, `build` and `check` print them to stderr.
+
+## Lexing (E00xx)
+
+| Code | Meaning |
+|---|---|
+| E0001 | A character that isn't valid in Ferro source (e.g. `$`) |
+| E0002 | A string literal with no closing `"` |
+| E0003 | An integer literal too large for 64 bits |
+| E0004 | An unknown escape sequence (e.g. `"\q"`) or a malformed `\u{...}` |
+| E0005 | A character literal that isn't exactly one character (`''`, `'ab'`) |
+| E0006 | A malformed number (e.g. `0x` with no digits, `12abc`) |
+
+## Parsing (E01xx)
+
+| Code | Meaning |
+|---|---|
+| E0101 | Expected one thing and found another. Common cases: two expressions on one line (`a b`), or a `let` without a name |
+| E0102 | Expected an expression, e.g. after a trailing `+` |
+
+## Names and types (E02xx)
+
+| Code | Meaning |
+|---|---|
+| E0201 | Unknown variable or function name. Also `std` used on its own (`let s = std`), or a module of `std` other than `std.mem` (`std.io.read()`): `std` functions are called by their full path, `std.mem.swap(...)` |
+| E0202 | Mismatched types: the message says what was expected and what was found. For references passed to functions, only `&mut T` to `&T` and references to boxes to references to their contents are converted; a `&T` passed where `&mut T` is expected is E0202, and so is a first argument to `std.mem.swap`/`replace` that isn't a `&mut`. Patterns don't look into boxes, so a pattern on a box other than `_` or a variable is E0202, including a name of one of the boxed enum's variants (`match b { Empty => 0 }` with `b: Box[Shape]`): match on `*b` or `&*b` |
+| E0203 | Wrong number of arguments in a function call |
+| E0204 | Unknown type name |
+| E0205 | An integer literal out of range for its type, e.g. `let x: u8 = 256` |
+| E0206 | The same name used for two parameters of one function |
+| E0207 | A function name used as a value without calling it |
+| E0208 | Assignment to a `let` variable; declare it with `var` to make it mutable. Parameters and `self` can't be `var`: copy them into one first (`var s = self`) |
+| E0209 | `break` or `continue` outside a loop |
+| E0210 | `break` with a value inside `while` (only `loop` can produce a value) |
+| E0211 | No `fn main()`, or `main` has parameters or a return type |
+| E0212 | Two functions, or two types, with the same name, or a type named after a built-in type (`type int struct`, `type Box struct`) |
+| E0213 | The left side of `=` is not a variable or a field of one |
+| E0214 | Calling something that isn't a function |
+| E0215 | `print`/`println`/`eprintln`/`panic` whose first argument isn't a string literal |
+| E0216 | A malformed format string (an unclosed `{`, or a stray `}`) |
+| E0217 | The number of placeholders doesn't match the number of arguments, or `panic` got more than one argument |
+| E0218 | Printing a type with `{}` that only supports `{:?}`, such as `()` |
+| E0219 | An operator applied to a type that doesn't support it, e.g. `true + true`, `-x` with `x: u8`, or `*x` where `x` isn't a reference or a box |
+| E0221 | A struct literal, or a struct pattern without `..`, that leaves out some fields |
+| E0223 | A struct literal or struct pattern that gives the same field twice |
+| E0224 | A field that doesn't exist, in a field access, struct literal or struct pattern |
+| E0225 | Calling a method or associated function that doesn't exist, or a function that `std.mem` doesn't have (`std.mem.take` is planned) |
+| E0226 | An `as_` conversion that isn't allowed, e.g. `true.as_f64()` |
+| E0228 | A struct, or an enum variant, that declares the same field twice |
+| E0229 | A struct or enum that contains itself directly, so its size would be infinite. Hold the inner value in a box: `next: Box[Node]` |
+| E0230 | An `impl` block for a built-in type such as `int` or `Box` |
+| E0231 | A `self` parameter in a function outside an `impl` block |
+| E0232 | A method called on the type (`Counter.get()`), or an associated function called on a value (`c.new()`) |
+| E0233 | An enum that declares the same variant twice |
+| E0234 | A variant that doesn't exist, e.g. `Shape.Triangle`, in an expression or a pattern |
+| E0235 | A variant used in the wrong form: `Shape.Circle` without its fields, `Shape.Empty()` with parentheses, or a struct literal for an enum |
+| E0236 | Wrong type arguments: `Box` without one (`Box`), with more than one (`Box[int, int]`), or type arguments on a type that takes none (`Point[int]`) |
+| E0299 | A feature that isn't supported yet (e.g. string values) |
+
+## Ownership (E03xx)
+
+| Code | Meaning |
+|---|---|
+| E0301 | Using a value after it has been moved: read, borrowed, printed, matched, moved again, or a field of it assigned. Also reported when the move happens on only some paths (in one branch of an `if`, or in an earlier iteration of a loop). Assign the variable a new value first, or move a `.clone()` |
+| E0302 | Changing something you may not modify: `&mut x` or a `&mut self` method call on a `let` variable, or on something reached through a `&` reference; assigning through a `&` reference (`*r = 1`, `r.x = 1`, `self.x = 1` in a `&self` method). A `&mut` reached through a `&` reference counts as `&`: with `q: &&mut int`, `**q = 1`, `&mut **q`, passing `*q` as a `&mut` argument and matching on `*q` with a pattern that binds a `&mut` are all E0302 |
+| E0303 | Arguments of one call that borrow overlapping places in conflicting ways: a place borrowed `&mut` and also borrowed, read, moved or assigned by another argument (`swap(&mut a, &mut a)`, `grow(&mut p, p.x)`, `a.absorb(&mut a)`, the same `&mut` parameter passed twice), or a place borrowed `&` and also borrowed `&mut`, moved or assigned (`show(&p, p)`, `println("{} {}", n, { n = 2; 1 })`). The same applies to `std.mem.swap(&mut a, &mut a)` and `std.mem.replace(&mut p, p)`. A `&mut` reference passed as `&T` borrows shared; an explicit `&mut x` borrows mutably wherever it is passed. Different fields don't overlap |
+| E0304 | Changing a place while the bindings of a `match`, `if let` or `while let` arm borrow from it: moving it, assigning to it, borrowing it `&mut` (also through a `&mut self` method or by passing the matched `&mut` reference on), or, when the bindings are `&mut`, borrowing or printing it. Change it through the bindings, or after the arm |
+| E0305 | Moving a struct or enum out of a reference: `*r`, `r.field` with `r: &T`, `self.field` in a `&self` method, calling a by-value `self` method through a reference, or a `match`/`if let`/`while let` on `*r` whose pattern binds a struct or enum by value. Through a `&mut` reference, take the value out with `std.mem.replace(r, new_value)` |
+| E0306 | Moving a struct, enum or box out of a field of a value (`p.name`, `t.0`, `f().0`) or out of a box (`*b` or `*Box.new(p)`, or calling a by-value `self` method on a box), including a `match`, `if let`, `while let` or `let` pattern on a field or on `*b` that binds a struct or enum by value. Swap another value in with `std.mem.replace(&mut p.name, new_value)`, copy the field with `.clone()`, take the whole value apart with a pattern, match on `&p.name`, or take a box's value out with `Box.into_inner(b)` |
+| E0307 | A `match` guard that moves a variable bound by its own arm, e.g. `Some(p) if consume(p)`. Borrow it in the guard instead |
+| E0308 | A `match` guard that changes the value being matched: assigns to it or a part of it, borrows it `&mut` (including a `&mut self` method call or `std.mem.swap`), or moves it, e.g. `x if { b = Box.new(2); true }` in `match b`. This applies to every guard. Make the change in the arm's body or before the `match` |
+| E0310 | A reference where references can't go: a `&` type anywhere but the whole type of a parameter (return types, fields, `let` annotations, tuples, `&&T`, `Box[&T]`); `&x` anywhere but a call argument or a `match`/`if let`/`while let` scrutinee; a `let`/`var` variable or a tuple that would hold a reference |
+
+E0301 is reported by the borrow checker, which runs after type checking: it only appears once a program has no other errors.
+
+## Patterns (E04xx)
+
+| Code | Meaning |
+|---|---|
+| E0401 | A `match` that doesn't cover every value; the message lists missing values |
+| E0403 | A `let` pattern that doesn't match every value, e.g. `let Circle(r) = s` |
+| E0404 | An or-pattern whose alternatives bind different variables, e.g. `A(x) \| B` |
+| E0405 | A variant pattern with the wrong number of fields, e.g. `Circle(a, b)` |
+| E0406 | A pattern that binds the same name twice, e.g. `(x, x)` |
+| E0407 | An empty range pattern (`10..=1`), or a range of `bool`s |
+
+## Warnings (Wxxxx)
+
+| Code | Meaning |
+|---|---|
+| W0402 | An unreachable `match` arm: the arms above it already match everything it matches |
+| W0403 | An `if let` or `while let` whose pattern always matches |
