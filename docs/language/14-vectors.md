@@ -1,0 +1,188 @@
+# 14. Vectors
+
+`Vec[T]` is a growable list of values of one type, stored on the heap. A vector owns its elements: it is moved rather than copied, `.clone()` copies it with every element, and when it is dropped it drops its elements and frees its memory.
+
+```ferro
+fn total(v: &Vec[int]) -> int {
+    var sum = 0
+    var i = 0
+    while i < v.len() {
+        sum += v[i]
+        i += 1
+    }
+    sum
+}
+
+fn main() {
+    var v = vec[3, 1, 2]
+    v.push(10)
+    v[0] = 30
+    println("{:?} {}", v, total(&v))   // [30, 1, 2, 10] 43
+}
+```
+
+## Making a vector
+
+| Form | Makes |
+|---|---|
+| `vec[a, b, c]` | a vector holding `a`, `b` and `c`, in that order |
+| `vec[]` | an empty vector |
+| `Vec.new()` | an empty vector |
+
+The elements of a literal must have one type, joined like the arms of an `if`: `vec[1, 2]` is a `Vec[int]`, and `vec[1, true]` is E0202. The elements are moved into the vector.
+
+An empty vector needs its element type from the context, from a type annotation, a parameter or a field. Without one it is E0237:
+
+```ferro
+let a: Vec[String] = vec[]     // fine
+let b: Vec[int] = Vec.new()    // fine
+fill(Vec.new())                // fine when `fill` takes a `Vec[...]`
+let c = vec[]                  // error[E0237]: type annotations needed
+```
+
+`vec[` always starts a literal: `vec` followed by `[` is never read as indexing a variable named `vec`. Give such a variable another name.
+
+`Vec` takes exactly one type argument (`Vec` alone is E0236), and is a built-in name, so `type Vec ...` is E0212 and `impl Vec` is E0230.
+
+## Methods
+
+| Method | Receiver | Returns |
+|---|---|---|
+| `Vec.new()` | | an empty `Vec[T]` |
+| `len()` | `&self` | `int`: the number of elements |
+| `is_empty()` | `&self` | `bool`: whether `len()` is 0 |
+| `push(x: T)` | `&mut self` | `()`: moves `x` to the end |
+| `pop()` | `&mut self` | `Option[T]`: the last element, moved out, or `None` if the vector is empty |
+| `insert(i: int, x: T)` | `&mut self` | `()`: moves `x` in at index `i`, shifting the later elements up; `i` may be `len()` |
+| `remove(i: int)` | `&mut self` | `T`: the element at `i`, moved out; the later elements shift down |
+| `swap(i: int, j: int)` | `&mut self` | `()`: exchanges two elements |
+| `clear()` | `&mut self` | `()`: drops every element, leaving the vector empty |
+| `contains(x: &T)` | `&self` | `bool`: whether an element is `==` to `*x` |
+
+```ferro
+var stack: Vec[String] = Vec.new()
+stack.push("a")
+stack.push("b")
+stack.insert(0, "z")
+println("{:?} {}", stack, stack.contains(&"a"))   // ["z", "a", "b"] true
+while let Some(top) = stack.pop() {
+    println("{}", top)                            // b, then a, then z
+}
+```
+
+- **Receivers.** The methods work on a vector, through references and boxes, and on vector elements and fields (`grid[0].push(1)`, `t.kids.len()`). The `&mut self` methods need a mutable place (E0302), as for any `&mut self` method.
+- **`contains`** needs an element type that has `==`: the numbers, `bool`, `char`, `()` and `String`. On any other element type it is E0219; compare what matters, such as a field, in a loop instead.
+- **Bad indices panic.** `insert` with an index above `len()`, and `remove` or `swap` with one at or past `len()` or below 0, panic with Rust's messages: `insertion index (is 5) should be <= len (is 2)`, `removal index (is 2) should be < len (is 2)`, and, for `swap`, the [indexing message](#bounds-checks).
+- **Other methods** are E0225. `Vec` has no `{}`, so `println("{}", v)` is E0218: print it with `{:?}`.
+
+## Indexing
+
+`v[i]` is the element at index `i`, counting from 0. The index must be an `int` (E0202): convert other integer types with [`as_int()`](02-values-and-variables.md#no-implicit-conversions). Only vectors can be indexed: a `String` or anything else is E0219. Indexing looks through references and boxes, so `r[0]` works with `r: &Vec[int]`.
+
+`v[i]` is a place, like a variable or a field:
+
+- **Reading** copies a Copy element: `let n = v[0]`.
+- **Writing** replaces the element and drops the old one: `names[1] = "new"` frees the string that was there. Writing needs `var v` (E0208) or a `&mut` reference.
+- **Compound assignment** reads and writes the element: `v[1] += 5`.
+- **Borrowing.** `&v[i]` and `&mut v[i]` can be passed to functions, like `&p.x`.
+- **Nesting.** Indexing and fields combine: `v[i].x`, `grid[i][j]`, `ps[0].name.push('!')`, `t.kids[0].kids.len()`.
+
+```ferro
+var grid = vec[vec[1, 2], vec[3]]
+grid[1].push(4)
+grid[0][1] = 20
+println("{:?}", grid)              // [[1, 20], [3, 4]]
+```
+
+In an assignment, the index is evaluated before the value: `v[f()] = g()` calls `f`, then `g`. The bounds check happens after both, when the element is written.
+
+### Bounds checks
+
+An index below 0 or at or past `len()` panics, at the indexing expression:
+
+```console
+panic at main.fe:3:5: index out of bounds: the len is 2 but the index is 2
+```
+
+As with other panics, the program exits with status 101.
+
+### Elements can't be moved out
+
+A non-Copy element can't be moved out of a vector (E0306), because it would leave a hole. This includes `let s = v[0]`, passing `v[0]` to a function that takes the value, and `match v[0]` on a non-Copy element. Instead:
+
+- remove it with `v.remove(i)` or `v.pop()`;
+- copy it with `v[i].clone()`;
+- swap another value in with `std.mem.replace(&mut v[i], x)`, or take it with [`std.mem.take(&mut v[i])`](13-strings.md#stdmemtake) when the element type has an empty value;
+- borrow it: `&v[i]`, or `match &v[i] { ... }`.
+
+```ferro
+var names = vec["a", "b", "c"]
+let s = names[0]                                  // error[E0306]
+let t = names[0].clone()                          // fine
+let u = std.mem.replace(&mut names[1], "x")       // fine: names is ["a", "x", "c"]
+let w = names.remove(2)                           // fine: names is ["a", "x"]
+```
+
+### Aliasing
+
+An index is only known when the program runs, so for the [aliasing rules](10-ownership.md#aliasing) every element of a vector is the same place: `v[0]` and `v[1]` overlap, and both overlap `v`. In one call, a `&mut v[i]` can't be passed next to any other use of `v`:
+
+```ferro
+fn both(a: &mut int, b: &int) { ... }
+
+both(&mut v[0], &v[1])                  // error[E0303]
+std.mem.swap(&mut v[0], &mut v[1])      // error[E0303]: use `v.swap(0, 1)`
+show(&v[0], &v[1])                      // fine: both shared
+v.push(v[0])                            // fine: `v[0]` is read before `push` borrows `v`
+```
+
+A `match` that borrows an element borrows the vector too: inside `match &v[0] { x => ... }`, changing `v` is E0304.
+
+## Ownership
+
+`Vec[T]` is not Copy, whatever `T` is. Everything in [chapter 10](10-ownership.md) applies:
+
+- **Moves.** `let w = v` moves `v`; using `v` afterwards is E0301. Passing a vector to a function that takes `Vec[T]` moves it, and a function can return it.
+- **`.clone()`** copies the vector and clones every element. Changing the copy, or the elements of the copy, doesn't change the original.
+- **Drops.** A dropped vector drops its elements in order, then frees its buffer. `clear()` drops the elements and keeps the vector usable; assigning to `v[i]` drops the old element.
+- **No references inside.** Vectors own their elements, so `Vec[&int]` and `vec[&x]` are E0310.
+- **`std.mem.take(&mut v)`** takes the vector and leaves an empty one behind. It works on elements too: `std.mem.take(&mut rows[0])` with `rows: Vec[Vec[int]]`.
+
+### Recursive types
+
+A struct or enum may contain itself through a `Vec`, as through a `Box`, because the vector's elements are on the heap:
+
+```ferro
+type Tree struct {
+    name: String
+    kids: Vec[Tree]
+}
+
+fn count(t: &Tree) -> int {
+    var n = 1
+    var i = 0
+    while i < t.kids.len() {
+        n += count(&t.kids[i])
+        i += 1
+    }
+    n
+}
+```
+
+## Printing
+
+`{:?}` prints the elements with `{:?}`, in brackets: `[1, 2, 3]`, `["a", "b"]`, `[Some(1), None]`, `[[1, 2], []]`. `{}` is E0218.
+
+## Strings into vectors
+
+Two `String` methods return vectors (see [chapter 13](13-strings.md#methods)):
+
+```ferro
+println("{:?}", "héllo".chars())                   // ['h', 'é', 'l', 'l', 'o']
+println("{:?}", " a  b\tc ".split_whitespace())    // ["a", "b", "c"]
+```
+
+## Planned
+
+- `for x in &v` and `for x in &mut v` loops (next in Plan 4). Until then, loop over the indices with `while`.
+- Slices, sorting, and the other methods of Rust's `Vec`.

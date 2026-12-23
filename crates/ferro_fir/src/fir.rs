@@ -1,5 +1,7 @@
 use ferro_diag::Span;
-pub use ferro_sema::{AdtDef, FloatTy, FmtPiece, IntTy, StringMethod, Ty, TyCtx, TyKind};
+pub use ferro_sema::{
+    AdtDef, FloatTy, FmtPiece, IntTy, StringMethod, Ty, TyCtx, TyKind, VecMethod,
+};
 pub use ferro_syntax::ast::{BinOp, UnOp};
 
 /// A local slot. `Local(0)` is the return value; `Local(1..=param_count)`
@@ -20,10 +22,15 @@ pub enum Proj {
     /// Field `field` of variant `variant` of an enum. Only valid when the
     /// enum holds that variant.
     VariantField { variant: u32, field: u32 },
+    /// The element of a vector at the index held by the `int` local. The
+    /// index is checked when the place is used: out of range, the program
+    /// panics, at the location of the statement that uses it.
+    Index(Local),
 }
 
 /// A memory location: a local, followed by projections into it
-/// (`_3.1.0` is field 0 of field 1 of `_3`).
+/// (`_3.1.0` is field 0 of field 1 of `_3`, `_3[_4]` an element of the
+/// vector `_3`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
     pub local: Local,
@@ -36,6 +43,15 @@ impl Place {
             local,
             proj: vec![],
         }
+    }
+
+    /// The locals that hold the indices of the place's `Index`
+    /// projections, which using the place reads.
+    pub fn index_locals(&self) -> impl Iterator<Item = Local> + '_ {
+        self.proj.iter().filter_map(|p| match p {
+            Proj::Index(l) => Some(*l),
+            _ => None,
+        })
     }
 
     /// This place followed by one more projection.
@@ -114,6 +130,9 @@ pub enum Rvalue {
     /// A new `String` holding this text: a string literal, or `""` for
     /// `String.new()`.
     Str(String),
+    /// A new vector of type `ty` (a `Vec[T]`) holding the operands, in
+    /// order: a `vec[...]` literal, or `Vec.new()` with none.
+    Vec(Ty, Vec<Operand>),
 }
 
 #[derive(Clone, Debug)]
@@ -169,6 +188,10 @@ pub enum Callee {
     /// receiver, a `&String` or `&mut String` as the method takes it; the
     /// method's arguments follow.
     String(StringMethod),
+    /// A method of `Vec`. The first argument is the receiver, a `&Vec[T]`
+    /// or `&mut Vec[T]` as the method takes it; the method's arguments
+    /// follow. A bad index panics at the call's location.
+    Vec(VecMethod),
 }
 
 #[derive(Clone, Debug)]
@@ -259,6 +282,7 @@ pub fn project_ty(tcx: &TyCtx, ty: Ty, p: Proj) -> Option<Ty> {
         (TyKind::Tuple(elems), Proj::Field(i)) => elems.get(i as usize).copied(),
         (TyKind::Adt(id), Proj::Field(i)) => tcx.adt(*id).fields().get(i as usize).map(|f| f.ty),
         (TyKind::Ref(_, inner) | TyKind::Box(inner), Proj::Deref) => Some(*inner),
+        (TyKind::Vec(elem), Proj::Index(_)) => Some(*elem),
         (TyKind::Adt(id), Proj::VariantField { variant, field }) => {
             let v = tcx.adt(*id).variants().get(variant as usize)?;
             v.fields.get(field as usize).map(|f| f.ty)

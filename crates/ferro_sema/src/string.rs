@@ -13,7 +13,7 @@ use crate::check::Checker;
 use crate::{MethodRes, StringMethod, Ty, TyKind};
 
 /// The methods of `String`, for hints.
-const STRING_METHODS: &str = "`len`, `is_empty`, `push`, `push_str`, `trim`, `to_upper`, `to_lower`, `parse_int`, `parse_float` and `clone`";
+const STRING_METHODS: &str = "`len`, `is_empty`, `push`, `push_str`, `trim`, `to_upper`, `to_lower`, `chars`, `split_whitespace`, `parse_int`, `parse_float` and `clone`";
 
 impl Checker<'_> {
     /// `String.name(args)`. Only `String.new()` exists.
@@ -47,16 +47,10 @@ impl Checker<'_> {
         let Some(m) = StringMethod::named(&method) else {
             self.check_args_only(args);
             let msg = format!("no method named `{method}` found for type `String`");
-            let hint = match method.as_str() {
-                "chars" | "split_whitespace" => {
-                    format!("`{method}` returns a `Vec`, so it is planned, along with `Vec`")
-                }
-                _ => format!("a `String` has {STRING_METHODS}"),
-            };
             self.err(
                 Diagnostic::error("E0225", msg)
                     .primary(name.span, "method not found")
-                    .hint(hint),
+                    .hint(format!("a `String` has {STRING_METHODS}")),
             );
             return Ty::ERROR;
         };
@@ -88,6 +82,8 @@ impl Checker<'_> {
             }
             StringMethod::ParseInt => (vec![], tcx.result(Ty::I64, Ty::STRING)),
             StringMethod::ParseFloat => (vec![], tcx.result(Ty::F64, Ty::STRING)),
+            StringMethod::Chars => (vec![], tcx.intern(TyKind::Vec(Ty::CHAR))),
+            StringMethod::SplitWhitespace => (vec![], tcx.intern(TyKind::Vec(Ty::STRING))),
         }
     }
 }

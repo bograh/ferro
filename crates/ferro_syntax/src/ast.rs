@@ -268,6 +268,10 @@ pub enum ExprKind {
     /// `e?`: the value inside an `Ok` or `Some`, or an early return of the
     /// `Err` or `None`.
     Try(ExprId),
+    /// `base[index]`: an element of a vector.
+    Index(ExprId, ExprId),
+    /// `vec[a, b, c]`: a new vector holding the elements.
+    VecLit(Vec<ExprId>),
     /// `if cond { then } else <else>` where `else` is a `Block` or `If` expr.
     If(ExprId, Block, Option<ExprId>),
     /// `if let pat = scrutinee { then } else <else>`

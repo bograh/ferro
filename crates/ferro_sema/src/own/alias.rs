@@ -11,8 +11,11 @@
 //!   scrutinee's place can't be moved, assigned or borrowed `&mut` (nor
 //!   borrowed `&`, if the bindings are `&mut`).
 //!
-//! Places are compared as *paths*: a root variable and a list of field
-//! and deref steps. Two paths overlap when one is a prefix of the other.
+//! Places are compared as *paths*: a root variable and a list of field,
+//! deref and element steps. Two paths overlap when one is a prefix of the
+//! other. Indices aren't known before the program runs, so an element
+//! step stands for every element: `v[0]` and `v[1].x` overlap, as do
+//! `v[i]` and `v`.
 
 use ferro_diag::{Diagnostic, Span};
 use ferro_syntax::Symbol;
@@ -25,8 +28,11 @@ use crate::{Builtin, LocalId, MethodRes, Res, TyKind};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Field(Symbol),
+    /// A tuple field: `.0`.
     Index(u32),
     Deref,
+    /// Some element of a vector: `[i]`, whatever `i` is.
+    Elem,
 }
 
 /// A place: a variable and the steps from it. `p.a.0` and `r.x` (through
@@ -39,10 +45,21 @@ struct Path {
 
 impl Path {
     /// Whether one path is a prefix of the other: then a change to one is
-    /// a change to (part of) the other.
+    /// a change to (part of) the other. Two element steps may be the same
+    /// element, so the paths overlap from there on.
     fn overlaps(&self, other: &Path) -> bool {
-        self.root == other.root
-            && (self.steps.starts_with(&other.steps) || other.steps.starts_with(&self.steps))
+        if self.root != other.root {
+            return false;
+        }
+        for (a, b) in self.steps.iter().zip(&other.steps) {
+            if a != b {
+                return false;
+            }
+            if *a == Step::Elem {
+                return true;
+            }
+        }
+        true
     }
 
     fn deref(mut self, levels: usize) -> Path {
@@ -144,6 +161,11 @@ impl Checker<'_> {
                 Some(path)
             }
             ExprKind::Deref(base) => Some(self.path_of(*base)?.deref(1)),
+            ExprKind::Index(base, _) => {
+                let mut path = self.auto_deref_path(*base)?;
+                path.steps.push(Step::Elem);
+                Some(path)
+            }
             _ => None,
         }
     }
@@ -244,6 +266,7 @@ impl<'c, 'a> Uses<'c, 'a> {
             };
             let access = if mutable { Access::Mut } else { Access::Shared };
             let text = format!("*{}", self.cx.place_text(e));
+            self.indices(e);
             self.push(path.deref(1 + boxes), access, self.cx.span(e), text);
             return;
         }
@@ -277,10 +300,26 @@ impl<'c, 'a> Uses<'c, 'a> {
     fn place_at(&mut self, e: ExprId, access: Access, span: Span) {
         match self.cx.path_of(e) {
             Some(path) => {
+                self.indices(e);
                 let text = self.cx.place_text(e);
                 self.push(path, access, span, text);
             }
             None => self.parts(e),
+        }
+    }
+
+    /// The index expressions in the path `e` (`i` in `v[i].x`), which are
+    /// read before the place is used.
+    fn indices(&mut self, e: ExprId) {
+        match &self.cx.m.expr(e).kind {
+            ExprKind::Field(base, _) | ExprKind::TupleField(base, _, _) | ExprKind::Deref(base) => {
+                self.indices(*base)
+            }
+            ExprKind::Index(base, index) => {
+                self.indices(*base);
+                self.transient(|u| u.value(*index));
+            }
+            _ => {}
         }
     }
 
@@ -291,6 +330,7 @@ impl<'c, 'a> Uses<'c, 'a> {
             self.parts(recv);
             return;
         };
+        self.indices(recv);
         let levels = self.cx.ref_levels(recv);
         let text = self.cx.place_text(recv);
         let text = if levels > 0 { format!("*{text}") } else { text };
@@ -379,6 +419,10 @@ impl<'c, 'a> Uses<'c, 'a> {
             ExprKind::Deref(a) | ExprKind::Field(a, _) | ExprKind::TupleField(a, _, _) => {
                 self.transient(|u| u.place(*a, Access::Read))
             }
+            ExprKind::Index(a, index) => self.transient(|u| {
+                u.place(*a, Access::Read);
+                u.value(*index);
+            }),
             ExprKind::Unary(_, a) | ExprKind::Try(a) => self.transient(|u| u.value(*a)),
             ExprKind::Binary(_, a, b) => self.transient(|u| {
                 u.operand(*a);
@@ -410,7 +454,7 @@ impl<'c, 'a> Uses<'c, 'a> {
                     u.value(a);
                 }
             }),
-            ExprKind::Tuple(elems) => self.transient(|u| {
+            ExprKind::Tuple(elems) | ExprKind::VecLit(elems) => self.transient(|u| {
                 for &el in elems {
                     u.value(el);
                 }
@@ -486,6 +530,13 @@ impl<'c, 'a> Uses<'c, 'a> {
                 };
                 self.receiver(recv, access, name)
             }
+            Some(MethodRes::Vec(m)) => {
+                let access = match m.receiver() {
+                    ReceiverKind::RefMut => Access::Mut,
+                    _ => Access::Shared,
+                };
+                self.receiver(recv, access, name)
+            }
             Some(
                 MethodRes::Cast(_)
                 | MethodRes::Unwrap
@@ -500,7 +551,8 @@ impl<'c, 'a> Uses<'c, 'a> {
                 | MethodRes::MemSwap
                 | MethodRes::MemReplace
                 | MethodRes::MemTake
-                | MethodRes::StringNew,
+                | MethodRes::StringNew
+                | MethodRes::VecNew,
             )
             | None => {}
         }
@@ -539,10 +591,12 @@ impl Checker<'_> {
             | ExprKind::TupleField(a, _, _)
             | ExprKind::Unary(_, a)
             | ExprKind::Try(a) => self.breaks_with_ref(*a),
-            ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) => any(&[*a, *b]),
+            ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) | ExprKind::Index(a, b) => {
+                any(&[*a, *b])
+            }
             ExprKind::Call(callee, args) => self.breaks_with_ref(*callee) || any(args),
             ExprKind::MethodCall(recv, _, args) => self.breaks_with_ref(*recv) || any(args),
-            ExprKind::Tuple(elems) => any(elems),
+            ExprKind::Tuple(elems) | ExprKind::VecLit(elems) => any(elems),
             ExprKind::StructLit(_, fields) => fields.iter().any(|f| self.breaks_with_ref(f.value)),
             ExprKind::If(cond, then, els) => {
                 self.breaks_with_ref(*cond)
@@ -637,7 +691,7 @@ impl AliasCheck<'_, '_> {
                 self.expr(*a);
                 self.expr(*b);
             }
-            ExprKind::Assign(_, a, b) => {
+            ExprKind::Assign(_, a, b) | ExprKind::Index(a, b) => {
                 self.expr(*a);
                 self.expr(*b);
             }
@@ -654,7 +708,7 @@ impl AliasCheck<'_, '_> {
                     self.expr(a);
                 }
             }
-            ExprKind::Tuple(elems) => {
+            ExprKind::Tuple(elems) | ExprKind::VecLit(elems) => {
                 for &el in elems {
                     self.expr(el);
                 }
@@ -789,7 +843,12 @@ impl AliasCheck<'_, '_> {
         let mut callee = self.cx.name(name.sym).to_string();
         let mut per_arg = vec![];
         match self.cx.t.method.get(&e).copied() {
-            Some(MethodRes::Method(_) | MethodRes::UnwrapOr | MethodRes::String(_)) => {
+            Some(
+                MethodRes::Method(_)
+                | MethodRes::UnwrapOr
+                | MethodRes::String(_)
+                | MethodRes::Vec(_),
+            ) => {
                 // The receiver is the first argument.
                 let mut uses = Uses::new(self.cx);
                 uses.method_receiver(e, recv);
@@ -981,6 +1040,13 @@ fn call_conflict(callee: &str, a: &Use, b: &Use) -> Diagnostic {
 /// The hint for an E0303 conflict, if there is a mechanical fix.
 fn call_hint(a: &Use, b: &Use) -> Option<String> {
     let (at, bt) = (&a.text, &b.text);
+    let elems = [a, b].iter().all(|u| u.path.steps.contains(&Step::Elem));
+    if elems && a.access != Access::Move {
+        return Some(
+            "an index is only known when the program runs, so two elements of one vector count as the same place: use them in separate calls, or exchange them with the vector's `swap(i, j)`"
+                .to_string(),
+        );
+    }
     // `.clone()` sees through references: `*r` is copied as `r.clone()`.
     let copy = |t: &str| format!("{}.clone()", t.strip_prefix('*').unwrap_or(t));
     match (a.access, b.access) {

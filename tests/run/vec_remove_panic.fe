@@ -1,0 +1,14 @@
+// `remove`, `insert` and `swap` check their indices too.
+fn main() {
+    var v = vec["a", "b"]
+    v.swap(0, 1)
+    v.insert(2, "c")
+    println("{:?}", v)
+    let gone = v.remove(3)
+    println("{}", gone)
+}
+
+// expect:
+// ["b", "a", "c"]
+// expect-exit: 101
+// expect-stderr: panic at vec_remove_panic.fe:7:16: removal index (is 3) should be < len (is 3)

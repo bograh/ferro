@@ -1,0 +1,152 @@
+// Vectors own their elements: pushing moves a value in, `pop` and
+// `remove` move it out, assigning to `v[i]` drops the old element,
+// `clear` and dropping the vector drop every element, and `clone` copies
+// them deeply. The sanitized pass checks that each element is freed
+// exactly once.
+
+type Tree struct {
+    name: String
+    kids: Vec[Tree]
+}
+
+fn leaf(name: String) -> Tree {
+    Tree { name: name, kids: vec[] }
+}
+
+fn count(t: &Tree) -> int {
+    var n = 1
+    var i = 0
+    while i < t.kids.len() {
+        n += count(&t.kids[i])
+        i += 1
+    }
+    n
+}
+
+fn names(t: &Tree, out: &mut Vec[String]) {
+    out.push(t.name.clone())
+    var i = 0
+    while i < t.kids.len() {
+        names(&t.kids[i], out)
+        i += 1
+    }
+}
+
+fn shout(s: &mut String) {
+    s.push('!')
+}
+
+fn add_one(v: Vec[String]) -> Vec[String] {
+    var v = v
+    v.push("added")
+    v
+}
+
+fn main() {
+    // `Vec[String]`: push and pop in loops, index assignment, `remove`
+    // and `insert` of owned values, `swap`, `contains`.
+    var words: Vec[String] = Vec.new()
+    var i = 0
+    while i < 4 {
+        var w = "w"
+        w.push("0123".chars()[i])
+        words.push(w)
+        i += 1
+    }
+    println("{:?}", words)
+    words[1] = "replaced"
+    shout(&mut words[2])
+    words[3].push_str(&"?")
+    let gone = words.remove(0)
+    words.insert(1, gone)
+    words.swap(0, 2)
+    println("{:?} {} {}", words, words.contains(&"w0"), words.contains(&"w9"))
+    while let Some(w) = words.pop() {
+        println("popped {} ({} left)", w, words.len())
+    }
+
+    // Moves in loops and conditional moves into a vector.
+    var bag: Vec[String] = vec[]
+    var k = 0
+    while k < 3 {
+        let s = "item" + k_text(k)
+        if k % 2 == 0 {
+            bag.push(s)
+        }
+        k += 1
+    }
+    println("{:?}", bag)
+
+    // A clone stays independent of the original.
+    var copy = bag.clone()
+    copy[0].push_str(&" (copy)")
+    copy.push("extra")
+    bag.clear()
+    println("{:?} {:?}", bag, copy)
+
+    // `Vec[Box[int]]` and `Vec[Option[String]]`.
+    var boxes = vec[Box.new(1), Box.new(2)]
+    *boxes[0] += 10
+    boxes[1] = Box.new(20)
+    boxes.push(Box.new(30))
+    let b = boxes.remove(2)
+    println("{:?} {}", boxes, b)
+    var opts: Vec[Option[String]] = vec[Some("a"), None, Some("c")]
+    opts[2] = None
+    if let Some(s) = &opts[0] {
+        println("first is {}", s)
+    }
+    match &mut opts[0] {
+        Some(s) => s.push('!'),
+        None => {}
+    }
+    let old = std.mem.replace(&mut opts[1], Some("b"))
+    let taken = std.mem.take(&mut opts[0])
+    println("{:?} {:?} {:?}", old, taken, opts)
+
+    // `Vec[Vec[int]]`, and `take` of a whole vector and of an element.
+    var grid = vec[vec[1, 2], vec[3]]
+    let row = std.mem.take(&mut grid[0])
+    grid[1].push(4)
+    let all = std.mem.take(&mut grid)
+    println("{:?} {:?} {:?}", row, all, grid)
+
+    // A vector moved into a function and back out.
+    let back = add_one(vec["x"])
+    println("{:?}", back)
+
+    // A tree whose children are in a vector.
+    var t = Tree { name: "root", kids: vec[leaf("a"), leaf("b")] }
+    t.kids[0].kids.push(leaf("a1"))
+    t.kids[1].name = "b2"
+    var out: Vec[String] = vec[]
+    names(&t, &mut out)
+    println("{} {:?}", count(&t), out)
+    let pruned = t.kids.remove(0)
+    println("{} {} {}", pruned.name, count(&pruned), count(&t))
+}
+
+fn k_text(k: int) -> String {
+    match k {
+        0 => "0"
+        1 => "1"
+        _ => "2"
+    }
+}
+
+// expect:
+// ["w0", "w1", "w2", "w3"]
+// ["w2!", "w0", "replaced", "w3?"] true false
+// popped w3? (3 left)
+// popped replaced (2 left)
+// popped w0 (1 left)
+// popped w2! (0 left)
+// ["item0", "item2"]
+// [] ["item0 (copy)", "item2", "extra"]
+// [11, 20] 30
+// first is a
+// None Some("a!") [None, Some("b"), None]
+// [1, 2] [[], [3, 4]] []
+// ["x", "added"]
+// 4 ["root", "a", "a1", "b2"]
+// a 2 2

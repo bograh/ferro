@@ -35,7 +35,7 @@ fn main() {
     }
     let p = Person { name: "Ann" }
     let name = p.name // error: E0306 @ 37
-    let _ = s.chars() // error: E0225 @ 38
+    let _ = s.lines() // error: E0225 @ 38
     let _ = String.from(s) // error: E0225 @ 39
     let _ = s.push_str("no reference") // error: E0202 @ 40
     println(s) // error: E0215 @ 41

@@ -86,6 +86,10 @@ impl Validator<'_> {
             return Err(format!("local _{l} out of range"));
         }
         let mut ty = self.f.locals[l].ty;
+        for i in p.index_locals() {
+            let index_ty = self.place_ty(&Place::local(i))?;
+            self.expect_ty("index", index_ty, Ty::I64)?;
+        }
         for proj in &p.proj {
             ty = project_ty(&self.m.tcx, ty, *proj).ok_or_else(|| {
                 format!(
@@ -189,6 +193,15 @@ impl Validator<'_> {
             }
             Rvalue::Clone(place) => self.place_ty(place),
             Rvalue::Str(_) => Ok(Ty::STRING),
+            Rvalue::Vec(ty, ops) => {
+                let Some(elem) = self.m.tcx.vec_elem(*ty) else {
+                    return Err(format!("vector literal of type `{}`", self.ty_name(*ty)));
+                };
+                for (i, op) in ops.iter().enumerate() {
+                    self.expect_ty(&format!("vector element {i}"), self.operand_ty(op)?, elem)?;
+                }
+                Ok(*ty)
+            }
             Rvalue::BoxNew(op) => {
                 let inner = self.operand_ty(op)?;
                 self.m.tcx.lookup(&TyKind::Box(inner)).ok_or_else(|| {
@@ -304,8 +317,65 @@ impl Validator<'_> {
             }
             StringMethod::ParseInt => parsed(Ty::I64),
             StringMethod::ParseFloat => parsed(Ty::F64),
+            StringMethod::Chars => tcx.vec_elem(dest_ty) == Some(Ty::CHAR),
+            StringMethod::SplitWhitespace => tcx.vec_elem(dest_ty) == Some(Ty::STRING),
         };
         if !dest_ok {
+            return Err(format!(
+                "call to `{name}` returns into a `{}`",
+                self.ty_name(dest_ty)
+            ));
+        }
+        Ok(())
+    }
+
+    /// A call of the `Vec` method `m`: the receiver reference, then the
+    /// method's arguments, and a destination for what it returns.
+    fn vec_call(&self, m: VecMethod, args: &[Operand], dest_ty: Ty) -> Result<(), String> {
+        let tcx = &self.m.tcx;
+        let name = format!("Vec.{}", m.name());
+        let tys = args
+            .iter()
+            .map(|a| self.operand_ty(a))
+            .collect::<Result<Vec<Ty>, String>>()?;
+        let receiver = tys.first().and_then(|r| tcx.pointee(*r));
+        let Some((vec_ty, mutable)) = receiver else {
+            return Err(format!("call to `{name}` without a receiver reference"));
+        };
+        let Some(elem) = tcx.vec_elem(vec_ty) else {
+            return Err(format!("call to `{name}` on a `{}`", self.ty_name(vec_ty)));
+        };
+        // A `!` argument (`v.push(return)`) is never passed.
+        let fits = |found: &Ty, wanted: Ty| *found == wanted || *found == Ty::NEVER;
+        let (params, ret): (Vec<Ty>, Ty) = match m {
+            VecMethod::Len => (vec![], Ty::I64),
+            VecMethod::IsEmpty => (vec![], Ty::BOOL),
+            VecMethod::Push => (vec![elem], Ty::UNIT),
+            VecMethod::Pop => {
+                let ok = tcx.builtin_enum_of(dest_ty) == Some(BuiltinEnum::Option)
+                    && tcx.builtin_payload(dest_ty, BuiltinEnum::SOME) == Some(elem);
+                (vec![], if ok { dest_ty } else { Ty::ERROR })
+            }
+            VecMethod::Insert => (vec![Ty::I64, elem], Ty::UNIT),
+            VecMethod::Remove => (vec![Ty::I64], elem),
+            VecMethod::Swap => (vec![Ty::I64, Ty::I64], Ty::UNIT),
+            VecMethod::Clear => (vec![], Ty::UNIT),
+            VecMethod::Contains => {
+                let r = tcx.lookup(&TyKind::Ref(false, elem)).unwrap_or(Ty::ERROR);
+                (vec![r], Ty::BOOL)
+            }
+        };
+        let args_ok = mutable == (m.receiver() == ReceiverKind::RefMut)
+            && tys.len() == params.len() + 1
+            && tys[1..].iter().zip(&params).all(|(t, p)| fits(t, *p));
+        if !args_ok {
+            let tys: Vec<String> = tys.iter().map(|t| self.ty_name(*t)).collect();
+            return Err(format!(
+                "call to `{name}` with arguments ({})",
+                tys.join(", ")
+            ));
+        }
+        if dest_ty != ret && dest_ty != Ty::NEVER {
             return Err(format!(
                 "call to `{name}` returns into a `{}`",
                 self.ty_name(dest_ty)
@@ -485,6 +555,12 @@ impl Validator<'_> {
                             ));
                         }
                         self.string_call(*sm, args, dest_ty)
+                    }
+                    Callee::Vec(vm) => {
+                        if target.is_none() {
+                            return Err(format!("call to `Vec.{}` has no return block", vm.name()));
+                        }
+                        self.vec_call(*vm, args, dest_ty)
                     }
                 }
             }
@@ -864,6 +940,88 @@ mod tests {
                 "invalid FIR in `main`: bb0: `std.mem.take` of `i64`, which has no empty value"
                     .into()
             )
+        );
+    }
+
+    #[test]
+    fn checks_vectors() {
+        // `_1: i64` (an index), `_2: Vec[i64]`, `_3: &mut Vec[i64]`,
+        // `_4: Option[i64]`, `_5: bool`.
+        let mut m = module(unit_fn(vec![], Terminator::Return));
+        let vec_ty = m.tcx.intern(TyKind::Vec(Ty::I64));
+        let mut_ref = m.tcx.intern(TyKind::Ref(true, vec_ty));
+        let popped = m.tcx.option(Ty::I64);
+        let f = &mut m.fns[0];
+        for ty in [vec_ty, mut_ref, popped, Ty::BOOL] {
+            f.locals.push(LocalDecl { ty, name: None });
+        }
+        let with = |m: &FirModule, stmts: Vec<Statement>, term: Option<Terminator>| {
+            let mut m = m.clone();
+            m.fns[0].blocks[0].stmts = stmts;
+            if let Some(term) = term {
+                m.fns[0].blocks[0].term = term;
+                m.fns[0].blocks.push(BasicBlock {
+                    stmts: vec![assign(0, Rvalue::Use(Operand::unit()))],
+                    term: Terminator::Return,
+                });
+            }
+            validate(&m)
+        };
+        let int = |v: i128| Operand::Const(Const::Int(v), Ty::I64);
+        let elem = Place::local(Local(2)).project(Proj::Index(Local(1)));
+        let ok = vec![
+            assign(2, Rvalue::Vec(vec_ty, vec![int(1), int(2)])),
+            assign(1, Rvalue::Use(Operand::Copy(elem.clone()))),
+        ];
+        assert_eq!(with(&m, ok, None), Ok(()));
+        let wrong = vec![assign(2, Rvalue::Vec(vec_ty, vec![Operand::bool(true)]))];
+        assert_eq!(
+            with(&m, wrong, None),
+            Err(
+                "invalid FIR in `main`: bb0: vector element 0 has type `bool`, expected `i64`"
+                    .into()
+            )
+        );
+        // The index must be an `i64` local.
+        let by_bool = Place::local(Local(2)).project(Proj::Index(Local(5)));
+        let read = vec![assign(1, Rvalue::Use(Operand::Copy(by_bool)))];
+        assert_eq!(
+            with(&m, read, None),
+            Err("invalid FIR in `main`: bb0: index has type `bool`, expected `i64`".into())
+        );
+        let call = |callee: Callee, args: Vec<Operand>, dest: u32| Terminator::Call {
+            callee,
+            args,
+            dest: Place::local(Local(dest)),
+            target: Some(BlockId(1)),
+            span: Span::new(0, 0),
+        };
+        let r = || Operand::Copy(Place::local(Local(3)));
+        let push = call(Callee::Vec(VecMethod::Push), vec![r(), int(3)], 0);
+        assert_eq!(with(&m, vec![], Some(push)), Ok(()));
+        let pop = call(Callee::Vec(VecMethod::Pop), vec![r()], 4);
+        assert_eq!(with(&m, vec![], Some(pop)), Ok(()));
+        let push = call(
+            Callee::Vec(VecMethod::Push),
+            vec![r(), Operand::bool(true)],
+            0,
+        );
+        assert_eq!(
+            with(&m, vec![], Some(push)),
+            Err("invalid FIR in `main`: bb0: call to `Vec.push` with arguments (&mut Vec[i64], bool)".into())
+        );
+        let len = call(Callee::Vec(VecMethod::Len), vec![r()], 5);
+        assert_eq!(
+            with(&m, vec![], Some(len)),
+            Err(
+                "invalid FIR in `main`: bb0: call to `Vec.len` with arguments (&mut Vec[i64])"
+                    .into()
+            )
+        );
+        let pop = call(Callee::Vec(VecMethod::Pop), vec![r()], 1);
+        assert_eq!(
+            with(&m, vec![], Some(pop)),
+            Err("invalid FIR in `main`: bb0: call to `Vec.pop` returns into a `i64`".into())
         );
     }
 

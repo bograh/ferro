@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #ifndef FERRO_CHECKED
 #define FERRO_CHECKED 1
@@ -81,6 +82,27 @@ bool ferro_string_parse_int(const ferro_string *s, int64_t *out, ferro_string *e
 bool ferro_string_parse_float(const ferro_string *s, double *out, ferro_string *err);
 /* Display (the text) or Debug (quoted, with escapes) of a string. */
 void ferro_write_string(FILE *f, ferro_string s, bool debug);
+/* `s.chars()` and `s.split_whitespace()`: store a new buffer of chars or
+ * of strings, its length and its capacity, the parts of a `Vec`. */
+void ferro_string_chars(const ferro_string *s, uint32_t **ptr, size_t *len, size_t *cap);
+void ferro_string_split_whitespace(const ferro_string *s, ferro_string **ptr, size_t *len,
+                                   size_t *cap);
+
+/* ----- vectors --------------------------------------------------------------
+ * A `Vec[T]` is a generated struct `{ T *ptr; size_t len; size_t cap; }`
+ * that owns the `cap` elements at `ptr` (NULL when `cap` is 0), of which
+ * the first `len` hold values. The generated functions of each vector type
+ * use these. */
+
+/* Returns a buffer for `*cap` elements of `size` bytes, at least doubled,
+ * holding the first `len` elements of the full buffer `ptr`, which it
+ * frees. */
+void *ferro_vec_grow(void *ptr, size_t len, size_t *cap, size_t size);
+/* Panics for an index out of range, with Rust's messages: for indexing
+ * (and `swap`), for `insert`, and for `remove`. */
+_Noreturn void ferro_index_panic(size_t len, int64_t index, const char *loc);
+_Noreturn void ferro_insert_panic(size_t len, int64_t index, const char *loc);
+_Noreturn void ferro_remove_panic(size_t len, int64_t index, const char *loc);
 
 #define FERRO_OVERFLOW(cond, msg)                                              \
     do {                                                                       \

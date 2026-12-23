@@ -72,7 +72,7 @@ Assigning to a field of a moved variable (`v.x = 1`) is still E0301: there is no
 
 ### Only whole variables move
 
-A move takes a whole variable. You can't move a struct, enum or string out of a field (`p.at`, `t.0`, E0306), out of a box (`*b`, E0306; use `Box.into_inner(b)`), or out of something you only borrowed (`*r`, `r.at` with `r: &T`, `self.at` in a `&self` method, E0305). Reading Copy fields is always fine, and so is borrowing:
+A move takes a whole variable. You can't move a struct, enum or string out of a field (`p.at`, `t.0`, E0306), out of a box (`*b`, E0306; use `Box.into_inner(b)`), out of a vector (`v[i]`, E0306; use [`v.remove(i)`](14-vectors.md#elements-cant-be-moved-out)), or out of something you only borrowed (`*r`, `r.at` with `r: &T`, `self.at` in a `&self` method, E0305). Reading Copy fields is always fine, and so is borrowing:
 
 ```ferro
 fn first(l: &Line) -> Point {
@@ -337,7 +337,7 @@ The same happens when the value matched is already a reference, such as a `&self
 
 A `&mut` reference is the only way to reach its place while it exists, and the place behind a `&` reference doesn't change while it exists. These are Rust's borrowing rules. Since references in Ferro live only for one call or one `match` arm, the compiler checks them without lifetimes, in two places.
 
-Two places *overlap* when one is part of the other: `p` and `p.x` overlap, `p.x` and `p.y` don't, and `r.x` (with `r: &Point`) is part of `*r`. A reference passed as an argument borrows what it points to, with its own mutability, or with the parameter's if it is [converted](#passing-references-to-functions): a `&mut` passed as `&T` borrows shared.
+Two places *overlap* when one is part of the other: `p` and `p.x` overlap, `p.x` and `p.y` don't, and `r.x` (with `r: &Point`) is part of `*r`. An index is only known when the program runs, so every element of a vector counts as the same place: `v[0]` and `v[1]` overlap each other and `v`, and so do `v[0].x` and `v[1].y`. A reference passed as an argument borrows what it points to, with its own mutability, or with the parameter's if it is [converted](#passing-references-to-functions): a `&mut` passed as `&T` borrows shared.
 
 ### Within one call (E0303)
 
@@ -355,6 +355,7 @@ var p = Point { x: 1, y: 2 }
 swap(&mut p.x, &mut p.y)       // fine: different fields
 show(&p, p.x)                  // fine: reading next to a `&` borrow
 swap(&mut p.x, &mut p.x)       // error[E0303]: `p.x` borrowed as mutable twice
+swap(&mut v[0], &mut v[1])     // error[E0303]: elements of one vector overlap
 grow(&mut p, p.x)              // error[E0303]: `p.x` is read while `p` is borrowed `&mut`
 ```
 
@@ -454,17 +455,17 @@ The type `T` comes from the first argument, which must be a `&mut T` (E0202 for 
 
 Both are calls, so the [aliasing rules](#within-one-call-e0303) apply: the two arguments can't overlap. `std.mem.swap(&mut a, &mut a)` and `std.mem.replace(&mut p, p)` are E0303, while `std.mem.swap(&mut p.x, &mut p.y)` swaps two different fields.
 
-`std` is not a module you can use on its own: its functions are always called by their full path. `std` by itself is E0201, and so is a module other than `std.mem`. A function that `std.mem` doesn't have is E0225. [`std.mem.take`](13-strings.md#stdmemtake) takes a `String` or an `Option` out and leaves `""` or `None` behind.
+`std` is not a module you can use on its own: its functions are always called by their full path. `std` by itself is E0201, and so is a module other than `std.mem`. A function that `std.mem` doesn't have is E0225. [`std.mem.take`](13-strings.md#stdmemtake) takes a `String`, an `Option` or a `Vec` out and leaves `""`, `None` or an empty vector behind. To exchange two elements of one vector, use its [`swap(i, j)`](14-vectors.md#methods) method.
 
 ## Drops
 
-When the owner of a value goes away, the value is *dropped*: every box and string it holds is freed, along with what the box holds. There is no garbage collector and no manual freeing; the compiler inserts the drops. Boxes and strings own memory today; `Vec` will too (Plan 4).
+When the owner of a value goes away, the value is *dropped*: every box, string and vector it holds is freed, along with what the box or vector holds. There is no garbage collector and no manual freeing; the compiler inserts the drops. A vector drops its elements in order, then frees its buffer.
 
 A value is dropped exactly once, when its owner goes away:
 
 - **Variables** are dropped at the end of the block that declares them, in reverse order of declaration. Parameters are dropped when the function returns.
 - **`break`, `continue` and `return`** drop the variables of every block they leave.
-- **Assignment** drops the old value: after `b = Box.new(2)`, the box `b` held before is freed. This also works for fields (`p.b = ...`), for `*b = ...`, and through `&mut` references.
+- **Assignment** drops the old value: after `b = Box.new(2)`, the box `b` held before is freed. This also works for fields (`p.b = ...`), for `*b = ...`, for vector elements (`v[i] = ...`), and through `&mut` references.
 - **Temporaries**, the values of expressions that aren't stored anywhere, are dropped at the end of their statement: `make()` on a line of its own, `let _ = make()`, the pair in `make_pair().1`, or the box in `*Box.new(5) + 1`. Temporaries in an `if` or `while` condition, a match guard, a block's last expression, or a match arm are dropped at the end of that condition, guard, expression or arm.
 - **A value matched by `match` or `if let`** that is a temporary lives until the end of the statement; for `while let`, until the end of each iteration.
 

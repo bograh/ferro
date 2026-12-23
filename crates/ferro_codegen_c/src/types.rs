@@ -2,8 +2,10 @@
 //! compound types, and the generated functions for them: `{:?}`
 //! printers, `.clone()`, drop glue, and allocating and unboxing boxes.
 //!
-//! A `Box[T]` is a `T *` to memory from `ferro_alloc`. Every compound
-//! type gets a forward `typedef` first, so a type can hold a box of
+//! A `Box[T]` is a `T *` to memory from `ferro_alloc`. A `Vec[T]` is a
+//! struct of its own, `{ T *ptr; size_t len; size_t cap; }`, with
+//! generated functions for its methods. Every compound type gets a
+//! forward `typedef` first, so a type can hold a box or a vector of
 //! itself. A `String` is the runtime's `ferro_string`, and the runtime
 //! clones, drops and prints it.
 
@@ -31,6 +33,7 @@ pub(crate) fn c_type(m: &FirModule, ty: Ty) -> String {
         }
         TyKind::Ref(_, inner) | TyKind::Box(inner) => format!("{} *", c_type(m, *inner)),
         TyKind::String => "ferro_string".to_string(),
+        TyKind::Vec(_) => format!("ferro_vec{}", ty.0),
     }
 }
 
@@ -91,8 +94,14 @@ fn components(m: &FirModule, ty: Ty) -> Vec<Ty> {
     }
 }
 
+/// Types that are C structs made for the program: tuples, structs, enums
+/// and vectors. A vector holds only a pointer to its elements, so it has
+/// no components that must be defined first.
 fn is_compound(m: &FirModule, ty: Ty) -> bool {
-    matches!(m.tcx.kind(ty), TyKind::Tuple(_) | TyKind::Adt(_))
+    matches!(
+        m.tcx.kind(ty),
+        TyKind::Tuple(_) | TyKind::Adt(_) | TyKind::Vec(_)
+    )
 }
 
 /// Types whose clones are made by a generated function: compound types
@@ -165,11 +174,38 @@ pub(crate) fn clone_value(m: &FirModule, v: &str, ty: Ty) -> String {
     }
 }
 
+/// The name of the generated function that does `op` to a vector of
+/// type `ty`: `ferro_vec7_push`.
+pub(crate) fn vec_fn(m: &FirModule, ty: Ty, op: &str) -> String {
+    format!("{}_{op}", c_type(m, ty))
+}
+
+/// A C expression for an empty vector of type `ty`.
+pub(crate) fn empty_vec(m: &FirModule, ty: Ty) -> String {
+    format!("(({}){{ NULL, 0, 0 }})", c_type(m, ty))
+}
+
+/// A C expression that is true if the lvalues `a` and `b` of type `ty`
+/// are `==`, for the types that have `==` (see `contains`).
+fn eq_expr(m: &FirModule, a: &str, b: &str, ty: Ty) -> Option<String> {
+    match m.tcx.kind(ty) {
+        TyKind::Int(_) | TyKind::Float(_) | TyKind::Char | TyKind::Bool => {
+            Some(format!("{a} == {b}"))
+        }
+        TyKind::Unit => Some("true".to_string()),
+        TyKind::String => Some(format!("ferro_string_eq(&{a}, &{b})")),
+        _ => None,
+    }
+}
+
 /// A C expression for the value that `std.mem.take` leaves behind in a
 /// place of type `ty` (see `TyCtx::has_empty_value`).
 pub(crate) fn empty_value(m: &FirModule, ty: Ty) -> String {
     if ty == Ty::STRING {
         return "ferro_string_new()".to_string();
+    }
+    if m.tcx.vec_elem(ty).is_some() {
+        return empty_vec(m, ty);
     }
     match m.tcx.builtin_enum_of(ty) {
         Some(BuiltinEnum::Option) => {
@@ -200,6 +236,13 @@ pub(crate) fn emit_types(m: &FirModule, out: &mut String) {
     for &ty in &order {
         let name = c_type(m, ty);
         let _ = writeln!(out, "struct {name} {{");
+        if let Some(elem) = m.tcx.vec_elem(ty) {
+            let _ = writeln!(out, "    {} *ptr;", c_type(m, elem));
+            let _ = writeln!(out, "    size_t len;");
+            let _ = writeln!(out, "    size_t cap;");
+            let _ = writeln!(out, "}};");
+            continue;
+        }
         if let Some(def) = enum_def(m, ty) {
             emit_enum_body(m, def, out);
             let _ = writeln!(out, "}};");
@@ -251,6 +294,11 @@ pub(crate) fn emit_types(m: &FirModule, out: &mut String) {
         let _ = writeln!(out, "static void {}({} *p);", drop_fn(m, ty), c_type(m, ty));
     }
     for &ty in &order {
+        if m.tcx.vec_elem(ty).is_some() {
+            emit_vec_fns(m, ty, out);
+        }
+    }
+    for &ty in &order {
         emit_debug_fn(m, ty, out);
     }
     for &ty in &cloned {
@@ -280,6 +328,112 @@ fn emit_box_fns(m: &FirModule, ty: Ty, out: &mut String) {
         "static {t} {}({t} *p) {{\n    {t} v = *p;\n    ferro_free(p);\n    return v;\n}}",
         box_inner_fn(m, ty)
     );
+}
+
+/// The functions of the vector type `ty`, for literals, indexing and the
+/// methods that aren't written in place. An index out of range panics
+/// with Rust's message, at the location `loc`.
+fn emit_vec_fns(m: &FirModule, ty: Ty, out: &mut String) {
+    let elem = m.tcx.vec_elem(ty).expect("a vector type");
+    let v = c_type(m, ty);
+    let t = c_type(m, elem);
+    let f = |op: &str| vec_fn(m, ty, op);
+    let grow = format!(
+        "if (v->len == v->cap) v->ptr = ferro_vec_grow(v->ptr, v->len, &v->cap, sizeof({t}));"
+    );
+    let _ = writeln!(
+        out,
+        "static {v} {}({t} *items, size_t n) {{
+    {v} v = {{ ferro_alloc(n * sizeof({t})), n, n }};
+    memcpy(v.ptr, items, n * sizeof({t}));
+    return v;
+}}",
+        f("from")
+    );
+    let _ = writeln!(
+        out,
+        "static {t} *{}({v} *v, int64_t i, const char *loc) {{
+    if (i < 0 || (uint64_t)i >= v->len) ferro_index_panic(v->len, i, loc);
+    return &v->ptr[i];
+}}",
+        f("at")
+    );
+    let _ = writeln!(
+        out,
+        "static void {}({v} *v, {t} x) {{
+    {grow}
+    v->ptr[v->len++] = x;
+}}",
+        f("push")
+    );
+    let _ = writeln!(
+        out,
+        "static void {}({v} *v, int64_t i, {t} x, const char *loc) {{
+    if (i < 0 || (uint64_t)i > v->len) ferro_insert_panic(v->len, i, loc);
+    {grow}
+    memmove(&v->ptr[i + 1], &v->ptr[i], (v->len - (size_t)i) * sizeof({t}));
+    v->ptr[i] = x;
+    v->len++;
+}}",
+        f("insert")
+    );
+    let _ = writeln!(
+        out,
+        "static {t} {}({v} *v, int64_t i, const char *loc) {{
+    if (i < 0 || (uint64_t)i >= v->len) ferro_remove_panic(v->len, i, loc);
+    {t} x = v->ptr[i];
+    memmove(&v->ptr[i], &v->ptr[i + 1], (v->len - (size_t)i - 1) * sizeof({t}));
+    v->len--;
+    return x;
+}}",
+        f("remove")
+    );
+    let _ = writeln!(
+        out,
+        "static void {}({v} *v, int64_t i, int64_t j, const char *loc) {{
+    {t} *a = {}(v, i, loc);
+    {t} *b = {}(v, j, loc);
+    {t} x = *a;
+    *a = *b;
+    *b = x;
+}}",
+        f("swap"),
+        f("at"),
+        f("at")
+    );
+    // The length is reset first: the vector holds no elements while they
+    // are dropped.
+    let drop_elems = if m.tcx.needs_drop(elem) {
+        format!(
+            "
+    for (size_t i = 0; i < n; i++) {}(&v->ptr[i]);",
+            drop_fn(m, elem)
+        )
+    } else {
+        "
+    (void)n;"
+            .to_string()
+    };
+    let _ = writeln!(
+        out,
+        "static void {}({v} *v) {{
+    size_t n = v->len;
+    v->len = 0;{drop_elems}
+}}",
+        f("clear")
+    );
+    if let Some(eq) = eq_expr(m, "v->ptr[i]", "(*x)", elem) {
+        let _ = writeln!(
+            out,
+            "static bool {}(const {v} *v, const {t} *x) {{
+    for (size_t i = 0; i < v->len; i++) {{
+        if ({eq}) return true;
+    }}
+    return false;
+}}",
+            f("contains")
+        );
+    }
 }
 
 /// The fields of a value of type `ty` (a struct, tuple or enum) that need
@@ -342,8 +496,8 @@ fn per_part(
     body.push("}".to_string());
 }
 
-/// `ferro_clone_<ty>`: a deep copy. Boxes are copied with their contents;
-/// everything else is copied bitwise.
+/// `ferro_clone_<ty>`: a deep copy. Boxes are copied with their contents
+/// and vectors with their elements; everything else is copied bitwise.
 fn emit_clone_fn(m: &FirModule, ty: Ty, out: &mut String) {
     let name = c_type(m, ty);
     let _ = writeln!(
@@ -357,6 +511,16 @@ fn emit_clone_fn(m: &FirModule, ty: Ty, out: &mut String) {
         let t = c_type(m, inner);
         body.push(format!("{t} *r = ferro_alloc(sizeof({t}));"));
         body.push(format!("*r = {};", clone_value(m, "(**p)", inner)));
+    } else if let Some(elem) = m.tcx.vec_elem(ty) {
+        let t = c_type(m, elem);
+        body.push(format!("{name} r = {{ NULL, p->len, p->len }};"));
+        body.push(format!(
+            "if (p->len > 0) r.ptr = ferro_alloc(p->len * sizeof({t}));"
+        ));
+        body.push(format!(
+            "for (size_t i = 0; i < p->len; i++) r.ptr[i] = {};",
+            clone_value(m, "p->ptr[i]", elem)
+        ));
     } else {
         body.push(format!("{name} r = *p;"));
         per_part(m, ty, &mut body, |lvalue, t| {
@@ -373,7 +537,8 @@ fn emit_clone_fn(m: &FirModule, ty: Ty, out: &mut String) {
 
 /// `ferro_drop_<ty>`: frees every box in the value at `p`. The fields of
 /// a struct or tuple are dropped in declaration order; a box drops its
-/// contents, then frees its memory.
+/// contents, then frees its memory; a vector drops its elements in order,
+/// then frees its buffer.
 fn emit_drop_fn(m: &FirModule, ty: Ty, out: &mut String) {
     let _ = writeln!(
         out,
@@ -387,6 +552,14 @@ fn emit_drop_fn(m: &FirModule, ty: Ty, out: &mut String) {
             body.push(format!("{}(*p);", drop_fn(m, inner)));
         }
         body.push("ferro_free(*p);".to_string());
+    } else if let Some(elem) = m.tcx.vec_elem(ty) {
+        if m.tcx.needs_drop(elem) {
+            body.push(format!(
+                "for (size_t i = 0; i < p->len; i++) {}(&p->ptr[i]);",
+                drop_fn(m, elem)
+            ));
+        }
+        body.push("ferro_free(p->ptr);".to_string());
     } else {
         per_part(m, ty, &mut body, |lvalue, t| {
             format!("{}(&{lvalue});", drop_fn(m, t))
@@ -436,6 +609,18 @@ fn emit_debug_fn(m: &FirModule, ty: Ty, out: &mut String) {
     );
     let mut body = vec![];
     match m.tcx.kind(ty) {
+        // `[1, 2, 3]`, like Rust.
+        TyKind::Vec(elem) => {
+            body.push(write_lit("f", "["));
+            body.push("for (size_t i = 0; i < v.len; i++) {".to_string());
+            body.push(format!("    if (i > 0) {}", write_lit("f", ", ")));
+            body.push(format!(
+                "    {}",
+                write_value(m, "f", "v.ptr[i]", *elem, true)
+            ));
+            body.push("}".to_string());
+            body.push(write_lit("f", "]"));
+        }
         TyKind::Tuple(elems) => {
             body.push(write_lit("f", "("));
             for (i, &e) in elems.iter().enumerate() {
@@ -504,7 +689,9 @@ pub(crate) fn write_value(m: &FirModule, stream: &str, v: &str, ty: Ty, debug: b
         TyKind::Bool => format!("ferro_write_bool({stream}, {v});"),
         TyKind::Unit | TyKind::Never | TyKind::Error => write_lit(stream, "()"),
         TyKind::String => format!("ferro_write_string({stream}, {v}, {debug});"),
-        TyKind::Tuple(_) | TyKind::Adt(_) => format!("{}({stream}, {v});", debug_fn(m, ty)),
+        TyKind::Tuple(_) | TyKind::Adt(_) | TyKind::Vec(_) => {
+            format!("{}({stream}, {v});", debug_fn(m, ty))
+        }
         // References and boxes print what they point to, as in Rust.
         TyKind::Ref(_, inner) | TyKind::Box(inner) => {
             write_value(m, stream, &format!("(*{v})"), *inner, debug)

@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use crate::fir::*;
 
-/// `_3`, `_3.1.0`.
+/// `_3`, `_3.1.0`, `_3[_4]`.
 pub fn place(p: &Place) -> String {
     let mut out = format!("_{}", p.local.0);
     for proj in &p.proj {
@@ -15,6 +15,9 @@ pub fn place(p: &Place) -> String {
             Proj::Deref => out = format!("(*{out})"),
             Proj::VariantField { variant, field } => {
                 let _ = write!(out, ".v{variant}.{field}");
+            }
+            Proj::Index(l) => {
+                let _ = write!(out, "[_{}]", l.0);
             }
         }
     }
@@ -61,6 +64,10 @@ fn rvalue(m: &FirModule, rv: &Rvalue) -> String {
         Rvalue::BoxNew(op) => format!("box_new({})", operand(op)),
         Rvalue::BoxInner(op) => format!("box_inner({})", operand(op)),
         Rvalue::Str(text) => format!("{text:?}"),
+        Rvalue::Vec(ty, ops) => {
+            let ops: Vec<String> = ops.iter().map(operand).collect();
+            format!("{} [{}]", m.tcx.display(*ty), ops.join(", "))
+        }
         Rvalue::Use(op) => operand(op),
         Rvalue::Binary(op, a, b) => format!("{} {} {}", operand(a), op.as_str(), operand(b)),
         Rvalue::Unary(op, a) => format!("{}{}", op.as_str(), operand(a)),
@@ -142,6 +149,7 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
                     Callee::MemReplace => "std.mem.replace".to_string(),
                     Callee::MemTake => "std.mem.take".to_string(),
                     Callee::String(sm) => format!("String.{}", sm.name()),
+                    Callee::Vec(vm) => format!("Vec.{}", vm.name()),
                 };
                 let target = target.map(|t| format!(" -> bb{}", t.0)).unwrap_or_default();
                 format!("{} = {}({}){}", place(dest), name, args.join(", "), target)
@@ -776,6 +784,77 @@ fn f(_1: &mut String, _2: String) -> bool {
             0,
         );
         assert!(got.contains("_0 = std.mem.take(_1) -> bb1\n"), "{got}");
+    }
+
+    #[test]
+    fn vectors() {
+        // `v[i]` is a place with an `Index` projection; its index is a
+        // temporary. A Copy element used as an operand is read into a
+        // temporary of its own; assigning to an element drops the old one.
+        let got = pretty(
+            "fn f(v: &mut Vec[String], n: Vec[int], i: int) -> int {\n  v[i] = \"x\"\n  v.push(\"y\")\n  n[0] + n[i + 1]\n}\nfn main() {}",
+            0,
+        );
+        let expected = "\
+fn f(_1: &mut Vec[String], _2: Vec[i64], _3: i64) -> i64 {
+    let _4: ()
+    let _5: i64
+    let _6: String
+    let _7: ()
+    let _8: String
+    let _9: i64
+    let _10: i64
+    let _11: i64
+    let _12: i64
+    let _13: i64
+  bb0:
+    _5 = _3
+    _6 = \"x\"
+    drop (*_1)[_5]
+    (*_1)[_5] = move _6
+    _4 = ()
+    drop _6
+    _8 = \"y\"
+    _7 = Vec.push(_1, move _8) -> bb1
+  bb1:
+    drop _8
+    _9 = 0
+    _10 = _2[_9]
+    _12 = _3
+    _11 = _12 + 1
+    _13 = _2[_11]
+    _0 = _10 + _13
+    drop _2
+    return
+}
+";
+        assert_eq!(got, expected);
+        // Literals and `Vec.new()` build vectors; methods are calls.
+        let got = pretty(
+            "fn g() -> Option[int] {\n  var v: Vec[int] = Vec.new()\n  v = vec[1, 2]\n  v.pop()\n}\nfn main() {}",
+            0,
+        );
+        let expected = "\
+fn g() -> Option[i64] {
+    let _1: Vec[i64] // v
+    let _2: ()
+    let _3: Vec[i64]
+    let _4: &mut Vec[i64]
+  bb0:
+    _1 = Vec[i64] []
+    _3 = Vec[i64] [1, 2]
+    drop _1
+    _1 = move _3
+    _2 = ()
+    drop _3
+    _4 = &mut _1
+    _0 = Vec.pop(_4) -> bb1
+  bb1:
+    drop _1
+    return
+}
+";
+        assert_eq!(got, expected);
     }
 
     #[test]

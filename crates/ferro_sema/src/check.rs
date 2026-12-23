@@ -168,6 +168,7 @@ impl Checker<'_> {
                 }
                 match g {
                     Generic::Box => self.t.tcx.intern(TyKind::Box(args[0])),
+                    Generic::Vec => self.t.tcx.intern(TyKind::Vec(args[0])),
                     Generic::Option => self.t.tcx.option(args[0]),
                     Generic::Result => self.t.tcx.result(args[0], args[1]),
                 }
@@ -275,8 +276,8 @@ impl Checker<'_> {
             if self.contains_adt(*ty, id, &mut vec![]) {
                 let msg = format!("recursive type `{}` has infinite size", def.name);
                 let hint = format!(
-                    "a type can't contain itself directly; hold the inner value in a box: `Box[{}]`",
-                    def.name
+                    "a type can't contain itself directly; hold the inner value in a box, `Box[{}]`, or in a vector, `Vec[{}]`",
+                    def.name, def.name
                 );
                 let span = def.span;
                 self.err(
@@ -343,7 +344,9 @@ impl Checker<'_> {
     }
 
     /// True if a value of type `ty` contains a value of ADT `target` by
-    /// value. `visiting` guards against cycles that don't involve `target`.
+    /// value. Boxes and vectors hold their contents on the heap, so they
+    /// don't count. `visiting` guards against cycles that don't involve
+    /// `target`.
     fn contains_adt(&self, ty: Ty, target: AdtId, visiting: &mut Vec<AdtId>) -> bool {
         let field_tys: Vec<Ty> = match self.t.tcx.kind(ty) {
             TyKind::Tuple(elems) => elems.clone(),
@@ -645,7 +648,7 @@ impl Checker<'_> {
 }
 
 /// True for the names of built-in types: the scalars, `String`, `Box`,
-/// `Option` and `Result`.
+/// `Vec`, `Option` and `Result`.
 pub(crate) fn is_builtin_type_name(name: &str) -> bool {
     plain_builtin_type(name).is_some() || Generic::named(name).is_some()
 }
@@ -663,6 +666,7 @@ fn plain_builtin_type(name: &str) -> Option<Ty> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Generic {
     Box,
+    Vec,
     Option,
     Result,
 }
@@ -671,6 +675,7 @@ impl Generic {
     pub(crate) fn named(name: &str) -> Option<Generic> {
         Some(match name {
             "Box" => Generic::Box,
+            "Vec" => Generic::Vec,
             "Option" => Generic::Option,
             "Result" => Generic::Result,
             _ => return None,
@@ -680,6 +685,7 @@ impl Generic {
     fn name(self) -> &'static str {
         match self {
             Generic::Box => "Box",
+            Generic::Vec => "Vec",
             Generic::Option => "Option",
             Generic::Result => "Result",
         }
@@ -687,7 +693,7 @@ impl Generic {
 
     fn arity(self) -> usize {
         match self {
-            Generic::Box | Generic::Option => 1,
+            Generic::Box | Generic::Vec | Generic::Option => 1,
             Generic::Result => 2,
         }
     }
@@ -695,6 +701,7 @@ impl Generic {
     fn hint(self) -> &'static str {
         match self {
             Generic::Box => "say what the box holds, e.g. `Box[int]`",
+            Generic::Vec => "say what the vector holds, e.g. `Vec[int]`",
             Generic::Option => "say what it may hold, e.g. `Option[int]`",
             Generic::Result => "name the value type and the error type, e.g. `Result[int, bool]`",
         }
@@ -705,6 +712,7 @@ impl Generic {
     pub(crate) fn a_value(self) -> &'static str {
         match self {
             Generic::Box => "a box",
+            Generic::Vec => "a `Vec`",
             Generic::Option => "an `Option`",
             Generic::Result => "a `Result`",
         }
@@ -1699,7 +1707,7 @@ fn main() { var s = String.new()\n let _ = std.mem.take(&mut s)\n var o = Some(s
             body_codes("var s = \"a\"\n let _ = s + { s = \"c\"\n s }"),
             ["E0303"]
         );
-        assert_eq!(body_codes("let s = \"a\"\n let _ = s.chars()"), ["E0225"]);
+        assert_eq!(body_codes("let s = \"a\"\n let _ = s.lines()"), ["E0225"]);
         assert_eq!(body_codes("let _ = String.from(\"a\")"), ["E0225"]);
         assert_eq!(body_codes("let _ = String.new(1)"), ["E0203"]);
         // Strings are moved, but the operands of `+` and `==` are only read.
@@ -1724,6 +1732,77 @@ fn main() { var s = String.new()\n let _ = std.mem.take(&mut s)\n var o = Some(s
         let t = texts("fn main() { let s = \"a\"\n println(s)\n panic(s) }");
         assert!(t.contains("println(\"{}\", s)"), "{t}");
         assert!(t.contains("eprintln(\"{}\", s)"), "{t}");
+    }
+
+    #[test]
+    fn vectors() {
+        ok("type Tree struct { kids: Vec[Tree], name: String }
+fn f(t: &mut Tree, v: &Vec[int]) -> Option[Tree] {
+ let n: int = v[0] + v.len()
+ t.kids.push(Tree { kids: Vec.new(), name: \"a\" })
+ t.kids[n].name.push('x')
+ let _: bool = t.kids[0].kids.is_empty() && v.contains(&n)
+ let w: Vec[Vec[int]] = vec[vec[1], vec[]]
+ let _: int = w[0][0]
+ let _: Vec[char] = t.name.chars()
+ let _: Vec[String] = t.name.split_whitespace()
+ println(\"{:?} {:?}\", w, v)
+ t.kids.pop()
+}
+fn main() { var v = vec[\"a\"]\n let _ = std.mem.take(&mut v)\n let _ = std.mem.replace(&mut v[0], \"b\") }");
+        // An empty vector needs its element type from the context.
+        assert_eq!(body_codes("let _ = vec[]"), ["E0237"]);
+        assert_eq!(body_codes("let _ = Vec.new()"), ["E0237"]);
+        assert_eq!(body_codes("let _: Vec[int] = vec[]"), Vec::<&str>::new());
+        assert_eq!(body_codes("let _: int = vec[]"), ["E0202"]);
+        assert_eq!(body_codes("let _ = vec[1, true]"), ["E0202"]);
+        // Indices are `int`s, and only vectors are indexed.
+        assert_eq!(
+            body_codes("let v = vec[1]\n let i: u8 = 0\n let _ = v[i]"),
+            ["E0202"]
+        );
+        assert_eq!(body_codes("let s = \"a\"\n let _ = s[0]"), ["E0219"]);
+        // Methods that change the vector need a `var`.
+        assert_eq!(body_codes("let v = vec[1]\n v.push(2)"), ["E0302"]);
+        assert_eq!(body_codes("let v = vec[1]\n v[0] = 2"), ["E0208"]);
+        assert_eq!(body_codes("var v = vec[1]\n v.push(true)"), ["E0202"]);
+        assert_eq!(body_codes("var v = vec[1]\n v.sort()"), ["E0225"]);
+        assert_eq!(body_codes("let _ = Vec.with_capacity(1)"), ["E0225"]);
+        assert_eq!(
+            codes("type P struct {}\nfn main() { let v = vec[P {}]\n let _ = v.contains(&P {}) }"),
+            ["E0219"]
+        );
+        // Elements can't be moved out, and two indices may name one element.
+        assert_eq!(body_codes("let v = vec[\"a\"]\n let _s = v[0]"), ["E0306"]);
+        assert_eq!(
+            body_codes("let v = vec[1]\n let _ = v[0]"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            codes(
+                "fn f(a: &mut int, b: &int) {}\nfn main() { var v = vec[1, 2]\n f(&mut v[0], &v[1]) }"
+            ),
+            ["E0303"]
+        );
+        assert_eq!(
+            codes("fn f(a: &int, b: &int) {}\nfn main() { let v = vec[1, 2]\n f(&v[0], &v[1]) }"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            body_codes("var v = vec[1]\n match &v[0] { x => v.push(*x) }"),
+            ["E0304"]
+        );
+        // Vectors own their elements, so they can't hold references.
+        assert_eq!(codes("fn f(v: Vec[&int]) {}\nfn main() {}"), ["E0310"]);
+        assert_eq!(body_codes("let n = 1\n let _ = vec[&n]"), ["E0310"]);
+        assert_eq!(body_codes("let v = vec[1]\n println(\"{}\", v)"), ["E0218"]);
+        // `Vec` is a built-in type name.
+        assert_eq!(codes("type Vec struct {}\nfn main() {}"), ["E0212"]);
+        assert_eq!(codes("fn f(v: Vec) {}\nfn main() {}"), ["E0236"]);
+        assert_eq!(
+            codes("type T struct { t: Option[T] }\nfn main() {}"),
+            ["E0229"]
+        );
     }
 
     #[test]

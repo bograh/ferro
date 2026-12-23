@@ -1,0 +1,36 @@
+// Misusing vectors: an empty literal with nothing to give its type
+// (E0237), changing a vector that isn't mutable (E0302, E0208), indices
+// that aren't `int`s or bases that aren't vectors (E0202, E0219),
+// `contains` on elements without `==` (E0219), vectors of references
+// (E0310), printing with `{}` (E0218) and methods a vector lacks (E0225).
+type Point struct {
+    x: int
+}
+
+fn refs(v: Vec[&int]) {} // error: E0310 @ 10
+
+fn read_only(v: &Vec[int]) {
+    v.push(1) // error: E0302 @ 13
+}
+
+fn main() {
+    let none = vec[] // error: E0237 @ 17
+    let fresh = Vec.new() // error: E0237 @ 18
+    let n: int = vec[] // error: E0202 @ 19
+    let fixed = vec[1, 2]
+    fixed.push(3) // error: E0302 @ 21
+    fixed[0] = 3 // error: E0208 @ 22
+    let i: u8 = 1
+    let _ = fixed[i] // error: E0202 @ 24
+    let s = "text"
+    let _ = s[0] // error: E0219 @ 26
+    let ps = vec[Point { x: 1 }]
+    let _ = ps.contains(&Point { x: 1 }) // error: E0219 @ 28
+    let k = 1
+    let _ = vec[&k] // error: E0310 @ 30
+    println("{}", fixed) // error: E0218 @ 31
+    var v = vec[1]
+    v.sort() // error: E0225 @ 33
+    v.push(true) // error: E0202 @ 34
+    let _ = vec[1, 'a'] // error: E0202 @ 35
+}

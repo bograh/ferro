@@ -11,12 +11,13 @@ mod pat;
 mod string;
 mod tables;
 mod ty;
+mod vec;
 
 pub use check::{check, check_with};
 pub use format::FmtPiece;
 pub use tables::{
     Builtin, Coercion, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, MethodRes, Res,
-    StringMethod, Tables,
+    StringMethod, Tables, VecMethod,
 };
 pub use ty::{
     AdtDef, AdtId, AdtKind, BuiltinEnum, FieldDef, FloatTy, IntTy, Ty, TyCtx, TyKind, VariantDef,

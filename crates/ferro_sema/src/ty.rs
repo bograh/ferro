@@ -118,6 +118,9 @@ pub enum TyKind {
     /// `String`: owned UTF-8 text on the heap, freed when the string is
     /// dropped.
     String,
+    /// `Vec[T]`: a growable list of `T`s on the heap, owned by the vector.
+    /// Its elements are dropped, in order, when it is dropped.
+    Vec(Ty),
     Never,
     Error,
 }
@@ -451,6 +454,14 @@ impl TyCtx {
         }
     }
 
+    /// For `Vec[T]`, the element type `T`; otherwise `None`.
+    pub fn vec_elem(&self, ty: Ty) -> Option<Ty> {
+        match self.kind(ty) {
+            TyKind::Vec(elem) => Some(*elem),
+            _ => None,
+        }
+    }
+
     /// For `Box[T]`, the contents type `T`; otherwise `None`.
     pub fn box_inner(&self, ty: Ty) -> Option<Ty> {
         match self.kind(ty) {
@@ -508,7 +519,7 @@ impl TyCtx {
         match self.kind(ty) {
             TyKind::Ref(..) => true,
             TyKind::Tuple(elems) => elems.iter().any(|t| self.contains_ref(*t)),
-            TyKind::Box(inner) => self.contains_ref(*inner),
+            TyKind::Box(inner) | TyKind::Vec(inner) => self.contains_ref(*inner),
             // User types can't hold references (E0310 on their fields),
             // but `Some(r)` would make an `Option[&T]`.
             TyKind::Adt(id) if self.adt(*id).builtin.is_some() => self
@@ -520,8 +531,9 @@ impl TyCtx {
         }
     }
 
-    /// True if dropping a value of type `ty` must free memory: a box or a
-    /// string, or a tuple, struct or enum that holds one anywhere.
+    /// True if dropping a value of type `ty` must free memory: a box, a
+    /// string or a vector, or a tuple, struct or enum that holds one
+    /// anywhere.
     pub fn needs_drop(&self, ty: Ty) -> bool {
         self.needs_drop_inner(ty, &mut HashSet::new())
     }
@@ -531,13 +543,13 @@ impl TyCtx {
     /// of paths through them (`T2 { a: T1, b: T1 }` looks at `T1` once).
     fn needs_drop_inner(&self, ty: Ty, seen: &mut HashSet<AdtId>) -> bool {
         match self.kind(ty) {
-            TyKind::Box(_) | TyKind::String => true,
+            TyKind::Box(_) | TyKind::String | TyKind::Vec(_) => true,
             TyKind::Tuple(elems) => elems.iter().any(|t| self.needs_drop_inner(*t, seen)),
             TyKind::Adt(id) => {
                 // A type seen before either needs no drop (otherwise the
                 // search would have stopped there) or is being looked at:
-                // a type that contains itself does so through a box, which
-                // answers the question on its own.
+                // a type that contains itself does so through a box or a
+                // vector, which answers the question on its own.
                 if !seen.insert(*id) {
                     return false;
                 }
@@ -563,7 +575,7 @@ impl TyCtx {
 
     /// True for types whose values are copied rather than moved: scalars,
     /// `()`, references, and tuples made only of such types. Structs,
-    /// enums, boxes and strings are moved.
+    /// enums, boxes, strings and vectors are moved.
     pub fn is_copy(&self, ty: Ty) -> bool {
         match self.kind(ty) {
             TyKind::Int(_)
@@ -575,15 +587,17 @@ impl TyCtx {
             | TyKind::Error
             | TyKind::Ref(..) => true,
             TyKind::Tuple(elems) => elems.iter().all(|t| self.is_copy(*t)),
-            TyKind::Adt(_) | TyKind::Box(_) | TyKind::String => false,
+            TyKind::Adt(_) | TyKind::Box(_) | TyKind::String | TyKind::Vec(_) => false,
         }
     }
 
     /// True for the types that `std.mem.take` works on: those with an
-    /// empty value to leave behind. That is `""` for a `String` and `None`
-    /// for an `Option`.
+    /// empty value to leave behind. That is `""` for a `String`, an empty
+    /// vector for a `Vec` and `None` for an `Option`.
     pub fn has_empty_value(&self, ty: Ty) -> bool {
-        ty == Ty::STRING || self.builtin_enum_of(ty) == Some(BuiltinEnum::Option)
+        ty == Ty::STRING
+            || self.vec_elem(ty).is_some()
+            || self.builtin_enum_of(ty) == Some(BuiltinEnum::Option)
     }
 
     pub fn is_int(&self, ty: Ty) -> bool {
@@ -623,6 +637,7 @@ impl TyCtx {
             TyKind::Ref(true, inner) => format!("&mut {}", self.display(*inner)),
             TyKind::Box(inner) => format!("Box[{}]", self.display(*inner)),
             TyKind::String => "String".into(),
+            TyKind::Vec(elem) => format!("Vec[{}]", self.display(*elem)),
             TyKind::Never => "!".into(),
             TyKind::Error => "{error}".into(),
         }
@@ -742,6 +757,23 @@ mod tests {
         assert!(tcx.has_empty_value(Ty::STRING) && tcx.has_empty_value(opt));
         let res = tcx.result(Ty::I64, Ty::STRING);
         assert!(!tcx.has_empty_value(res) && !tcx.has_empty_value(pair));
+    }
+
+    #[test]
+    fn vectors_are_owned() {
+        let mut tcx = TyCtx::new();
+        let v = tcx.intern(TyKind::Vec(Ty::I64));
+        let vs = tcx.intern(TyKind::Vec(Ty::STRING));
+        assert_eq!(tcx.display(vs), "Vec[String]");
+        assert_eq!(tcx.vec_elem(v), Some(Ty::I64));
+        assert_eq!(tcx.vec_elem(Ty::STRING), None);
+        // A vector needs a drop even when its elements don't: it frees
+        // its buffer.
+        assert!(!tcx.is_copy(v) && tcx.needs_drop(v));
+        assert!(tcx.has_empty_value(v) && tcx.has_empty_value(vs));
+        let r = tcx.intern(TyKind::Ref(false, Ty::I64));
+        let vr = tcx.intern(TyKind::Vec(r));
+        assert!(tcx.contains_ref(vr) && !tcx.contains_ref(v));
     }
 
     #[test]

@@ -416,3 +416,66 @@ void ferro_write_string(FILE *f, ferro_string s, bool debug) {
     }
     fputc('"', f);
 }
+
+void ferro_string_chars(const ferro_string *s, uint32_t **ptr, size_t *len, size_t *cap) {
+    size_t count = 0, n;
+    for (size_t i = 0; i < s->len; i += n) {
+        utf8_decode(s->ptr + i, &n);
+        count++;
+    }
+    uint32_t *chars = count > 0 ? ferro_alloc(count * sizeof(uint32_t)) : NULL;
+    size_t k = 0;
+    for (size_t i = 0; i < s->len; i += n) chars[k++] = utf8_decode(s->ptr + i, &n);
+    *ptr = chars;
+    *len = *cap = count;
+}
+
+void ferro_string_split_whitespace(const ferro_string *s, ferro_string **ptr, size_t *len,
+                                   size_t *cap) {
+    ferro_string *words = NULL;
+    size_t count = 0, room = 0, i = 0, n;
+    for (;;) {
+        while (i < s->len && is_whitespace(utf8_decode(s->ptr + i, &n))) i += n;
+        if (i == s->len) break;
+        size_t start = i;
+        while (i < s->len && !is_whitespace(utf8_decode(s->ptr + i, &n))) i += n;
+        if (count == room) words = ferro_vec_grow(words, count, &room, sizeof(ferro_string));
+        words[count++] = ferro_string_from(s->ptr + start, i - start);
+    }
+    *ptr = words;
+    *len = count;
+    *cap = room;
+}
+
+/* ----- vectors ------------------------------------------------------------- */
+
+void *ferro_vec_grow(void *ptr, size_t len, size_t *cap, size_t size) {
+    size_t room = *cap * 2;
+    if (room < 4) room = 4;
+    void *grown = ferro_alloc(room * size);
+    if (len > 0) memcpy(grown, ptr, len * size);
+    ferro_free(ptr);
+    *cap = room;
+    return grown;
+}
+
+void ferro_index_panic(size_t len, int64_t index, const char *loc) {
+    char msg[128];
+    snprintf(msg, sizeof msg, "index out of bounds: the len is %zu but the index is %" PRId64, len,
+             index);
+    ferro_panic(msg, loc);
+}
+
+void ferro_insert_panic(size_t len, int64_t index, const char *loc) {
+    char msg[128];
+    snprintf(msg, sizeof msg, "insertion index (is %" PRId64 ") should be <= len (is %zu)", index,
+             len);
+    ferro_panic(msg, loc);
+}
+
+void ferro_remove_panic(size_t len, int64_t index, const char *loc) {
+    char msg[128];
+    snprintf(msg, sizeof msg, "removal index (is %" PRId64 ") should be < len (is %zu)", index,
+             len);
+    ferro_panic(msg, loc);
+}

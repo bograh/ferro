@@ -18,6 +18,7 @@ pub fn parse(file: &SourceFile, interner: &mut Interner, diags: &mut Diagnostics
     let self_value = interner.intern("self");
     let self_type = interner.intern("Self");
     let mut_sym = interner.intern("mut");
+    let vec_sym = interner.intern("vec");
     Parser {
         tokens,
         pos: 0,
@@ -27,6 +28,7 @@ pub fn parse(file: &SourceFile, interner: &mut Interner, diags: &mut Diagnostics
         self_value,
         self_type,
         mut_sym,
+        vec_sym,
         no_struct_lit: false,
     }
     .parse_module()
@@ -44,6 +46,8 @@ struct Parser<'a> {
     self_value: Symbol,
     self_type: Symbol,
     mut_sym: Symbol,
+    /// The symbol for `vec`: `vec[` always starts a vector literal.
+    vec_sym: Symbol,
     /// Set while parsing the condition of `if`/`while`, where `x {` starts
     /// the body rather than a struct literal (as in Rust).
     no_struct_lit: bool,
@@ -648,14 +652,26 @@ impl Parser<'_> {
 
     fn parse_parenthesized_inner<T>(
         &mut self,
+        item: impl FnMut(&mut Self) -> Option<T>,
+    ) -> Option<(Vec<T>, bool, Span)> {
+        self.parse_delimited(TokenKind::LParen, TokenKind::RParen, item)
+    }
+
+    /// `open item, item, ... close`, allowing line breaks and a trailing
+    /// comma. Returns the items, whether a trailing comma was present, and
+    /// the span of `close`.
+    fn parse_delimited<T>(
+        &mut self,
+        open: TokenKind,
+        close: TokenKind,
         mut item: impl FnMut(&mut Self) -> Option<T>,
     ) -> Option<(Vec<T>, bool, Span)> {
-        self.expect(TokenKind::LParen)?;
+        self.expect(open)?;
         let mut items = vec![];
         let mut trailing_comma = false;
         loop {
             self.skip_newlines();
-            if self.at(&TokenKind::RParen) {
+            if self.at(&close) {
                 break;
             }
             items.push(item(self)?);
@@ -666,7 +682,7 @@ impl Parser<'_> {
             }
         }
         self.skip_newlines();
-        let end = self.expect(TokenKind::RParen)?;
+        let end = self.expect(close)?;
         Some((items, trailing_comma, end))
     }
 
@@ -1044,6 +1060,18 @@ impl Parser<'_> {
                     let span = self.span_of(expr).to(end);
                     expr = self.alloc(ExprKind::Try(expr), span);
                 }
+                TokenKind::LBracket => {
+                    self.bump();
+                    let index = self.with_struct_lits(true, |p| {
+                        p.skip_newlines();
+                        let index = p.parse_expr()?;
+                        p.skip_newlines();
+                        Some(index)
+                    })?;
+                    let end = self.expect(TokenKind::RBracket)?;
+                    let span = self.span_of(expr).to(end);
+                    expr = self.alloc(ExprKind::Index(expr, index), span);
+                }
                 _ => return Some(expr),
             }
         }
@@ -1066,6 +1094,15 @@ impl Parser<'_> {
             TokenKind::False => ExprKind::Bool(false),
             TokenKind::Ident(_) if !self.no_struct_lit && self.peek_at(1) == &TokenKind::LBrace => {
                 return self.parse_struct_lit();
+            }
+            TokenKind::Ident(sym)
+                if sym == self.vec_sym && self.peek_at(1) == &TokenKind::LBracket =>
+            {
+                self.bump();
+                let (elems, _, end) = self.with_struct_lits(true, |p| {
+                    p.parse_delimited(TokenKind::LBracket, TokenKind::RBracket, Self::parse_expr)
+                })?;
+                return Some(self.alloc(ExprKind::VecLit(elems), span.to(end)));
             }
             TokenKind::Ident(sym) => ExprKind::Name(sym),
             TokenKind::SelfValue => ExprKind::Name(self.self_value),
@@ -1451,6 +1488,31 @@ v"
         );
         // A `?` can't start a statement.
         assert_eq!(parse_str("fn f() {\n  x\n  ?\n}").1, vec!["E0102"]);
+    }
+
+    #[test]
+    fn indexing_and_vec_literals() {
+        assert_eq!(body("v[i]"), "(block => (index v i))");
+        assert_eq!(
+            body("v[i][j + 1].x = 2"),
+            "(block => (= (. (index (index v i) (+ j 1)) x) 2))"
+        );
+        assert_eq!(body("&mut v[0]"), "(block => (&mut (index v 0)))");
+        assert_eq!(
+            body("f()[0].len()"),
+            "(block => (method (index (call f) 0) len))"
+        );
+        assert_eq!(body("vec[]"), "(block => (vec))");
+        assert_eq!(
+            body("vec[1, a + 2,\n  vec[3],\n]"),
+            "(block => (vec 1 (+ a 2) (vec 3)))"
+        );
+        // `vec[` always starts a literal; `vec` alone is a name.
+        assert_eq!(body("vec[0][1]"), "(block => (index (vec 0) 1))");
+        assert_eq!(body("vec + 1"), "(block => (+ vec 1))");
+        // A `[` on the next line doesn't index.
+        assert_eq!(parse_str("fn f() {\n  v\n  [1]\n}").1, vec!["E0102"]);
+        assert_eq!(parse_str("fn f() { v[1 }").1, vec!["E0101"]);
     }
 
     #[test]

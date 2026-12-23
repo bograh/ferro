@@ -20,7 +20,7 @@ const STD_MEM_FNS: &str =
 
 /// The types `std.mem.take` works on (see `TyCtx::has_empty_value`), for
 /// hints.
-const TAKE_TYPES: &str = "on a `String`, leaving `\"\"` behind, and on an `Option`, leaving `None`";
+const TAKE_TYPES: &str = "on a `String`, leaving `\"\"` behind, on a `Vec`, leaving an empty vector, and on an `Option`, leaving `None`";
 
 /// See `Checker::place_mutability`.
 pub(crate) enum PlaceMut {
@@ -106,6 +106,8 @@ impl Checker<'_> {
                 self.t.tcx.intern(TyKind::Tuple(tys))
             }
             ExprKind::Try(a) => self.try_expr(e, *a),
+            ExprKind::Index(base, index) => self.index_expr(e, *base, *index),
+            ExprKind::VecLit(elems) => self.vec_lit(e, elems, expected),
             ExprKind::TupleField(base, index, index_span) => {
                 let base_ty = self.expr(*base);
                 let base_ty = self.t.tcx.auto_deref(base_ty);
@@ -362,7 +364,7 @@ impl Checker<'_> {
         Some(ty)
     }
 
-    fn operator_applies(&self, op: BinOp, ty: Ty) -> bool {
+    pub(crate) fn operator_applies(&self, op: BinOp, ty: Ty) -> bool {
         use BinOp::*;
         let kind = self.t.tcx.kind(ty);
         match op {
@@ -424,21 +426,23 @@ impl Checker<'_> {
     }
 
     /// Whether the place expression `e` may be assigned or mutably
-    /// borrowed. Places reached through references (`*r`, or a field
-    /// through auto-deref) are mutable only if every reference on the way
-    /// is `&mut`; otherwise the root variable decides.
+    /// borrowed. Places reached through references (`*r`, or a field or
+    /// an element through auto-deref) are mutable only if every reference
+    /// on the way is `&mut`; otherwise the root variable decides: the
+    /// elements of a vector belong to it, as its fields belong to a
+    /// struct.
     pub(crate) fn place_mutability(&self, e: ExprId) -> PlaceMut {
         match &self.m.expr(e).kind {
             ExprKind::Name(_) => match self.t.res.get(&e) {
                 Some(Res::Local(l)) => PlaceMut::Local(*l),
                 _ => PlaceMut::NotPlace,
             },
-            ExprKind::TupleField(base, _, _) | ExprKind::Field(base, _) => {
-                match self.t.tcx.deref_mutability(self.t.ty(*base)) {
-                    Some(mutable) => PlaceMut::BehindRef(mutable && !self.behind_shared(*base)),
-                    None => self.place_mutability(*base),
-                }
-            }
+            ExprKind::TupleField(base, _, _)
+            | ExprKind::Field(base, _)
+            | ExprKind::Index(base, _) => match self.t.tcx.deref_mutability(self.t.ty(*base)) {
+                Some(mutable) => PlaceMut::BehindRef(mutable && !self.behind_shared(*base)),
+                None => self.place_mutability(*base),
+            },
             ExprKind::Deref(base) => match self.t.tcx.pointee(self.t.ty(*base)) {
                 Some((_, mutable)) => PlaceMut::BehindRef(mutable && !self.behind_shared(*base)),
                 // A box's contents belong to the box.
@@ -459,16 +463,21 @@ impl Checker<'_> {
     }
 
     /// True for the expression forms that can name a place: `x`, `x.f`,
-    /// `x.0` and `*r`.
+    /// `x.0`, `*r` and `v[i]`.
     fn is_place_form(&self, e: ExprId) -> bool {
         matches!(
             self.m.expr(e).kind,
-            ExprKind::Name(_) | ExprKind::Field(..) | ExprKind::TupleField(..) | ExprKind::Deref(_)
+            ExprKind::Name(_)
+                | ExprKind::Field(..)
+                | ExprKind::TupleField(..)
+                | ExprKind::Deref(_)
+                | ExprKind::Index(..)
         )
     }
 
     /// A short description of a place for messages: `p`, `self.x`, `t.0`,
-    /// `*r`.
+    /// `*r`, `v[i]`. An index that isn't a name or a number is written
+    /// `_`.
     pub(crate) fn place_text(&self, e: ExprId) -> String {
         match &self.m.expr(e).kind {
             ExprKind::Name(sym) => self.name(*sym).to_string(),
@@ -477,13 +486,26 @@ impl Checker<'_> {
             }
             ExprKind::TupleField(base, i, _) => format!("{}.{i}", self.base_text(*base)),
             ExprKind::Deref(base) => format!("*{}", self.place_text(*base)),
+            ExprKind::Index(base, index) => {
+                format!("{}[{}]", self.base_text(*base), self.index_text(*index))
+            }
             _ => "this value".to_string(),
         }
     }
 
-    /// `place_text` of the base of a field access: `(*r).x` needs the
-    /// parentheses.
-    fn base_text(&self, base: ExprId) -> String {
+    /// An index as written in messages: a name or a number, or `_` for
+    /// anything else.
+    pub(crate) fn index_text(&self, index: ExprId) -> String {
+        match &self.m.expr(index).kind {
+            ExprKind::Name(sym) => self.name(*sym).to_string(),
+            ExprKind::Int(v) => v.to_string(),
+            _ => "_".to_string(),
+        }
+    }
+
+    /// `place_text` of the base of a field access or an index: `(*r).x`
+    /// needs the parentheses.
+    pub(crate) fn base_text(&self, base: ExprId) -> String {
         match self.m.expr(base).kind {
             ExprKind::Deref(_) => format!("({})", self.place_text(base)),
             _ => self.place_text(base),
@@ -498,9 +520,10 @@ impl Checker<'_> {
                 Some(Res::Local(l)) => Some(*l),
                 _ => None,
             },
-            ExprKind::Field(base, _) | ExprKind::TupleField(base, _, _) | ExprKind::Deref(base) => {
-                self.place_root(*base)
-            }
+            ExprKind::Field(base, _)
+            | ExprKind::TupleField(base, _, _)
+            | ExprKind::Deref(base)
+            | ExprKind::Index(base, _) => self.place_root(*base),
             _ => None,
         }
     }
@@ -1064,6 +1087,10 @@ impl Checker<'_> {
             self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
             return self.string_assoc_call(e, name, args);
         }
+        if self.is_builtin_name(recv, "Vec") {
+            self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
+            return self.vec_assoc_call(e, name, args, expected);
+        }
         if let Some(owner) = self.type_name_expr(recv) {
             // On an enum, a name that isn't an associated function is a
             // variant (and E0234 if it doesn't exist either).
@@ -1135,6 +1162,9 @@ impl Checker<'_> {
         if self_ty == Ty::STRING {
             return self.string_method(e, recv, name, args);
         }
+        if self.t.tcx.vec_elem(self_ty).is_some() {
+            return self.vec_method(e, recv, self_ty, name, args);
+        }
         self.check_args_only(args);
         let msg = format!(
             "no method named `{method}` found for type `{}`",
@@ -1146,7 +1176,7 @@ impl Checker<'_> {
 
     /// True if `e` is the name of the built-in type `name` (and not a
     /// variable called that): the `Box` of `Box.new(x)`.
-    fn is_builtin_name(&self, e: ExprId, name: &str) -> bool {
+    pub(crate) fn is_builtin_name(&self, e: ExprId, name: &str) -> bool {
         let ExprKind::Name(sym) = self.m.expr(e).kind else {
             return false;
         };

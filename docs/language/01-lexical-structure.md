@@ -61,6 +61,8 @@ else {
 
 String and character escapes: `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\'` and `\u{XXXX}` (1–6 hex digits giving a Unicode scalar value).
 
+`vec[a, b]` is a vector literal; see [Vectors](14-vectors.md). `vec` is not a keyword, but `vec` followed by `[` always starts a literal, so a variable named `vec` can't be indexed.
+
 A string literal is a value of type `String`; see [Strings](13-strings.md). The format string of `print`/`println`/`eprintln` and the message of `panic` must be literals.
 
 ## Keywords

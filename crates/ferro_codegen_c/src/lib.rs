@@ -9,8 +9,8 @@ mod types;
 
 use ferro_sema::BuiltinEnum;
 use types::{
-    box_inner_fn, box_new_fn, c_type, clone_value, drop_fn, empty_value, field_name, int_c_type,
-    variant_field_name, write_value,
+    box_inner_fn, box_new_fn, c_type, clone_value, drop_fn, empty_value, empty_vec, field_name,
+    int_c_type, variant_field_name, vec_fn, write_value,
 };
 
 pub struct CodegenOptions {
@@ -34,6 +34,7 @@ pub fn generate(m: &FirModule, file: &SourceFile, opts: &CodegenOptions) -> Stri
             f,
             file,
             out: &mut out,
+            span: Span::default(),
         }
         .emit();
     }
@@ -107,6 +108,9 @@ struct FnGen<'a> {
     f: &'a FirFn,
     file: &'a SourceFile,
     out: &'a mut String,
+    /// The span of the statement or call being emitted: where a bad index
+    /// in one of its places panics.
+    span: Span,
 }
 
 impl FnGen<'_> {
@@ -151,7 +155,8 @@ impl FnGen<'_> {
         c_string(&self.file.location(span.lo))
     }
 
-    /// The C lvalue for a place, e.g. `_3.f1.f0`.
+    /// The C lvalue for a place, e.g. `_3.f1.f0`. An element of a vector
+    /// is reached through its checked `_at` function.
     fn place(&self, p: &Place) -> String {
         let mut out = format!("_{}", p.local.0);
         let mut ty = self.f.local_ty(p.local);
@@ -163,6 +168,10 @@ impl FnGen<'_> {
                 Proj::Deref => out = format!("(*{out})"),
                 Proj::VariantField { variant, field } => {
                     let _ = write!(out, ".{}", variant_field_name(self.m, ty, *variant, *field));
+                }
+                Proj::Index(i) => {
+                    let at = vec_fn(self.m, ty, "at");
+                    out = format!("(*{at}(&{out}, _{}, {}))", i.0, self.loc(self.span));
                 }
             }
             ty = project_ty(&self.m.tcx, ty, *proj).expect("projection checked by validate");
@@ -246,6 +255,20 @@ impl FnGen<'_> {
                 )
             }
             Rvalue::Str(text) => format!("ferro_string_from({}, {})", c_string(text), text.len()),
+            Rvalue::Vec(ty, ops) if ops.is_empty() => empty_vec(self.m, *ty),
+            Rvalue::Vec(ty, ops) => {
+                let elem = self.m.tcx.vec_elem(*ty).expect("checked by validate");
+                let ops: Vec<String> = ops.iter().map(|o| self.operand(o)).collect();
+                // The array's length is spelled out: tcc rejects an
+                // unsized compound literal of structs.
+                let n = ops.len();
+                format!(
+                    "{}(({}[{n}]){{ {} }}, {n})",
+                    vec_fn(self.m, *ty, "from"),
+                    c_type(self.m, elem),
+                    ops.join(", "),
+                )
+            }
             Rvalue::Variant(ty, v, ops) => {
                 let c_ty = c_type(self.m, *ty);
                 if ops.is_empty() {
@@ -315,6 +338,7 @@ impl FnGen<'_> {
     }
 
     fn statement(&mut self, s: &Statement) {
+        self.span = s.span;
         match &s.kind {
             StatementKind::Assign(place, rv) => {
                 let rhs = self.rvalue(rv, s.span);
@@ -350,6 +374,14 @@ impl FnGen<'_> {
             StringMethod::Trim => format!("{dest} = ferro_string_trim({s});"),
             StringMethod::ToUpper => format!("{dest} = ferro_string_to_upper({s});"),
             StringMethod::ToLower => format!("{dest} = ferro_string_to_lower({s});"),
+            // The runtime fills in the vector's buffer, length and capacity.
+            StringMethod::Chars | StringMethod::SplitWhitespace => {
+                let f = match m {
+                    StringMethod::Chars => "ferro_string_chars",
+                    _ => "ferro_string_split_whitespace",
+                };
+                format!("{f}({s}, &{dest}.ptr, &{dest}.len, &{dest}.cap);")
+            }
             StringMethod::ParseInt | StringMethod::ParseFloat => {
                 // The runtime stores the value or the error message; either
                 // is wrapped in the `Result`.
@@ -365,6 +397,51 @@ impl FnGen<'_> {
                      else {dest} = (({result}){{ .tag = {err}, .u.v{err} = {{ ferro_e }} }}); }}"
                 )
             }
+        };
+        let _ = writeln!(self.out, "    {line}");
+    }
+
+    /// A call of the `Vec` method `m`. The first argument is a pointer to
+    /// the receiver; the rest of the methods are generated functions.
+    fn vec_call(&mut self, m: VecMethod, args: &[Operand], dest: &Place) {
+        let vec_ty = self
+            .m
+            .tcx
+            .deref_target(self.ty(&args[0]))
+            .expect("checked by validate");
+        let dest_ty = self.f.place_ty(&self.m.tcx, dest);
+        let args: Vec<String> = args.iter().map(|a| self.operand(a)).collect();
+        let dest = self.place(dest);
+        let loc = self.loc(self.span);
+        let f = |op: &str| vec_fn(self.m, vec_ty, op);
+        let v = &args[0];
+        let line = match m {
+            VecMethod::Len => format!("{dest} = (int64_t){v}->len;"),
+            VecMethod::IsEmpty => format!("{dest} = {v}->len == 0;"),
+            VecMethod::Push => format!("{}({v}, {}); {dest} = 0;", f("push"), args[1]),
+            VecMethod::Pop => {
+                let opt = c_type(self.m, dest_ty);
+                let (some, none) = (BuiltinEnum::SOME, BuiltinEnum::NONE);
+                format!(
+                    "if ({v}->len > 0) {{ {v}->len--; {dest} = (({opt}){{ .tag = {some}, .u.v{some} = {{ {v}->ptr[{v}->len] }} }}); }} \
+                     else {dest} = (({opt}){{ .tag = {none} }});"
+                )
+            }
+            VecMethod::Insert => format!(
+                "{}({v}, {}, {}, {loc}); {dest} = 0;",
+                f("insert"),
+                args[1],
+                args[2]
+            ),
+            VecMethod::Remove => format!("{dest} = {}({v}, {}, {loc});", f("remove"), args[1]),
+            VecMethod::Swap => format!(
+                "{}({v}, {}, {}, {loc}); {dest} = 0;",
+                f("swap"),
+                args[1],
+                args[2]
+            ),
+            VecMethod::Clear => format!("{}({v}); {dest} = 0;", f("clear")),
+            VecMethod::Contains => format!("{dest} = {}({v}, {});", f("contains"), args[1]),
         };
         let _ = writeln!(self.out, "    {line}");
     }
@@ -404,6 +481,7 @@ impl FnGen<'_> {
                 target,
                 span,
             } => {
+                self.span = *span;
                 match callee {
                     Callee::Fn(i) => {
                         let args: Vec<String> = args.iter().map(|a| self.operand(a)).collect();
@@ -483,6 +561,7 @@ impl FnGen<'_> {
                         let _ = writeln!(self.out, "    *{a} = {empty};");
                     }
                     Callee::String(sm) => self.string_call(*sm, args, dest),
+                    Callee::Vec(vm) => self.vec_call(*vm, args, dest),
                 }
                 if let Some(t) = target {
                     let _ = writeln!(self.out, "    goto bb{};", t.0);

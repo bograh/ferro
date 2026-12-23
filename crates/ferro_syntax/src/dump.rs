@@ -247,6 +247,14 @@ impl Dumper<'_> {
             }
             ExprKind::TupleField(base, index, _) => format!("(.{index} {})", self.expr(*base)),
             ExprKind::Try(a) => format!("(? {})", self.expr(*a)),
+            ExprKind::Index(base, index) => {
+                format!("(index {} {})", self.expr(*base), self.expr(*index))
+            }
+            ExprKind::VecLit(elems) => {
+                let mut parts = vec!["vec".to_string()];
+                parts.extend(elems.iter().map(|e| self.expr(*e)));
+                format!("({})", parts.join(" "))
+            }
             ExprKind::If(c, then, els) => match els {
                 Some(e) => format!(
                     "(if {} {} {})",

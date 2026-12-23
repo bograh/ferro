@@ -32,14 +32,13 @@ pub fn statement_effects(s: &Statement) -> Vec<Effect> {
     match &s.kind {
         StatementKind::Assign(place, rv) => {
             rvalue_effects(rv, &mut out);
-            out.push(write_effect(place));
+            write_effects(place, &mut out);
         }
         StatementKind::Consume(place) => out.push(Effect::Move(place.local)),
-        StatementKind::Drop { place, .. } => out.push(if place.proj.is_empty() {
-            Effect::Drop(place.local)
-        } else {
-            Effect::Use(place.local)
-        }),
+        StatementKind::Drop { place, .. } if place.proj.is_empty() => {
+            out.push(Effect::Drop(place.local))
+        }
+        StatementKind::Drop { place, .. } => use_effects(place, &mut out),
     }
     out
 }
@@ -54,7 +53,7 @@ pub fn terminator_effects(t: &Terminator) -> Vec<Effect> {
             for a in args {
                 operand_effect(a, &mut out);
             }
-            out.push(write_effect(dest));
+            write_effects(dest, &mut out);
         }
         Terminator::Goto(_) | Terminator::Return | Terminator::Unreachable => {}
     }
@@ -63,17 +62,24 @@ pub fn terminator_effects(t: &Terminator) -> Vec<Effect> {
 
 /// A write to `place`: initializes a whole local, or uses the local whose
 /// part it assigns.
-fn write_effect(place: &Place) -> Effect {
+fn write_effects(place: &Place, out: &mut Vec<Effect>) {
     if place.proj.is_empty() {
-        Effect::Init(place.local)
+        out.push(Effect::Init(place.local));
     } else {
-        Effect::Use(place.local)
+        use_effects(place, out);
     }
+}
+
+/// A read, borrow or partial write of `place`: uses its local, and the
+/// locals holding its indices.
+fn use_effects(place: &Place, out: &mut Vec<Effect>) {
+    out.extend(place.index_locals().map(Effect::Use));
+    out.push(Effect::Use(place.local));
 }
 
 fn operand_effect(op: &Operand, out: &mut Vec<Effect>) {
     match op {
-        Operand::Copy(p) => out.push(Effect::Use(p.local)),
+        Operand::Copy(p) => use_effects(p, out),
         Operand::Move(p) => out.push(Effect::Move(p.local)),
         Operand::Const(..) => {}
     }
@@ -90,14 +96,12 @@ fn rvalue_effects(rv: &Rvalue, out: &mut Vec<Effect>) {
             operand_effect(a, out);
             operand_effect(b, out);
         }
-        Rvalue::Aggregate(_, ops) | Rvalue::Variant(_, _, ops) => {
+        Rvalue::Aggregate(_, ops) | Rvalue::Variant(_, _, ops) | Rvalue::Vec(_, ops) => {
             for op in ops {
                 operand_effect(op, out);
             }
         }
-        Rvalue::Ref(_, p) | Rvalue::Discriminant(p) | Rvalue::Clone(p) => {
-            out.push(Effect::Use(p.local))
-        }
+        Rvalue::Ref(_, p) | Rvalue::Discriminant(p) | Rvalue::Clone(p) => use_effects(p, out),
         Rvalue::Str(_) => {}
     }
 }

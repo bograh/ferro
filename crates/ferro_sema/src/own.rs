@@ -140,7 +140,7 @@ impl Checker<'_> {
             | ExprKind::Field(a, _)
             | ExprKind::TupleField(a, _, _)
             | ExprKind::Try(a) => self.escapes_in(*a, false),
-            ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) => {
+            ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) | ExprKind::Index(a, b) => {
                 self.escapes_in(*a, false) | self.escapes_in(*b, false)
             }
             ExprKind::Call(_, args) if self.builtin_variant(e).is_some() => {
@@ -170,27 +170,16 @@ impl Checker<'_> {
                                 | MethodRes::MemReplace
                                 | MethodRes::MemTake
                                 | MethodRes::String(_)
+                                | MethodRes::Vec(_)
                         )
                     );
                 self.escapes_in(*recv, false) | self.escapes_in_all(args, is_call)
             }
             ExprKind::Tuple(elems) => {
-                let mut reported = false;
-                for &el in elems {
-                    if self.escapes_in(el, false) {
-                        reported = true;
-                    } else if self.t.tcx.contains_ref(self.t.ty(el)) {
-                        let msg = format!("this element is a `{}`", self.ty_name(self.t.ty(el)));
-                        let span = self.span(el);
-                        self.err(
-                            Diagnostic::error("E0310", "a tuple can't hold a reference")
-                                .primary(span, msg)
-                                .hint(ESCAPE_HINT),
-                        );
-                        reported = true;
-                    }
-                }
-                reported
+                self.escapes_in_elems(elems, "a tuple can't hold a reference")
+            }
+            ExprKind::VecLit(elems) => {
+                self.escapes_in_elems(elems, "a `Vec` can't hold a reference")
             }
             ExprKind::StructLit(_, fields) => fields
                 .iter()
@@ -259,6 +248,28 @@ impl Checker<'_> {
         reported
     }
 
+    /// The elements of a tuple or a vector literal, which must not hold
+    /// references (E0310 with message `msg`). Returns true if it reported
+    /// an error.
+    fn escapes_in_elems(&mut self, elems: &[ExprId], msg: &str) -> bool {
+        let mut reported = false;
+        for &el in elems {
+            if self.escapes_in(el, false) {
+                reported = true;
+            } else if self.t.tcx.contains_ref(self.t.ty(el)) {
+                let label = format!("this element is a `{}`", self.ty_name(self.t.ty(el)));
+                let span = self.span(el);
+                self.err(
+                    Diagnostic::error("E0310", msg.to_string())
+                        .primary(span, label)
+                        .hint(ESCAPE_HINT),
+                );
+                reported = true;
+            }
+        }
+        reported
+    }
+
     fn escapes_in_all(&mut self, es: &[ExprId], allowed: bool) -> bool {
         es.iter()
             .fold(false, |r, e| self.escapes_in(*e, allowed) | r)
@@ -316,10 +327,11 @@ impl Checker<'_> {
 
 /// Walks a function body and checks every expression in a *consuming*
 /// position: one whose value is moved if it isn't Copy. That's every
-/// position except `&` operands, field bases, `&self` receivers,
-/// `.clone()` receivers, `print` arguments, the string operands of `+`,
-/// `==` and `!=` (and the right side of `+=`), assignment targets and
-/// scrutinees (which move only if a pattern binds by value).
+/// position except `&` operands, field bases, indexed vectors, `&self`
+/// receivers, `.clone()` receivers, `print` arguments, the string
+/// operands of `+`, `==` and `!=` (and the right side of `+=`),
+/// assignment targets and scrutinees (which move only if a pattern binds
+/// by value).
 struct MoveCheck<'c, 'a> {
     cx: &'c mut Checker<'a>,
     /// The bindings of the arms whose guards are being checked.
@@ -416,6 +428,26 @@ impl MoveCheck<'_, '_> {
                 }
                 _ => return,
             },
+            ExprKind::Index(base, index) => {
+                let can_change = !matches!(self.cx.place_mutability(e), PlaceMut::BehindRef(false));
+                let hint = if suggest_ref_match || !can_change {
+                    borrow_hint(&text, suggest_ref_match)
+                } else {
+                    format!(
+                        "copy it with `{text}.clone()`, {}, or remove it from the vector with `{}.remove({})`",
+                        swap_out(&format!("&mut {text}"), takes),
+                        self.cx.base_text(*base),
+                        self.cx.index_text(*index)
+                    )
+                };
+                Diagnostic::error(
+                    "E0306",
+                    format!("cannot move out of `{text}`, an element of a vector"),
+                )
+                .primary(span, format!("moves a `{ty}` out of a vector"))
+                .note("the element would leave a hole in the vector")
+                .hint(hint)
+            }
             ExprKind::Field(base, _) | ExprKind::TupleField(base, _, _) | ExprKind::Deref(base) => {
                 if self.through_ref(e) {
                     let msg = format!("cannot move out of `{text}`, which is behind a reference");
@@ -484,13 +516,14 @@ impl MoveCheck<'_, '_> {
         self.cx.err(d);
     }
 
-    /// Whether the place `e` is part of a variable (`p.a.0`), rather than
-    /// of a temporary (`f().0`).
+    /// Whether the place `e` is part of a variable (`p.a.0`, `v[i]`),
+    /// rather than of a temporary (`f().0`).
     fn rooted_in_variable(&self, e: ExprId) -> bool {
         match &self.cx.m.expr(e).kind {
-            ExprKind::Field(base, _) | ExprKind::TupleField(base, _, _) | ExprKind::Deref(base) => {
-                self.rooted_in_variable(*base)
-            }
+            ExprKind::Field(base, _)
+            | ExprKind::TupleField(base, _, _)
+            | ExprKind::Deref(base)
+            | ExprKind::Index(base, _) => self.rooted_in_variable(*base),
             ExprKind::Name(_) => !self.cx.t.variant.contains_key(&e),
             _ => false,
         }
@@ -501,7 +534,9 @@ impl MoveCheck<'_, '_> {
     /// one doesn't count.
     fn through_ref(&self, e: ExprId) -> bool {
         match &self.cx.m.expr(e).kind {
-            ExprKind::Field(base, _) | ExprKind::TupleField(base, _, _) => {
+            ExprKind::Field(base, _)
+            | ExprKind::TupleField(base, _, _)
+            | ExprKind::Index(base, _) => {
                 let tcx = &self.cx.t.tcx;
                 tcx.deref_mutability(self.cx.t.ty(*base)).is_some() || self.through_ref(*base)
             }
@@ -547,6 +582,10 @@ impl MoveCheck<'_, '_> {
             | ExprKind::Deref(a)
             | ExprKind::Field(a, _)
             | ExprKind::TupleField(a, _, _) => self.visit(*a),
+            ExprKind::Index(a, index) => {
+                self.visit(*a);
+                self.consumed(*index);
+            }
             // `?` takes its operand apart, like a moving `match`.
             ExprKind::Unary(_, a) | ExprKind::Try(a) => self.consumed(*a),
             ExprKind::Binary(_, a, b) => {
@@ -589,7 +628,7 @@ impl MoveCheck<'_, '_> {
                     self.consumed(a);
                 }
             }
-            ExprKind::Tuple(elems) => {
+            ExprKind::Tuple(elems) | ExprKind::VecLit(elems) => {
                 for &el in elems {
                     self.consumed(el);
                 }

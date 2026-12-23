@@ -74,6 +74,8 @@ Strings inside other values print with `{:?}`: `Some("x")`, `Person { name: "Ada
 | `push_str(s: &String)` | `&mut self` | `()`: appends a copy of `s` |
 | `trim()` | `&self` | a new `String` without leading and trailing whitespace |
 | `to_upper()`, `to_lower()` | `&self` | a new `String` with ASCII letters changed |
+| `chars()` | `&self` | `Vec[char]`: the characters (Unicode scalar values), in order |
+| `split_whitespace()` | `&self` | `Vec[String]`: the pieces between runs of whitespace, without empty ones |
 | `parse_int()` | `&self` | `Result[int, String]` |
 | `parse_float()` | `&self` | `Result[f64, String]` |
 
@@ -87,7 +89,8 @@ println("[{}] [{}] {}", s.trim(), s.to_upper(), s.len())   // [Ferro !] [  FERRO
 - **`trim`** removes Unicode whitespace, as Rust's does: spaces, tabs, newlines, and characters such as U+00A0 and U+3000.
 - **`to_upper` and `to_lower` are ASCII-only.** `"é".to_upper()` is `"é"`. Full Unicode case mapping is *planned*.
 - **Aliasing.** `s.push_str(&s)` is E0303: `s` would be changed while it is read. Append a copy instead: `s.push_str(&s.clone())`, or `s += s`, which reads the right side first.
-- **Other methods** are E0225. `chars()` and `split_whitespace()` are *planned*, together with `Vec`.
+- **`chars` and `split_whitespace`** return new [vectors](14-vectors.md); the string is unchanged. `"héllo".chars()` is `['h', 'é', 'l', 'l', 'o']`, five `char`s for six bytes. `split_whitespace` splits on the same Unicode whitespace as `trim`, so `" a  b\tc ".split_whitespace()` is `["a", "b", "c"]`, and a string of only whitespace gives an empty vector.
+- **Other methods** are E0225.
 
 ### `parse_int` and `parse_float`
 
@@ -122,7 +125,7 @@ fn main() {
 `String` is not Copy. Everything in [chapter 10](10-ownership.md) applies:
 
 - **Moves.** `let t = s` moves `s`, and using `s` afterwards is E0301. Passing a string to a function that takes `String`, or putting it into a struct, enum, `Option` or box, moves it as well.
-- **Fields.** A string can't be moved out of a field (`p.name`, E0306) or out of a reference (`*r`, E0305). Borrow it (`&p.name`), clone it (`p.name.clone()`), or take it out and leave an empty string behind with `std.mem.take(&mut p.name)`.
+- **Fields and elements.** A string can't be moved out of a field (`p.name`, E0306), out of a vector (`v[0]`, E0306) or out of a reference (`*r`, E0305). Borrow it (`&p.name`), clone it (`p.name.clone()`), or take it out and leave an empty string behind with `std.mem.take(&mut p.name)`.
 - **`.clone()`** makes a deep copy. Changing the copy doesn't change the original.
 - **Drops.** A string frees its text when it is dropped: at the end of its scope, when it is overwritten (`s = "new"` frees the old text), or with the value that holds it.
 
@@ -134,6 +137,7 @@ fn main() {
 |---|---|
 | `String` | `""` |
 | `Option[T]` | `None` |
+| `Vec[T]` | an empty vector |
 
 ```ferro
 var title = "Dr"
@@ -145,11 +149,10 @@ let out = std.mem.take(&mut slot)
 println("{:?} {:?}", slot, out)      // None Some("full")
 ```
 
-It is the shortest way to move a string out of a field or through a `&mut` reference. On any other type it is E0240: use [`std.mem.replace`](10-ownership.md#swapping-and-replacing-values) and choose the value to leave behind. The argument must be a `&mut` (E0202) to a place that may change (E0302), like the first argument of `std.mem.replace`. `Vec` will have an empty value too (*planned*).
+It is the shortest way to move a string out of a field or through a `&mut` reference. On any other type it is E0240: use [`std.mem.replace`](10-ownership.md#swapping-and-replacing-values) and choose the value to leave behind. The argument must be a `&mut` (E0202) to a place that may change (E0302), like the first argument of `std.mem.replace`. It works on [vector elements](14-vectors.md#elements-cant-be-moved-out) too: `std.mem.take(&mut names[0])`.
 
 ## Planned
 
-- `chars()` and `split_whitespace()`, which return a `Vec` (next in Plan 4).
 - Ordering (`<`, `>`, ...) and string literals as patterns in `match` (today E0101; use a guard such as `s if s == "stop"`).
 - Unicode case mapping in `to_upper` and `to_lower`.
 - Keeping literals in static memory until they are changed.

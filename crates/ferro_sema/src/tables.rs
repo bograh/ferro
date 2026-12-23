@@ -86,6 +86,11 @@ pub enum MethodRes {
     /// A method of `String`. The receiver is borrowed (through any
     /// references and boxes) as the method says.
     String(StringMethod),
+    /// `Vec.new()`: an empty vector.
+    VecNew,
+    /// A method of `Vec`. The receiver is borrowed (through any
+    /// references and boxes) as the method says.
+    Vec(VecMethod),
     /// `o.is_some()`, `o.is_none()`, `r.is_ok()` or `r.is_err()`: whether
     /// the receiver, borrowed through any references and boxes, holds the
     /// variant with this index.
@@ -124,10 +129,15 @@ pub enum StringMethod {
     ParseInt,
     /// `parse_float() -> Result[f64, String]`
     ParseFloat,
+    /// `chars() -> Vec[char]`: the characters, in order.
+    Chars,
+    /// `split_whitespace() -> Vec[String]`: the words between runs of
+    /// whitespace, without empty ones.
+    SplitWhitespace,
 }
 
 impl StringMethod {
-    pub const ALL: [StringMethod; 9] = [
+    pub const ALL: [StringMethod; 11] = [
         StringMethod::Len,
         StringMethod::IsEmpty,
         StringMethod::Push,
@@ -137,6 +147,8 @@ impl StringMethod {
         StringMethod::ToLower,
         StringMethod::ParseInt,
         StringMethod::ParseFloat,
+        StringMethod::Chars,
+        StringMethod::SplitWhitespace,
     ];
 
     pub fn name(self) -> &'static str {
@@ -150,6 +162,8 @@ impl StringMethod {
             StringMethod::ToLower => "to_lower",
             StringMethod::ParseInt => "parse_int",
             StringMethod::ParseFloat => "parse_float",
+            StringMethod::Chars => "chars",
+            StringMethod::SplitWhitespace => "split_whitespace",
         }
     }
 
@@ -163,6 +177,74 @@ impl StringMethod {
         match self {
             StringMethod::Push | StringMethod::PushStr => ReceiverKind::RefMut,
             _ => ReceiverKind::Ref,
+        }
+    }
+}
+
+/// The methods of `Vec[T]`. Each borrows its receiver. An index out of
+/// range panics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VecMethod {
+    /// `len() -> int`
+    Len,
+    /// `is_empty() -> bool`
+    IsEmpty,
+    /// `push(x: T)`: moves `x` in at the end.
+    Push,
+    /// `pop() -> Option[T]`: moves the last element out, if there is one.
+    Pop,
+    /// `insert(i: int, x: T)`: moves `x` in at index `i`, shifting the
+    /// elements from `i` on one place up. `i` may be the length.
+    Insert,
+    /// `remove(i: int) -> T`: moves the element at `i` out, shifting the
+    /// ones after it down.
+    Remove,
+    /// `swap(i: int, j: int)`: exchanges two elements.
+    Swap,
+    /// `clear()`: drops every element.
+    Clear,
+    /// `contains(x: &T) -> bool`: whether an element is `==` to `x`. Only
+    /// for element types that have `==`.
+    Contains,
+}
+
+impl VecMethod {
+    pub const ALL: [VecMethod; 9] = [
+        VecMethod::Len,
+        VecMethod::IsEmpty,
+        VecMethod::Push,
+        VecMethod::Pop,
+        VecMethod::Insert,
+        VecMethod::Remove,
+        VecMethod::Swap,
+        VecMethod::Clear,
+        VecMethod::Contains,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            VecMethod::Len => "len",
+            VecMethod::IsEmpty => "is_empty",
+            VecMethod::Push => "push",
+            VecMethod::Pop => "pop",
+            VecMethod::Insert => "insert",
+            VecMethod::Remove => "remove",
+            VecMethod::Swap => "swap",
+            VecMethod::Clear => "clear",
+            VecMethod::Contains => "contains",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<VecMethod> {
+        VecMethod::ALL.into_iter().find(|m| m.name() == name)
+    }
+
+    /// `&self` for the methods that only look at the vector, `&mut self`
+    /// for the others.
+    pub fn receiver(self) -> ReceiverKind {
+        match self {
+            VecMethod::Len | VecMethod::IsEmpty | VecMethod::Contains => ReceiverKind::Ref,
+            _ => ReceiverKind::RefMut,
         }
     }
 }

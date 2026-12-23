@@ -10,8 +10,14 @@
 //! assignment's right side, a call argument, ...) moves it if its type
 //! isn't Copy (`Operand::Move`); sema has checked that such a place is a
 //! whole variable. `print` arguments, the string operands of `+`, `==`
-//! and `!=`, `&` operands, field bases, `&self` receivers and scrutinees
-//! are read without moving.
+//! and `!=`, `&` operands, field bases, indexed vectors, `&self`
+//! receivers and scrutinees are read without moving.
+//!
+//! `v[i]` is a place with an `Index` projection; its index is computed
+//! into a temporary first. Codegen checks the index wherever the place is
+//! used, and a bad one panics at the location of the statement using it,
+//! so lowering reads an element that is an operand into a temporary
+//! right away, with the indexing expression's span.
 //!
 //! Lowering keeps a stack of *drop scopes*: a function's parameters, the
 //! variables of each block, match arm and `if let`/`while let`, and the
@@ -35,6 +41,7 @@ use crate::fir::*;
 mod option;
 mod pat;
 mod string;
+mod vec;
 
 pub fn lower_module(m: &Module, t: &Tables, interner: &Interner) -> FirModule {
     let fns = (0..t.fns.len())
@@ -318,16 +325,17 @@ impl<'a> FnLowerer<'a> {
 
     // ----- operands and places -------------------------------------------
 
-    /// True for expressions that name a memory location: `x`, `x.0`.
+    /// True for expressions that name a memory location: `x`, `x.0`,
+    /// `v[i]`.
     fn is_place_expr(&self, e: ExprId) -> bool {
         if self.t.variant.contains_key(&e) {
             return false;
         }
         match &self.m.expr(e).kind {
             ExprKind::Name(_) => true,
-            ExprKind::TupleField(base, _, _) | ExprKind::Field(base, _) => {
-                self.is_place_expr(*base)
-            }
+            ExprKind::TupleField(base, _, _)
+            | ExprKind::Field(base, _)
+            | ExprKind::Index(base, _) => self.is_place_expr(*base),
             // What a reference points to is a place, wherever the
             // reference came from.
             ExprKind::Deref(_) => true,
@@ -355,7 +363,25 @@ impl<'a> FnLowerer<'a> {
                 self.deref_place_of(*base).project(Proj::Field(index))
             }
             ExprKind::Deref(base) => self.place_of(*base).project(Proj::Deref),
+            ExprKind::Index(base, index) => {
+                let vec = self.deref_place_of(*base);
+                let i = self.temp(Ty::I64);
+                self.lower_into(&i, *index);
+                vec.project(Proj::Index(i.local))
+            }
             _ => self.temp_of(e),
+        }
+    }
+
+    /// The span for a statement that uses `place`, the place of `e`, from
+    /// an expression with span `span`: `e`'s own, if the place has an
+    /// index, so that a bad index panics at the indexing expression
+    /// (`&v[9]` at `v[9]`, not at the `&`).
+    fn place_span(&self, place: &Place, e: ExprId, span: Span) -> Span {
+        if place.index_locals().next().is_some() {
+            self.m.expr(e).span
+        } else {
+            span
         }
     }
 
@@ -424,6 +450,13 @@ impl<'a> FnLowerer<'a> {
             },
             _ => {
                 let place = self.place_of(e);
+                if self.t.tcx.is_copy(ty) && place.index_locals().next().is_some() {
+                    // Read the element now, so a bad index panics here.
+                    let tmp = self.temp(ty);
+                    let span = self.m.expr(e).span;
+                    self.assign(&tmp, Rvalue::Use(Operand::Copy(place)), span);
+                    return Operand::Copy(tmp);
+                }
                 self.read(place, ty)
             }
         }
@@ -472,6 +505,10 @@ impl<'a> FnLowerer<'a> {
             ExprKind::Ref(_, a) => self.place_of(a),
             _ => self.place_of(e).project(Proj::Deref),
         };
+        let span = match self.m.expr(e).kind {
+            ExprKind::Ref(_, a) => self.place_span(&place, a, span),
+            _ => span,
+        };
         let place = (0..c.boxes).fold(place, |p, _| p.project(Proj::Deref));
         let (_, mutable) = self.t.tcx.pointee(c.to).expect("coerced to a reference");
         let tmp = self.temp(c.to);
@@ -516,17 +553,31 @@ impl<'a> FnLowerer<'a> {
             | ExprKind::Float(_)
             | ExprKind::Char(_)
             | ExprKind::Bool(_)
-            | ExprKind::Unit
-            | ExprKind::Name(_)
+            | ExprKind::Unit => {
+                let op = self.operand(e);
+                self.assign(dest, Rvalue::Use(op), span);
+            }
+            ExprKind::Name(_)
             | ExprKind::TupleField(..)
             | ExprKind::Field(..)
-            | ExprKind::Deref(_) => {
-                let op = self.operand(e);
+            | ExprKind::Deref(_)
+            | ExprKind::Index(..) => {
+                let place = self.place_of(e);
+                let op = self.read(place, self.t.ty(e));
                 self.assign(dest, Rvalue::Use(op), span);
             }
             ExprKind::Ref(mutable, a) => {
                 let place = self.place_of(*a);
+                let span = self.place_span(&place, *a, span);
                 self.assign(dest, Rvalue::Ref(*mutable, place), span);
+            }
+            ExprKind::VecLit(elems) => {
+                let ops = self.operands(elems);
+                let ty = self.t.ty(e);
+                // `vec[return 1]` never makes a vector.
+                if ty != Ty::NEVER {
+                    self.assign(dest, Rvalue::Vec(ty, ops), span);
+                }
             }
             ExprKind::Unary(ast::UnOp::Neg, a)
                 if matches!(self.m.expr(*a).kind, ExprKind::Int(_) | ExprKind::Float(_)) =>
@@ -594,6 +645,8 @@ impl<'a> FnLowerer<'a> {
                 }
                 MethodRes::StringNew => self.assign(dest, Rvalue::Str(String::new()), span),
                 MethodRes::String(m) => self.lower_string_method(dest, m, *recv, args, span),
+                MethodRes::VecNew => self.assign(dest, Rvalue::Vec(self.t.ty(e), vec![]), span),
+                MethodRes::Vec(m) => self.lower_vec_method(dest, m, *recv, args, span),
                 MethodRes::BoxInner => {
                     if self.t.tcx.box_inner(self.t.ty(args[0])).is_none() {
                         // `Box.into_inner(return)`: nothing to unbox.
