@@ -1,0 +1,221 @@
+// The `?` operator: chains of `?` on `Option` and `Result`, early returns
+// that drop the boxes alive at that point (checked by the sanitizers),
+// `?` in loops, in match arms and guards and in `while let`, on values
+// that hold boxes, and the order in which operands are evaluated.
+type Point struct {
+    x: int
+    y: int
+}
+
+type Fail enum {
+    Negative(at: int)
+    TooBig(at: int, limit: Box[int])
+}
+
+fn step(n: int) -> Option[int] {
+    if n > 0 {
+        Some(n - 1)
+    } else {
+        None
+    }
+}
+
+// Each `?` that fails returns `None` at once.
+fn down3(n: int) -> Option[int] {
+    let a = step(n)?
+    let b = step(a)?
+    step(b)
+}
+
+fn trace(label: char, v: Option[int]) -> Option[int] {
+    println("eval {}", label)
+    v
+}
+
+// `?` applies to the call result; the operands are evaluated left to
+// right, and a failure stops the rest.
+fn add(a: Option[int], b: Option[int]) -> Option[int] {
+    Some(trace('a', a)? + trace('b', b)?)
+}
+
+// Boxes made before a failing `?` are dropped by the early return; those
+// after it are never made.
+fn boxed_sum(a: Option[int], b: Option[int]) -> Option[Box[Point]] {
+    let first = Box.new(Point { x: 1, y: 1 })
+    let x = a?
+    let second = Box.new(Point { x: x, y: x })
+    let y = b?
+    Some(Box.new(Point { x: first.x + second.x + y, y: first.y + second.y }))
+}
+
+fn check(n: int) -> Result[int, Fail] {
+    if n < 0 {
+        Err(Fail.Negative(n))
+    } else if n > 10 {
+        Err(Fail.TooBig(n, Box.new(10)))
+    } else {
+        Ok(n)
+    }
+}
+
+// The error, with the box it holds, is moved into the result.
+fn total(values: (int, int, int)) -> Result[int, Fail] {
+    let held = Box.new(values.0)
+    let a = check(values.0)?
+    let b = check(values.1)?
+    let c = check(values.2)?
+    Ok(a + b + c + *held - values.0)
+}
+
+fn show(r: Result[int, Fail]) {
+    match r {
+        Ok(v) => println("ok {}", v)
+        Err(Fail.Negative(at)) => println("negative {}", at)
+        Err(Fail.TooBig(at, limit)) => println("{} is over {}", at, *limit)
+    }
+}
+
+// `?` inside a loop: the loop's boxes and the function's are dropped on
+// the way out.
+fn sum_steps(start: int, times: int) -> Option[int] {
+    let outer = Box.new(0)
+    var n = start
+    var total = *outer
+    var i = 0
+    while i < times {
+        let inner = Box.new(i)
+        n = step(n)?
+        total += n + *inner - i
+        i += 1
+    }
+    Some(total)
+}
+
+// `?` in a `loop` with `break`, and in a `match` arm.
+fn first_multiple_of_3(start: int) -> Option[int] {
+    var n = start
+    let found = loop {
+        let k = Box.new(n)
+        if *k > 0 && *k % 3 == 0 {
+            break *k
+        }
+        n = step(n)?
+    }
+    Some(found)
+}
+
+fn pick(o: Option[Option[int]]) -> Option[int] {
+    let v = match o {
+        Some(inner) => inner?
+        None => 0
+    }
+    Some(v * 10)
+}
+
+// `?` in a guard: the arm's bindings still belong to the scrutinee, which
+// the early return drops once.
+fn in_guard(o: Option[Box[int]]) -> Option[int] {
+    let keep = Box.new(100)
+    let r = match o {
+        Some(b) if step(*b)? > 1 => *b + *keep
+        Some(b) => -*b
+        None => 0
+    }
+    Some(r)
+}
+
+// `?` in a `while let` body, on a value built from the binding.
+fn halvings(start: int) -> Option[int] {
+    var o = Some(Box.new(start))
+    var n = 0
+    while let Some(b) = o {
+        n += 1
+        o = if *b > 1 {
+            Some(Box.new(half(*b)?))
+        } else {
+            None
+        }
+    }
+    Some(n)
+}
+
+fn half(n: int) -> Option[int] {
+    if n % 2 == 0 {
+        Some(n / 2)
+    } else {
+        None
+    }
+}
+
+// The operand of `?` can be a value that holds a box: on success the box
+// moves out; on failure it moves into the returned error.
+fn unbox(r: Result[Box[int], Box[int]]) -> Result[int, Box[int]] {
+    let b = r?
+    Ok(*b + 1)
+}
+
+// `?` on a variable moves it; a conditional `?` moves it on one path.
+fn maybe_take(flag: bool, o: Option[Box[int]]) -> Option[int] {
+    var got = 0
+    if flag {
+        got = *o?
+    }
+    Some(got)
+}
+
+fn main() {
+    println("{:?} {:?} {:?}", down3(5), down3(2), down3(0))
+    println("{:?}", add(Some(1), Some(2)))
+    println("{:?}", add(None, Some(2)))
+    println("{:?}", add(Some(1), None))
+    println("{:?}", boxed_sum(Some(2), Some(3)))
+    println("{:?}", boxed_sum(None, Some(3)))
+    println("{:?}", boxed_sum(Some(2), None))
+    show(total((1, 2, 3)))
+    show(total((1, -2, 3)))
+    show(total((1, 2, 30)))
+    println("{:?} {:?}", sum_steps(5, 3), sum_steps(2, 3))
+    println(
+        "{:?} {:?} {:?}",
+        first_multiple_of_3(7),
+        first_multiple_of_3(4),
+        first_multiple_of_3(2)
+    )
+    println("{:?} {:?} {:?}", pick(Some(Some(4))), pick(Some(None)), pick(None))
+    println("{:?} {:?}", unbox(Ok(Box.new(1))), unbox(Err(Box.new(2))))
+    println("{:?} {:?}", maybe_take(true, Some(Box.new(8))), maybe_take(false, Some(Box.new(9))))
+    println("{:?}", maybe_take(true, None))
+    println(
+        "{:?} {:?} {:?} {:?}",
+        in_guard(Some(Box.new(8))),
+        in_guard(Some(Box.new(0))),
+        in_guard(Some(Box.new(2))),
+        in_guard(None)
+    )
+    println("{:?} {:?}", halvings(8), halvings(6))
+}
+
+// expect:
+// Some(2) None None
+// eval a
+// eval b
+// Some(3)
+// eval a
+// None
+// eval a
+// eval b
+// None
+// Some(Point { x: 6, y: 3 })
+// None
+// None
+// ok 6
+// negative -2
+// 30 is over 10
+// Some(9) None
+// Some(6) Some(3) None
+// Some(40) None Some(0)
+// Ok(2) Err(2)
+// Some(8) Some(0)
+// None
+// Some(108) None Some(-2) Some(0)
+// Some(4) None

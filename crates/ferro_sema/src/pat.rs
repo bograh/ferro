@@ -9,7 +9,7 @@ use ferro_syntax::ast::*;
 
 use crate::check::{Checker, LoopCx, LoopKind};
 use crate::exhaust::{self, Ctor, DPat};
-use crate::{LocalId, Ty, TyKind};
+use crate::{BuiltinEnum, LocalId, Ty, TyKind};
 
 /// How a binding captures the value it matches. Matching a structural
 /// pattern against a reference looks through the reference, and bindings
@@ -69,6 +69,13 @@ impl Checker<'_> {
             PatKind::Binding(name) => match unit_variant {
                 Some(vi) => self.variant_pat(p, ty, vi, None, span, mode, mutable, b),
                 None => {
+                    // `Some`, `None`, `Ok` and `Err` are never bindings.
+                    if BuiltinEnum::of_variant(name.sym).is_some() {
+                        let what = format!("variant `{}`", self.name(name.sym));
+                        self.pat_mismatch(span, ty, &what);
+                        self.bind_names_as_error(p, mutable, b);
+                        return;
+                    }
                     // Matching an enum, a name that is a variant of another
                     // enum is almost certainly not meant as a catch-all
                     // binding. Against any other type it is just a name.
@@ -77,14 +84,11 @@ impl Checker<'_> {
                         .tcx
                         .adt_of(self.t.tcx.strip_refs(ty))
                         .is_some_and(|(_, d)| d.is_enum());
-                    if let Some(def) = self
-                        .t
-                        .tcx
-                        .adts
-                        .iter()
-                        .find(|d| scrut_is_enum && d.variant_index(name.sym).is_some())
-                    {
-                        let what = format!("variant `{}.{}`", def.name, self.name(name.sym));
+                    if let Some((def, vi)) = self.t.tcx.adts.iter().find_map(|d| {
+                        let vi = d.variant_index(name.sym).filter(|_| scrut_is_enum)?;
+                        Some((d, vi as u32))
+                    }) {
+                        let what = format!("variant `{}`", def.variant_path(vi));
                         self.pat_mismatch(span, ty, &what);
                         self.bind_names_as_error(p, mutable, b);
                         return;
@@ -97,11 +101,7 @@ impl Checker<'_> {
                         && let Some(vi) = self.variant_of(self.t.tcx.auto_deref(boxed), name.sym)
                     {
                         let (_, def) = self.t.tcx.adt_of(self.t.tcx.auto_deref(boxed)).unwrap();
-                        let what = format!(
-                            "variant `{}.{}`",
-                            def.name,
-                            def.variants()[vi as usize].name
-                        );
+                        let what = format!("variant `{}`", def.variant_path(vi));
                         self.pat_mismatch(span, ty, &what);
                         self.bind_names_as_error(p, mutable, b);
                         return;
@@ -168,7 +168,11 @@ impl Checker<'_> {
                     }
                 }
                 let Some(vi) = self.variant_of(ty, name.sym) else {
-                    if self.t.tcx.adt_of(ty).is_some_and(|(_, d)| d.is_enum()) {
+                    let is_enum = self.t.tcx.adt_of(ty).is_some_and(|(_, d)| d.is_enum());
+                    if enum_name.is_none() && BuiltinEnum::of_variant(name.sym).is_some() {
+                        let what = format!("variant `{}`", self.name(name.sym));
+                        self.pat_mismatch(span, ty, &what);
+                    } else if is_enum {
                         let msg = format!(
                             "no variant named `{}` in enum `{}`",
                             self.name(name.sym),
@@ -370,14 +374,16 @@ impl Checker<'_> {
     ) {
         self.t.pat_variant.insert(p, vi);
         let def = self.t.tcx.adt_of(ty).unwrap().1;
-        let variant = &def.variants()[vi as usize];
-        let field_tys: Vec<Ty> = variant.fields.iter().map(|f| f.ty).collect();
+        let field_tys: Vec<Ty> = def.variants()[vi as usize]
+            .fields
+            .iter()
+            .map(|f| f.ty)
+            .collect();
         let args = args.unwrap_or(&[]);
         if args.len() != field_tys.len() {
             let msg = format!(
-                "variant `{}.{}` has {} field(s), but the pattern has {}",
-                def.name,
-                variant.name,
+                "variant `{}` has {} field(s), but the pattern has {}",
+                def.variant_path(vi),
                 field_tys.len(),
                 args.len()
             );

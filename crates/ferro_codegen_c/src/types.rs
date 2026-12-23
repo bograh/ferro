@@ -21,7 +21,12 @@ pub(crate) fn c_type(m: &FirModule, ty: Ty) -> String {
         TyKind::Char => "uint32_t".to_string(),
         TyKind::Unit | TyKind::Never | TyKind::Error => "ferro_unit".to_string(),
         TyKind::Tuple(_) => format!("ferro_tup{}", ty.0),
-        TyKind::Adt(id) => format!("ferro_adt{}_{}", id.0, m.tcx.adt(*id).name),
+        // `Option[i64]` is `ferro_adt3_Option`: the id tells instances apart.
+        TyKind::Adt(id) => {
+            let name = &m.tcx.adt(*id).name;
+            let base = name.split('[').next().unwrap_or(name);
+            format!("ferro_adt{}_{base}", id.0)
+        }
         TyKind::Ref(_, inner) | TyKind::Box(inner) => format!("{} *", c_type(m, *inner)),
     }
 }

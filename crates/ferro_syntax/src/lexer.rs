@@ -479,7 +479,8 @@ mod tests {
         assert_eq!(ok("\n\na"), vec![ident(0), Eof]);
     }
 
+    /// The identifier token of the `n`-th name the source interns.
     fn ident(n: u32) -> TokenKind {
-        Ident(crate::Symbol(n))
+        Ident(crate::Symbol(crate::Symbol::PREDEFINED + n))
     }
 }

@@ -14,9 +14,9 @@ mod alias;
 use ferro_diag::Diagnostic;
 use ferro_syntax::ast::*;
 
-use crate::check::Checker;
+use crate::check::{Checker, Generic};
 use crate::expr::PlaceMut;
-use crate::{Builtin, LocalId, MethodRes, Res, Ty, TyKind};
+use crate::{Builtin, BuiltinEnum, LocalId, MethodRes, Res, Ty, TyKind};
 
 /// Where a type is written, for the E0310 checks.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -68,10 +68,14 @@ impl Checker<'_> {
                 }
                 ok
             }
-            TypeExprKind::Generic(_, args) => {
+            TypeExprKind::Generic(name, args) => {
+                let what = match Generic::named(self.name(name.sym)) {
+                    Some(g) => format!("{} can't hold a reference", g.a_value()),
+                    None => "a type argument can't be a reference".to_string(),
+                };
                 let mut ok = true;
                 for a in args {
-                    ok &= self.reject_ref_types(a, "a box can't hold a reference");
+                    ok &= self.reject_ref_types(a, &what);
                 }
                 ok
             }
@@ -134,9 +138,13 @@ impl Checker<'_> {
             ExprKind::Unary(_, a)
             | ExprKind::Deref(a)
             | ExprKind::Field(a, _)
-            | ExprKind::TupleField(a, _, _) => self.escapes_in(*a, false),
+            | ExprKind::TupleField(a, _, _)
+            | ExprKind::Try(a) => self.escapes_in(*a, false),
             ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) => {
                 self.escapes_in(*a, false) | self.escapes_in(*b, false)
+            }
+            ExprKind::Call(_, args) if self.builtin_variant(e).is_some() => {
+                self.escapes_in_payload(e, args)
             }
             ExprKind::Call(callee, args) => {
                 let is_call = !self.t.variant.contains_key(&e)
@@ -216,6 +224,37 @@ impl Checker<'_> {
                 v.is_some_and(|v| self.escapes_in(v, false))
             }
         }
+    }
+
+    /// The built-in enum that the expression `e` builds a variant of
+    /// (`Some(x)`, `Ok(x)`, `Err(x)`), if any.
+    fn builtin_variant(&self, e: ExprId) -> Option<BuiltinEnum> {
+        let &(ty, _) = self.t.variant.get(&e)?;
+        self.t.tcx.builtin_enum_of(ty)
+    }
+
+    /// The argument of `Some`, `Ok` or `Err` (the expression `e`), which
+    /// must not hold a reference, as a tuple element must not. `Some(r)`
+    /// would make an `Option[&T]`. Returns true if it reported an error.
+    fn escapes_in_payload(&mut self, e: ExprId, args: &[ExprId]) -> bool {
+        let mut reported = false;
+        for &a in args {
+            if self.escapes_in(a, false) {
+                reported = true;
+            } else if self.t.tcx.contains_ref(self.t.ty(a)) {
+                let which = self.builtin_variant(e).expect("a built-in variant");
+                let what = Generic::named(which.name()).expect("a built-in generic type");
+                let msg = format!("{} can't hold a reference", what.a_value());
+                let label = format!("this is a `{}`", self.ty_name(self.t.ty(a)));
+                self.err(
+                    Diagnostic::error("E0310", msg)
+                        .primary(self.span(a), label)
+                        .hint(ESCAPE_HINT),
+                );
+                reported = true;
+            }
+        }
+        reported
     }
 
     fn escapes_in_all(&mut self, es: &[ExprId], allowed: bool) -> bool {
@@ -503,7 +542,8 @@ impl MoveCheck<'_, '_> {
             | ExprKind::Deref(a)
             | ExprKind::Field(a, _)
             | ExprKind::TupleField(a, _, _) => self.visit(*a),
-            ExprKind::Unary(_, a) => self.consumed(*a),
+            // `?` takes its operand apart, like a moving `match`.
+            ExprKind::Unary(_, a) | ExprKind::Try(a) => self.consumed(*a),
             ExprKind::Binary(_, a, b) => {
                 self.consumed(*a);
                 self.consumed(*b);
@@ -531,6 +571,9 @@ impl MoveCheck<'_, '_> {
                     {
                         self.by_value_receiver(*recv, *name);
                     }
+                    Some(
+                        MethodRes::Unwrap | MethodRes::UnwrapOr | MethodRes::VariantToOption(_),
+                    ) => self.by_value_receiver(*recv, *name),
                     _ => self.visit(*recv),
                 }
                 for &a in args {

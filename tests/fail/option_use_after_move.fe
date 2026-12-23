@@ -1,0 +1,29 @@
+// E0301: `unwrap`, `unwrap_or`, `ok`, `err` and `?` move their value, so it
+// can't be used afterwards.
+fn twice(o: Option[Box[int]]) -> int {
+    let a = *o.unwrap()
+    let b = o.is_some() // error: E0301 @ 5
+    a
+}
+
+fn after_question(o: Option[int]) -> Option[int] {
+    let a = o?
+    Some(a + o.unwrap_or(0)) // error: E0301 @ 11
+}
+
+fn in_loop(r: Result[int, bool]) {
+    var i = 0
+    while i < 2 {
+        let v = r.ok() // error: E0301 @ 17
+        i += 1
+    }
+}
+
+fn conditional(c: bool, r: Result[Box[int], bool]) -> bool {
+    if c {
+        let e = r.err()
+    }
+    r.is_err() // error: E0301 @ 26
+}
+
+fn main() {}

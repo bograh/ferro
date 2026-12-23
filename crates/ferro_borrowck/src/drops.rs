@@ -292,6 +292,55 @@ fn f(_1: bool) -> () {
     }
 
     #[test]
+    fn question_mark_drops_live_locals() {
+        // On `None`, `?` returns at once: `a` is dropped there, `b` was
+        // never made, and the operand was consumed.
+        let src = "fn f(o: Option[int]) -> Option[int] {
+    let a = Box.new(1)
+    let x = o?
+    let b = Box.new(2)
+    Some(x + *a + *b)
+}
+fn main() {}";
+        let expected = "\
+fn f(_1: Option[i64]) -> Option[i64] {
+    let _2: Box[i64] // a
+    let _3: i64 // x
+    let _4: Option[i64]
+    let _5: u32
+    let _6: bool
+    let _7: Box[i64] // b
+    let _8: i64
+    let _9: i64
+    let _10: i64
+  bb0:
+    _2 = box_new(1)
+    _4 = move _1
+    _5 = discriminant(_4)
+    _6 = _5 == 1
+    branch _6 -> bb1, bb2
+  bb1:
+    _3 = _4.v1.0
+    consume _4
+    _7 = box_new(2)
+    _10 = _3
+    _9 = _10 + (*_2)
+    _8 = _9 + (*_7)
+    _0 = Option[i64].Some(_8)
+    drop _7
+    drop _2
+    return
+  bb2:
+    _0 = Option[i64].None
+    consume _4
+    drop _2
+    return
+}
+";
+        assert_eq!(elaborated(src, 0), expected);
+    }
+
+    #[test]
     fn reassignment_drops_the_old_value() {
         // In the loop, `a` may have been moved by `take`: the assignment
         // drops the old value only if the flag is set, then sets it. A call

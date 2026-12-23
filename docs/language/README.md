@@ -40,8 +40,12 @@ $ ferro run fib.fe
 9. [Pattern matching](09-pattern-matching.md): `match`, pattern forms, guards, `|`, `if let`, `while let`, patterns in `let`, exhaustiveness
 10. [Ownership and references](10-ownership.md): moves, `.clone()`, `&T` and `&mut T`, `&`, `*`, automatic dereferencing, reference conversions at calls, where references can be, matching on references, aliasing rules, `std.mem.swap` and `std.mem.replace`, drops
 11. [Boxes](11-boxes.md): `Box[T]`, `*b`, `Box.into_inner`, recursive types, a binary search tree, deep `.clone()`
-12. [The `ferro` tool](12-the-ferro-tool.md): `run`, `build`, `check`, and their flags
-13. [Error reference](13-errors.md): every compiler error code and what it means
+12. [Option and Result](12-option-and-result.md): `Option[T]`, `Result[T, E]`, `Some`/`None`/`Ok`/`Err`, type inference, the `?` operator, `unwrap` and the other methods
+13. Strings (*planned*, Plan 4)
+14. Vectors (*planned*, Plan 4)
+15. Input and files (*planned*, Plan 4)
+16. [The `ferro` tool](16-the-ferro-tool.md): `run`, `build`, `check`, and their flags
+17. [Error reference](17-errors.md): every compiler error code and what it means
 
 ## Status
 
@@ -63,7 +67,8 @@ $ ferro run fib.fe
 | Aliasing checks | Implemented |
 | `Box[T]`, recursive types, deterministic drops | Implemented |
 | `std.mem.swap`, `std.mem.replace` | Implemented |
-| `String`, `Vec`, `Option`, `Result`, `?`, `for`, `std.mem.take` | Planned (Plan 4) |
+| `Option`, `Result`, `Some`/`None`/`Ok`/`Err`, `?`, `unwrap` and friends | Implemented |
+| `String`, `Vec`, `for`, `std.mem.take` | Planned (Plan 4) |
 | Traits, generics, closures | Planned (v0.2) |
 | Packages, `ferro test`, `ferro fmt` | Planned (v0.3) |
 | Goroutines and channels | Planned (v0.4) |

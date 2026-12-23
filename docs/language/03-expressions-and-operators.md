@@ -19,10 +19,11 @@
 | prefix | `&` `&mut` | a place (or any value, borrowed from a temporary) | `&T` / `&mut T`; see [chapter 10](10-ownership.md) |
 | prefix | `*` | `&T` or `&mut T` | the `T` it points to |
 | postfix | `f(args)`, `x.method(args)` | | a call; see [conversions](02-values-and-variables.md#no-implicit-conversions) for the `as_` methods |
+| postfix | `e?` | an `Option` or a `Result` | the value inside `Some` or `Ok`, or an early return; see [chapter 12](12-option-and-result.md#the--operator) |
 
 Using an operator on a type it doesn't support, such as `true + true`, `-x` with `x: u8`, or `*x` with `x: int`, is error E0219. Operators don't look through references: compare `*a == *b`, not `a == b`. Both sides of a binary operator must have the same type, except for the shift amount.
 
-Binary operators group left to right: `10 - 4 - 3` is `(10 - 4) - 3`. Use parentheses to override precedence. Prefix operators bind tighter than binary ones and looser than calls and field access: `*p.x` is `*(p.x)`, and `-*r * 2` is `(-(*r)) * 2`. `&&x` is `&(&x)`.
+Binary operators group left to right: `10 - 4 - 3` is `(10 - 4) - 3`. Use parentheses to override precedence. Prefix operators bind tighter than binary ones and looser than calls, field access and `?`: `*p.x` is `*(p.x)`, `-x?` is `-(x?)`, and `-*r * 2` is `(-(*r)) * 2`. `&&x` is `&(&x)`.
 
 Assignment is an expression of type `()`, so assignments don't chain: `a = b = 1` parses, but it is a type error (E0202), because `b = 1` has type `()`.
 

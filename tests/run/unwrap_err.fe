@@ -1,0 +1,19 @@
+// `unwrap` on `Err` panics, like `unwrap` on `None`.
+fn parse(n: int) -> Result[int, char] {
+    if n < 10 {
+        Ok(n)
+    } else {
+        Err('!')
+    }
+}
+
+fn main() {
+    println("{}", parse(4).unwrap())
+    println("{}", parse(40)
+        .unwrap())
+}
+
+// expect:
+// 4
+// expect-exit: 101
+// expect-stderr: panic at unwrap_err.fe:13:10: called `unwrap()` on an `Err` value

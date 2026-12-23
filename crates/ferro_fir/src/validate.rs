@@ -520,6 +520,55 @@ mod tests {
     }
 
     #[test]
+    fn checks_builtin_enums() {
+        // `_2: Option[i64]`, `_3: Result[i64, bool]`: their variants are
+        // built and read like those of any enum.
+        let mut m = module(unit_fn(vec![], Terminator::Return));
+        let option = m.tcx.option(Ty::I64);
+        let result = m.tcx.result(Ty::I64, Ty::BOOL);
+        for ty in [option, result] {
+            m.fns[0].locals.push(LocalDecl { ty, name: None });
+        }
+        let some = |v| Rvalue::Variant(option, 1, vec![Operand::Const(Const::Int(v), Ty::I64)]);
+        let err = Place::local(Local(3)).project(Proj::VariantField {
+            variant: 1,
+            field: 0,
+        });
+        m.fns[0].blocks[0].stmts = vec![
+            assign(2, some(1)),
+            assign(2, Rvalue::Variant(option, 0, vec![])),
+            assign(3, Rvalue::Variant(result, 1, vec![Operand::bool(true)])),
+            assign(1, Rvalue::Use(Operand::Copy(err.clone()))),
+        ];
+        assert_eq!(
+            validate(&m),
+            Err(
+                "invalid FIR in `main`: bb0: assigned value has type `bool`, expected `i64`".into()
+            )
+        );
+        m.fns[0].blocks[0].stmts.pop();
+        assert_eq!(validate(&m), Ok(()));
+        m.fns[0].blocks[0].stmts =
+            vec![assign(2, Rvalue::Variant(option, 0, vec![Operand::unit()]))];
+        assert_eq!(
+            validate(&m),
+            Err(
+                "invalid FIR in `main`: bb0: variant 0 of `Option[i64]` built from 1 operand(s)"
+                    .into()
+            )
+        );
+        // Neither holds anything that needs dropping.
+        m.fns[0].blocks[0].stmts = vec![Statement {
+            kind: StatementKind::Drop {
+                place: Place::local(Local(2)),
+                flag: None,
+            },
+            span: Span::new(0, 0),
+        }];
+        assert!(validate(&m).unwrap_err().ends_with("needs no drop"));
+    }
+
+    #[test]
     fn checks_boxes_and_drops() {
         // `_2: Box[i64]`, `_3: bool`.
         let mut m = module(unit_fn(vec![], Terminator::Return));

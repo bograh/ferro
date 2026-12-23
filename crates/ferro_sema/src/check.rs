@@ -40,6 +40,7 @@ pub fn check_with(
         self_ty: None,
         scopes: vec![],
         ret_ty: Ty::UNIT,
+        ret_span: Span::default(),
         loops: vec![],
     };
     cx.collect_types();
@@ -81,6 +82,8 @@ pub(crate) struct Checker<'a> {
     pub(crate) self_ty: Option<Ty>,
     pub(crate) scopes: Vec<HashMap<Symbol, LocalId>>,
     pub(crate) ret_ty: Ty,
+    /// The return type as written, or the function's name if it has none.
+    pub(crate) ret_span: Span,
     pub(crate) loops: Vec<LoopCx>,
 }
 
@@ -128,33 +131,46 @@ impl Checker<'_> {
                     Ty::ERROR
                 }
             },
-            &TypeExprKind::Named(sym) if self.name(sym) == "Box" => {
+            &TypeExprKind::Named(sym) if let Some(g) = Generic::named(self.name(sym)) => {
+                let msg = format!(
+                    "missing {} for `{}`",
+                    plural(g.arity(), "type argument"),
+                    g.name()
+                );
                 self.err(
-                    Diagnostic::error("E0236", "missing type argument for `Box`")
-                        .primary(t.span, "expected 1 type argument")
-                        .hint("say what the box holds, e.g. `Box[int]`"),
+                    Diagnostic::error("E0236", msg)
+                        .primary(t.span, format!("expected {}", count(g.arity())))
+                        .hint(g.hint()),
                 );
                 Ty::ERROR
             }
             &TypeExprKind::Named(sym) => self.resolve_type_name(sym, t.span),
-            TypeExprKind::Generic(name, args) if self.name(name.sym) == "Box" => {
-                if args.len() != 1 {
+            TypeExprKind::Generic(name, args)
+                if let Some(g) = Generic::named(self.name(name.sym)) =>
+            {
+                if args.len() != g.arity() {
                     let msg = format!(
-                        "`Box` takes 1 type argument but {} were supplied",
+                        "`{}` takes {} but {} were supplied",
+                        g.name(),
+                        count(g.arity()),
                         args.len()
                     );
                     self.err(
                         Diagnostic::error("E0236", msg)
-                            .primary(t.span, "expected 1 type argument")
-                            .hint("say what the box holds, e.g. `Box[int]`"),
+                            .primary(t.span, format!("expected {}", count(g.arity())))
+                            .hint(g.hint()),
                     );
                     return Ty::ERROR;
                 }
-                let inner = self.resolve_type(&args[0]);
-                if inner == Ty::ERROR {
+                let args: Vec<Ty> = args.iter().map(|a| self.resolve_type(a)).collect();
+                if args.contains(&Ty::ERROR) {
                     return Ty::ERROR;
                 }
-                self.t.tcx.intern(TyKind::Box(inner))
+                match g {
+                    Generic::Box => self.t.tcx.intern(TyKind::Box(args[0])),
+                    Generic::Option => self.t.tcx.option(args[0]),
+                    Generic::Result => self.t.tcx.result(args[0], args[1]),
+                }
             }
             TypeExprKind::Generic(name, args) => {
                 let ty = self.resolve_type_name(name.sym, name.span);
@@ -240,6 +256,7 @@ impl Checker<'_> {
                 name: self.name(name.sym).to_string(),
                 span: name.span,
                 kind,
+                builtin: None,
             });
             self.type_by_name.insert(name.sym, ty);
             decls.push((ty, item));
@@ -524,6 +541,7 @@ impl Checker<'_> {
         let f = info.source.decl(self.m);
         self.self_ty = info.owner;
         self.ret_ty = info.sig.ret;
+        self.ret_span = f.ret.as_ref().map(|t| t.span).unwrap_or(info.span);
         let mut scope = HashMap::new();
         for local in &info.params {
             scope.insert(self.t.local(*local).name, *local);
@@ -626,9 +644,76 @@ impl Checker<'_> {
     }
 }
 
-/// True for the names of built-in types: the scalars and `Box`.
+/// True for the names of built-in types: the scalars, `Box`, `Option`
+/// and `Result`.
 pub(crate) fn is_builtin_type_name(name: &str) -> bool {
-    primitive_type(name).is_some() || name == "Box"
+    primitive_type(name).is_some() || Generic::named(name).is_some()
+}
+
+/// The built-in types that take type arguments.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Generic {
+    Box,
+    Option,
+    Result,
+}
+
+impl Generic {
+    pub(crate) fn named(name: &str) -> Option<Generic> {
+        Some(match name {
+            "Box" => Generic::Box,
+            "Option" => Generic::Option,
+            "Result" => Generic::Result,
+            _ => return None,
+        })
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Generic::Box => "Box",
+            Generic::Option => "Option",
+            Generic::Result => "Result",
+        }
+    }
+
+    fn arity(self) -> usize {
+        match self {
+            Generic::Box | Generic::Option => 1,
+            Generic::Result => 2,
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Generic::Box => "say what the box holds, e.g. `Box[int]`",
+            Generic::Option => "say what it may hold, e.g. `Option[int]`",
+            Generic::Result => "name the value type and the error type, e.g. `Result[int, bool]`",
+        }
+    }
+
+    /// What a value of this type is called in messages: "a box", "an
+    /// `Option`".
+    pub(crate) fn a_value(self) -> &'static str {
+        match self {
+            Generic::Box => "a box",
+            Generic::Option => "an `Option`",
+            Generic::Result => "a `Result`",
+        }
+    }
+}
+
+/// `1 type argument`, `2 type arguments`.
+fn count(n: usize) -> String {
+    format!("{n} {}", plural(n, "type argument"))
+}
+
+/// `what`, with an `s` unless there is exactly one.
+fn plural(n: usize, what: &str) -> String {
+    if n == 1 {
+        what.to_string()
+    } else {
+        format!("{what}s")
+    }
 }
 
 /// The built-in scalar types by name. `int` and `uint` are other names for
@@ -1382,6 +1467,109 @@ fn main() {}");
         assert_eq!(with_p("let q = *p"), ["E0306"]);
         assert_eq!(with_p("let b = p.b"), ["E0306"]);
         assert_eq!(with_p("let b = Box.into_inner(p)"), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn option_and_result() {
+        // Expected types flow into the variants and their fields; `Some`
+        // infers its type; `?` and the methods give the payload types.
+        ok("type P struct { x: int }
+fn half(n: int) -> Option[u8] { if n % 2 == 0 { Some(1) } else { None } }
+fn get(r: Result[P, bool]) -> Result[int, bool] {
+ let p = r?
+ Ok(p.x)
+}
+fn first(o: Option[Option[int]]) -> Option[int] { o? }
+fn main() {
+ let a = Some(P { x: 1 })
+ let b: Result[Option[u8], (bool, char)] = Err((true, 'x'))
+ let c: u8 = half(2).unwrap() + half(3).unwrap_or(5)
+ let d: bool = a.is_some() && b.is_err()
+ let e: Option[Option[u8]] = b.ok()
+ match first(Some(None)) { Some(n) => {}, None => {} }
+}");
+        assert_eq!(body_codes("let o: Option = None"), ["E0236"]);
+        assert_eq!(body_codes("let o: Result[int] = Ok(1)"), ["E0236"]);
+        assert_eq!(body_codes("let o: Option[int, int] = None"), ["E0236"]);
+        assert_eq!(body_codes("let o: Option[&int] = None"), ["E0310"]);
+        assert_eq!(
+            codes("fn f(r: &int) { let o = Some(r) }\nfn main() {}"),
+            ["E0310"]
+        );
+        assert_eq!(body_codes("let o = None"), ["E0237"]);
+        assert_eq!(body_codes("let o = Ok(1)"), ["E0237"]);
+        assert_eq!(body_codes("let o = Err(1)"), ["E0237"]);
+        assert_eq!(body_codes("let o: int = None"), ["E0202"]);
+        assert_eq!(body_codes("let o = Some(1)\nlet x = o?"), ["E0238"]);
+        assert_eq!(
+            codes("fn f(o: Option[int]) -> Result[int, int] { Ok(o?) }\nfn main() {}"),
+            ["E0238"]
+        );
+        assert_eq!(
+            codes("fn f(r: Result[int, bool]) -> Result[int, int] { Ok(r?) }\nfn main() {}"),
+            ["E0238"]
+        );
+        assert_eq!(
+            codes("fn f(n: int) -> Option[int] { Some(n?) }\nfn main() {}"),
+            ["E0238"]
+        );
+        assert_eq!(body_codes("let o = Some(1)\nlet _ = o.ok()"), ["E0225"]);
+        assert_eq!(
+            body_codes("let o = Some(1)\nlet _ = o.unwrap(1)"),
+            ["E0203"]
+        );
+        // Built-in names can't be redefined.
+        assert_eq!(codes("type Option struct {}\nfn main() {}"), ["E0212"]);
+        assert_eq!(codes("impl Result {}\nfn main() {}"), ["E0230"]);
+        // A pattern of the wrong enum, and the prelude names as bindings.
+        assert_eq!(
+            body_codes("match Some(1) { Ok(x) => {}, _ => {} }"),
+            ["E0202"]
+        );
+        assert_eq!(body_codes("match 1 { None => {}, _ => {} }"), ["E0202"]);
+    }
+
+    #[test]
+    fn user_variants_win_over_the_prelude() {
+        let e = "type E enum { None, Some(v: bool) }\n";
+        ok(&format!(
+            "{e}fn f(x: E) -> int {{ match x {{ None => 0, Some(true) => 1, Some(_) => 2 }} }}\nfn main() {{ let a: E = None\n let b: E = Some(true)\n let c: Option[E] = Some(None)\n let d = Some(1) }}"
+        ));
+        // Without an expected `E`, `Some(true)` is an `Option[bool]`.
+        assert_eq!(
+            codes(&format!(
+                "{e}fn main() {{ let a: E = Some(true)\n let b = Some(true)\n let c: E = b }}"
+            )),
+            ["E0202"]
+        );
+    }
+
+    #[test]
+    fn option_messages() {
+        let t = texts("fn f(o: Option[int]) -> int { match o { Some(_) => 1 } }\nfn main() {}");
+        assert!(t.contains("`None` not covered"), "{t}");
+        let t = texts(
+            "fn f(o: Option[Result[int, bool]]) -> int { match o { Some(Ok(_)) => 1, None => 0 } }\nfn main() {}",
+        );
+        assert!(t.contains("`Some(Err(_))` not covered"), "{t}");
+        let t = texts("fn main() { let o = None }");
+        assert!(t.contains("`let x: Option[int] = None`"), "{t}");
+        let t = texts("fn f(r: Result[int, bool]) -> Result[int, char] { Ok(r?) }\nfn main() {}");
+        assert!(t.contains("error types are never converted"), "{t}");
+        assert!(
+            t.contains("this function returns `Result[i64, char]`"),
+            "{t}"
+        );
+        let t = texts("fn main() { let o = Some(1)\n let x = o? }");
+        assert!(
+            t.contains("can only be used in a function that returns an `Option`"),
+            "{t}"
+        );
+        let t = texts("fn main() { let a = Some(Some(1))\n let b: Option[Option[bool]] = a }");
+        assert!(
+            t.contains("expected `Option[Option[bool]]`, found `Option[Option[i64]]`"),
+            "{t}"
+        );
     }
 
     #[test]

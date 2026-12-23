@@ -629,6 +629,92 @@ fn f(_1: &mut Box[i64], _2: Box[i64]) -> i64 {
     }
 
     #[test]
+    fn question_mark_returns_early() {
+        // The operand is moved into a temporary and tested. On `Some`, the
+        // value is read out and the temporary consumed; on `None`, the
+        // function returns `None`.
+        let got = pretty(
+            "fn f(o: Option[int]) -> Option[int] {\n  let x = o?\n  Some(x + 1)\n}\nfn main() {}",
+            0,
+        );
+        let expected = "\
+fn f(_1: Option[i64]) -> Option[i64] {
+    let _2: i64 // x
+    let _3: Option[i64]
+    let _4: u32
+    let _5: bool
+    let _6: i64
+    let _7: i64
+  bb0:
+    _3 = move _1
+    _4 = discriminant(_3)
+    _5 = _4 == 1
+    branch _5 -> bb1, bb2
+  bb1:
+    _2 = _3.v1.0
+    consume _3
+    _7 = _2
+    _6 = _7 + 1
+    _0 = Option[i64].Some(_6)
+    return
+  bb2:
+    _0 = Option[i64].None
+    consume _3
+    return
+}
+";
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn option_methods() {
+        // `is_ok` borrows the receiver; `unwrap_or` moves both values in
+        // and drops the one it doesn't return.
+        let got = pretty(
+            "fn f(r: &Result[int, bool]) -> bool { r.is_ok() }\nfn g(o: Option[Box[int]], d: Box[int]) -> Box[int] { o.unwrap_or(d) }\nfn main() {}",
+            1,
+        );
+        let expected = "\
+fn g(_1: Option[Box[i64]], _2: Box[i64]) -> Box[i64] {
+    let _3: Option[Box[i64]]
+    let _4: Box[i64]
+    let _5: u32
+    let _6: bool
+  bb0:
+    _3 = move _1
+    _4 = move _2
+    _5 = discriminant(_3)
+    _6 = _5 == 1
+    branch _6 -> bb1, bb2
+  bb1:
+    _0 = _3.v1.0
+    consume _3
+    drop _4
+    goto bb3
+  bb2:
+    drop _3
+    _0 = move _4
+    goto bb3
+  bb3:
+    drop _4
+    drop _3
+    drop _2
+    drop _1
+    return
+}
+";
+        assert_eq!(got, expected);
+        let got = pretty(
+            "fn f(r: &Result[int, bool]) -> bool { r.is_ok() }\nfn main() {}",
+            0,
+        );
+        assert!(
+            got.contains("_2 = discriminant((*_1))\n    _0 = _2 == 0\n"),
+            "{got}"
+        );
+    }
+
+    #[test]
     fn loop_with_break_value() {
         let got = pretty("fn f() -> int { loop { break 7 } }\nfn main() {}", 0);
         let expected = "\

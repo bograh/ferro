@@ -1039,6 +1039,11 @@ impl Parser<'_> {
                         expr = self.alloc(ExprKind::Field(expr, name), span);
                     }
                 }
+                TokenKind::Question => {
+                    let end = self.bump().span;
+                    let span = self.span_of(expr).to(end);
+                    expr = self.alloc(ExprKind::Try(expr), span);
+                }
                 _ => return Some(expr),
             }
         }
@@ -1424,6 +1429,28 @@ mod tests {
         );
         // A `*` at the start of a line starts a new statement.
         assert_eq!(body("f()\n*r = 2"), "(block (call f); => (= (* r) 2))");
+    }
+
+    #[test]
+    fn question_mark() {
+        // `?` is postfix: it binds as tightly as calls and `.`, and tighter
+        // than prefix operators.
+        assert_eq!(body("f()?"), "(block => (? (call f)))");
+        assert_eq!(
+            body("a.b()?.c?.d(1)?"),
+            "(block => (? (method (? (. (? (method a b)) c)) d 1)))"
+        );
+        assert_eq!(body("-x? + *r?"), "(block => (+ (- (? x)) (* (? r))))");
+        assert_eq!(body("x??"), "(block => (? (? x)))");
+        assert_eq!(
+            body(
+                "let v = f()?
+v"
+            ),
+            "(block (let v (? (call f))) => v)"
+        );
+        // A `?` can't start a statement.
+        assert_eq!(parse_str("fn f() {\n  x\n  ?\n}").1, vec!["E0102"]);
     }
 
     #[test]

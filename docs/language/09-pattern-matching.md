@@ -47,6 +47,8 @@ Inside a pattern, the enum name can be left out: when the matched value's type i
 
 When the matched value is an enum, a bare name that is a variant of a *different* enum is an error (E0202) rather than a catch-all variable, since that is almost always a mistake. When the matched value isn't an enum, a bare name is always a new variable, even if some enum has a variant by that name: with `type E enum { a, b }` in scope, `let a = 5` declares a variable `a`.
 
+`Some`, `None`, `Ok` and `Err` are the exception: they always name a variant, never a new variable. Matching a value that isn't an `Option`, a `Result` or an enum with a variant of that name against one of them is E0202 (see [Option and Result](12-option-and-result.md#your-own-variants-with-the-same-names)).
+
 ### Guards
 
 An arm can add a condition after its pattern with `if`. The arm runs only if the pattern matches **and** the guard is true; otherwise matching continues with the next arm. The guard can use the pattern's variables:

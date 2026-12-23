@@ -18,6 +18,8 @@ An enum can't contain itself, directly or through its fields (E0229), because it
 
 Two variants with the same name are E0233. Two fields with the same name inside one variant are E0228.
 
+The language provides two enums of its own, `Option[T]` and `Result[T, E]`, whose variants `Some`, `None`, `Ok` and `Err` are written without a type name. They have a chapter of their own: [Option and Result](12-option-and-result.md).
+
 ## Creating values
 
 Write the enum name, a dot and the variant. A variant with fields is called like a function, with the field values in declaration order:

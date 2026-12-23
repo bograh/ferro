@@ -1,0 +1,35 @@
+// `unwrap`, `unwrap_or`, `ok`, `err` and `?` take their value: not from
+// behind a reference (E0305), out of a field or a box (E0306), or while a
+// match binding borrows it (E0304). `is_some` and friends only borrow.
+type Slot struct {
+    held: Option[Box[int]]
+}
+
+fn behind_ref(o: &Option[int], r: &mut Result[int, bool]) -> int {
+    let ok = o.is_some() && r.is_ok()
+    let a = o.unwrap() // error: E0305 @ 10
+    let b = r.unwrap_or(0) // error: E0305 @ 11
+    a + b
+}
+
+fn out_of_field(s: Slot) -> int {
+    let n = s.held.is_none()
+    *s.held.unwrap() // error: E0306 @ 17
+}
+
+fn out_of_box(b: Box[Option[int]]) -> Option[int] {
+    let n = b.unwrap() // error: E0306 @ 21
+    let m = (*b)? // error: E0306 @ 22
+    Some(n + m)
+}
+
+fn while_borrowed(o: Option[Box[int]]) {
+    match &o {
+        Some(b) => {
+            let taken = o.unwrap() // error: E0304 @ 29
+        }
+        None => {}
+    }
+}
+
+fn main() {}

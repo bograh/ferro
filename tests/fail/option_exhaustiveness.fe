@@ -1,0 +1,42 @@
+// `Option` and `Result` are enums: a `match` must cover every variant
+// (E0401), and the missing ones are written as they would be in a pattern:
+// `None`, `Err(_)`, `Some(Err(_))`.
+fn some_only(o: Option[int]) -> int {
+    match o { // error: E0401 @ 5
+        Some(_) => 1
+    }
+}
+
+fn ok_only(r: Result[int, bool]) -> int {
+    match r { // error: E0401 @ 11
+        Ok(v) => v
+    }
+}
+
+fn nested(o: Option[Result[int, bool]]) -> int {
+    match o { // error: E0401 @ 17
+        Some(Ok(v)) => v
+        None => 0
+    }
+}
+
+fn values(o: Option[bool]) -> int {
+    match &o { // error: E0401 @ 24
+        Some(true) => 1
+        None => 0
+    }
+}
+
+fn unreachable(o: Option[int]) -> int {
+    match o {
+        Some(v) => v
+        None => 0
+        Some(_) => 2 // warning: W0402 @ 34
+    }
+}
+
+fn refutable(o: Option[int]) {
+    let Some(v) = o // error: E0403 @ 39
+}
+
+fn main() {}

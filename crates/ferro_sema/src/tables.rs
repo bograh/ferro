@@ -78,6 +78,20 @@ pub enum MethodRes {
     /// `std.mem.replace(dest, v)`: stores `v` behind the `&mut T` `dest`
     /// and returns the value that was there.
     MemReplace,
+    /// `o.is_some()`, `o.is_none()`, `r.is_ok()` or `r.is_err()`: whether
+    /// the receiver, borrowed through any references and boxes, holds the
+    /// variant with this index.
+    IsVariant(u32),
+    /// `x.unwrap()` on an `Option` or `Result`: moves the value out of the
+    /// `Some` or `Ok` receiver, and panics on `None` or `Err`.
+    Unwrap,
+    /// `x.unwrap_or(default)`: the value in the `Some` or `Ok` receiver, or
+    /// else `default`. Both are moved in; the one not returned is dropped.
+    UnwrapOr,
+    /// `r.ok()` or `r.err()`: `Some` of what variant `n` of the `Result`
+    /// receiver (which is moved) holds, or else `None`, dropping what the
+    /// other variant holds.
+    VariantToOption(u32),
 }
 
 /// An argument whose reference type is converted to the parameter's:

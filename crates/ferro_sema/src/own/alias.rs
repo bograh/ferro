@@ -367,7 +367,7 @@ impl<'c, 'a> Uses<'c, 'a> {
             ExprKind::Deref(a) | ExprKind::Field(a, _) | ExprKind::TupleField(a, _, _) => {
                 self.transient(|u| u.place(*a, Access::Read))
             }
-            ExprKind::Unary(_, a) => self.transient(|u| u.value(*a)),
+            ExprKind::Unary(_, a) | ExprKind::Try(a) => self.transient(|u| u.value(*a)),
             ExprKind::Binary(_, a, b) => self.transient(|u| {
                 u.value(*a);
                 u.value(*b);
@@ -460,8 +460,15 @@ impl<'c, 'a> Uses<'c, 'a> {
                 Some(ReceiverKind::RefMut) => self.receiver(recv, Access::Mut, name),
                 _ => self.value(recv),
             },
-            Some(MethodRes::Clone) => self.receiver(recv, Access::Shared, name),
-            Some(MethodRes::Cast(_)) => self.value(recv),
+            Some(MethodRes::Clone | MethodRes::IsVariant(_)) => {
+                self.receiver(recv, Access::Shared, name)
+            }
+            Some(
+                MethodRes::Cast(_)
+                | MethodRes::Unwrap
+                | MethodRes::UnwrapOr
+                | MethodRes::VariantToOption(_),
+            ) => self.value(recv),
             // The receiver is a type name or `std.mem`.
             Some(
                 MethodRes::Assoc(_)
@@ -505,7 +512,8 @@ impl Checker<'_> {
             | ExprKind::Deref(a)
             | ExprKind::Field(a, _)
             | ExprKind::TupleField(a, _, _)
-            | ExprKind::Unary(_, a) => self.breaks_with_ref(*a),
+            | ExprKind::Unary(_, a)
+            | ExprKind::Try(a) => self.breaks_with_ref(*a),
             ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) => any(&[*a, *b]),
             ExprKind::Call(callee, args) => self.breaks_with_ref(*callee) || any(args),
             ExprKind::MethodCall(recv, _, args) => self.breaks_with_ref(*recv) || any(args),
@@ -597,7 +605,8 @@ impl AliasCheck<'_, '_> {
             | ExprKind::Deref(a)
             | ExprKind::Field(a, _)
             | ExprKind::TupleField(a, _, _)
-            | ExprKind::Unary(_, a) => self.expr(*a),
+            | ExprKind::Unary(_, a)
+            | ExprKind::Try(a) => self.expr(*a),
             ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) => {
                 self.expr(*a);
                 self.expr(*b);
@@ -750,7 +759,7 @@ impl AliasCheck<'_, '_> {
         let mut callee = self.cx.name(name.sym).to_string();
         let mut per_arg = vec![];
         match self.cx.t.method.get(&e).copied() {
-            Some(MethodRes::Method(_)) => {
+            Some(MethodRes::Method(_) | MethodRes::UnwrapOr) => {
                 // The receiver is the first argument.
                 let mut uses = Uses::new(self.cx);
                 uses.method_receiver(e, recv);

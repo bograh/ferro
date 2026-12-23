@@ -454,7 +454,7 @@ The type `T` comes from the first argument, which must be a `&mut T` (E0202 for 
 
 Both are calls, so the [aliasing rules](#within-one-call-e0303) apply: the two arguments can't overlap. `std.mem.swap(&mut a, &mut a)` and `std.mem.replace(&mut p, p)` are E0303, while `std.mem.swap(&mut p.x, &mut p.y)` swaps two different fields.
 
-`std` is not a module you can use on its own: its functions are always called by their full path. `std` by itself is E0201, and so is a module other than `std.mem`. A function that `std.mem` doesn't have is E0225. `std.mem.take`, which leaves an empty value behind, is *planned* along with `String`, `Vec` and `Option` (Plan 4).
+`std` is not a module you can use on its own: its functions are always called by their full path. `std` by itself is E0201, and so is a module other than `std.mem`. A function that `std.mem` doesn't have is E0225. `std.mem.take`, which leaves an empty value behind, is *planned* along with `String` and `Vec` (Plan 4).
 
 ## Drops
 

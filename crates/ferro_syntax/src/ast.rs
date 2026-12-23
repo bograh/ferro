@@ -265,6 +265,9 @@ pub enum ExprKind {
     StructLit(Ident, Vec<FieldInit>),
     /// `base.0`; the span is that of the index.
     TupleField(ExprId, u32, Span),
+    /// `e?`: the value inside an `Ok` or `Some`, or an early return of the
+    /// `Err` or `None`.
+    Try(ExprId),
     /// `if cond { then } else <else>` where `else` is a `Block` or `If` expr.
     If(ExprId, Block, Option<ExprId>),
     /// `if let pat = scrutinee { then } else <else>`

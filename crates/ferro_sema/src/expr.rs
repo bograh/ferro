@@ -9,7 +9,7 @@ use ferro_syntax::ast::*;
 use crate::LocalId;
 use crate::check::{Checker, LoopCx, LoopKind};
 use crate::format::parse_format;
-use crate::{Builtin, Coercion, FmtPiece, MethodRes, Res, Ty, TyKind};
+use crate::{Builtin, BuiltinEnum, Coercion, FmtPiece, MethodRes, Res, Ty, TyKind};
 
 /// The functions of `std`, for hints.
 const STD_FNS: &str = "call its functions by their full path: `std.mem.swap(&mut a, &mut b)`, `std.mem.replace(&mut place, value)`";
@@ -109,6 +109,7 @@ impl Checker<'_> {
                     .collect();
                 self.t.tcx.intern(TyKind::Tuple(tys))
             }
+            ExprKind::Try(a) => self.try_expr(e, *a),
             ExprKind::TupleField(base, index, index_span) => {
                 let base_ty = self.expr(*base);
                 let base_ty = self.t.tcx.auto_deref(base_ty);
@@ -354,7 +355,9 @@ impl Checker<'_> {
                 let span = self.span(e);
                 self.op_error(span, op.as_str(), ty);
                 if !swapped {
-                    self.expr(second);
+                    // With the left type as a hint, `o == None` reports
+                    // only the operator.
+                    self.expr_with(second, Some(ty));
                 }
             }
             return None;
@@ -747,10 +750,13 @@ impl Checker<'_> {
     fn name_expr(&mut self, e: ExprId, sym: Symbol, expected: Option<Ty>) -> Ty {
         let span = self.span(e);
         let res = self.lookup(sym);
-        if res.is_none()
-            && let Some((ty, vi)) = self.expected_variant(expected, sym)
-        {
-            return self.variant_ctor(e, ty, vi, None, span);
+        if res.is_none() {
+            if let Some((ty, vi)) = self.expected_variant(expected, sym) {
+                return self.variant_ctor(e, ty, vi, None, span);
+            }
+            if BuiltinEnum::of_variant(sym).is_some() {
+                return self.prelude_variant(e, sym, None, expected, span);
+            }
         }
         match res {
             Some(Res::Local(l)) => {
@@ -780,7 +786,7 @@ impl Checker<'_> {
         }
     }
 
-    fn check_args_only(&mut self, args: &[ExprId]) {
+    pub(crate) fn check_args_only(&mut self, args: &[ExprId]) {
         for a in args {
             self.expr(*a);
         }
@@ -797,10 +803,13 @@ impl Checker<'_> {
         };
         self.t.expr_ty[callee.0 as usize] = Ty::UNIT;
         let res = self.lookup(sym);
-        if res.is_none()
-            && let Some((ty, vi)) = self.expected_variant(expected, sym)
-        {
-            return self.variant_ctor(call, ty, vi, Some(args), span);
+        if res.is_none() {
+            if let Some((ty, vi)) = self.expected_variant(expected, sym) {
+                return self.variant_ctor(call, ty, vi, Some(args), span);
+            }
+            if BuiltinEnum::of_variant(sym).is_some() {
+                return self.prelude_variant(call, sym, Some(args), expected, span);
+            }
         }
         match res {
             None => {
@@ -834,7 +843,13 @@ impl Checker<'_> {
 
     /// Checks call arguments against parameter types (E0203 on a count
     /// mismatch; extra arguments are still checked).
-    fn check_call_args(&mut self, call: ExprId, what: &str, params: &[Ty], args: &[ExprId]) {
+    pub(crate) fn check_call_args(
+        &mut self,
+        call: ExprId,
+        what: &str,
+        params: &[Ty],
+        args: &[ExprId],
+    ) {
         if params.len() != args.len() {
             let msg = format!(
                 "{what} takes {} argument(s) but {} were supplied",
@@ -907,14 +922,15 @@ impl Checker<'_> {
         Some(boxes)
     }
 
-    /// Adds "did you mean `E.V`?" when some enum has a variant named `sym`.
-    fn variant_hint(&self, d: Diagnostic, sym: Symbol) -> Diagnostic {
+    /// Adds "did you mean `E.V`?" when some user enum has a variant named
+    /// `sym`.
+    pub(crate) fn variant_hint(&self, d: Diagnostic, sym: Symbol) -> Diagnostic {
         let found = self
             .t
             .tcx
             .adts
             .iter()
-            .find(|def| def.variant_index(sym).is_some());
+            .find(|def| def.builtin.is_none() && def.variant_index(sym).is_some());
         match found {
             Some(def) => d.hint(format!(
                 "did you mean `{}.{}`? Variants can be written unqualified only where the enum type is expected",
@@ -963,7 +979,7 @@ impl Checker<'_> {
 
     /// Checks the construction of variant `vi` of enum `ty`, with `args` if
     /// it was written as a call. `span` points at the variant name.
-    fn variant_ctor(
+    pub(crate) fn variant_ctor(
         &mut self,
         e: ExprId,
         ty: Ty,
@@ -972,9 +988,12 @@ impl Checker<'_> {
         span: Span,
     ) -> Ty {
         let def = self.t.tcx.adt_of(ty).unwrap().1;
-        let variant = &def.variants()[vi as usize];
-        let what = format!("{}.{}", def.name, variant.name);
-        let params: Vec<Ty> = variant.fields.iter().map(|f| f.ty).collect();
+        let what = def.variant_path(vi);
+        let params: Vec<Ty> = def.variants()[vi as usize]
+            .fields
+            .iter()
+            .map(|f| f.ty)
+            .collect();
         match args {
             None if !params.is_empty() => {
                 let msg = format!("variant `{what}` has fields, so it must be called");
@@ -1098,6 +1117,9 @@ impl Checker<'_> {
             }
             self.t.method.insert(e, MethodRes::Cast(target));
             return target;
+        }
+        if let Some(which) = self.t.tcx.builtin_enum_of(self_ty) {
+            return self.builtin_enum_method(e, self_ty, which, name, args);
         }
         self.check_args_only(args);
         let msg = format!(

@@ -246,6 +246,7 @@ impl Dumper<'_> {
                 format!("({})", parts.join(" "))
             }
             ExprKind::TupleField(base, index, _) => format!("(.{index} {})", self.expr(*base)),
+            ExprKind::Try(a) => format!("(? {})", self.expr(*a)),
             ExprKind::If(c, then, els) => match els {
                 Some(e) => format!(
                     "(if {} {} {})",

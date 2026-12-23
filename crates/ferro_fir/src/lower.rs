@@ -31,6 +31,7 @@ use ferro_syntax::{Interner, Symbol};
 
 use crate::fir::*;
 
+mod option;
 mod pat;
 
 pub fn lower_module(m: &Module, t: &Tables, interner: &Interner) -> FirModule {
@@ -597,6 +598,10 @@ impl<'a> FnLowerer<'a> {
                     let op = self.operand(args[0]);
                     self.assign(dest, Rvalue::BoxInner(op), span);
                 }
+                MethodRes::IsVariant(vi) => self.lower_is_variant(dest, *recv, vi, span),
+                MethodRes::Unwrap => self.lower_unwrap(dest, e, *recv),
+                MethodRes::UnwrapOr => self.lower_unwrap_or(dest, *recv, args[0], span),
+                MethodRes::VariantToOption(vi) => self.lower_variant_to_option(dest, e, *recv, vi),
             },
             ExprKind::Binary(ast::BinOp::And, a, b) => self.short_circuit(dest, *a, *b, true),
             ExprKind::Binary(ast::BinOp::Or, a, b) => self.short_circuit(dest, *a, *b, false),
@@ -631,6 +636,7 @@ impl<'a> FnLowerer<'a> {
                 self.assign_unit(dest, span);
             }
             ExprKind::Call(callee, args) => self.call(dest, e, *callee, args),
+            ExprKind::Try(a) => self.lower_try(dest, *a, span),
             ExprKind::If(cond, then, els) => {
                 let cond = self.scoped_operand(*cond);
                 let then_bb = self.new_block();
