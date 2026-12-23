@@ -158,7 +158,7 @@ impl Checker<'_> {
                 self.escapes_in_all(args, is_call)
             }
             ExprKind::MethodCall(recv, _, args) => {
-                // A call that didn't resolve (`std.mem.take`) is reported
+                // A call that didn't resolve (`std.mem.forget`) is reported
                 // already; its `&` arguments aren't reported again.
                 let is_call = !self.t.variant.contains_key(&e)
                     && matches!(
@@ -168,6 +168,8 @@ impl Checker<'_> {
                                 | MethodRes::Assoc(_)
                                 | MethodRes::MemSwap
                                 | MethodRes::MemReplace
+                                | MethodRes::MemTake
+                                | MethodRes::String(_)
                         )
                     );
                 self.escapes_in(*recv, false) | self.escapes_in_all(args, is_call)
@@ -315,7 +317,8 @@ impl Checker<'_> {
 /// Walks a function body and checks every expression in a *consuming*
 /// position: one whose value is moved if it isn't Copy. That's every
 /// position except `&` operands, field bases, `&self` receivers,
-/// `.clone()` receivers, `print` arguments, assignment targets and
+/// `.clone()` receivers, `print` arguments, the string operands of `+`,
+/// `==` and `!=` (and the right side of `+=`), assignment targets and
 /// scrutinees (which move only if a pattern binds by value).
 struct MoveCheck<'c, 'a> {
     cx: &'c mut Checker<'a>,
@@ -401,6 +404,7 @@ impl MoveCheck<'_, '_> {
         }
         let span = self.cx.span(e);
         let text = self.cx.place_text(e);
+        let takes = self.cx.t.tcx.has_empty_value(self.cx.t.ty(e));
         let ty = self.cx.ty_name(self.cx.t.ty(e));
         let d = match &self.cx.m.expr(e).kind {
             ExprKind::Name(_) => match self.cx.t.res.get(&e) {
@@ -418,7 +422,7 @@ impl MoveCheck<'_, '_> {
                     let behind_mut =
                         matches!(self.cx.place_mutability(e), PlaceMut::BehindRef(true));
                     let hint = if behind_mut && !suggest_ref_match {
-                        replace_hint(&text)
+                        replace_hint(&text, takes)
                     } else {
                         borrow_hint(&text, suggest_ref_match)
                     };
@@ -459,7 +463,8 @@ impl MoveCheck<'_, '_> {
                         borrow_hint(&text, true)
                     } else {
                         format!(
-                            "swap it out with `std.mem.replace(&mut {text}, new_value)`, copy it with `{text}.clone()`, or take `{base_text}` apart with a pattern (`let` or `match`)"
+                            "{}, copy it with `{text}.clone()`, or take `{base_text}` apart with a pattern (`let` or `match`)",
+                            swap_out(&format!("&mut {text}"), takes)
                         )
                     };
                     Diagnostic::error("E0306", msg)
@@ -545,12 +550,16 @@ impl MoveCheck<'_, '_> {
             // `?` takes its operand apart, like a moving `match`.
             ExprKind::Unary(_, a) | ExprKind::Try(a) => self.consumed(*a),
             ExprKind::Binary(_, a, b) => {
-                self.consumed(*a);
-                self.consumed(*b);
+                self.operand(*a);
+                self.operand(*b);
             }
-            ExprKind::Assign(_, lhs, rhs) => {
+            ExprKind::Assign(op, lhs, rhs) => {
                 self.visit(*lhs);
-                self.consumed(*rhs);
+                if op.is_some() {
+                    self.operand(*rhs);
+                } else {
+                    self.consumed(*rhs);
+                }
             }
             ExprKind::Call(callee, args) => {
                 let prints = matches!(self.cx.t.res.get(callee), Some(Res::Builtin(_)))
@@ -634,6 +643,17 @@ impl MoveCheck<'_, '_> {
         }
     }
 
+    /// `e` is an operand of a binary operator, or the right side of a
+    /// compound assignment. Those that aren't Copy (strings, for `+`,
+    /// `==` and `!=`) are only read.
+    fn operand(&mut self, e: ExprId) {
+        if self.cx.t.tcx.is_copy(self.cx.t.ty(e)) {
+            self.consumed(e);
+        } else {
+            self.visit(e);
+        }
+    }
+
     /// The receiver of a method that takes `self` by value is moved. A
     /// receiver that is a reference would be moved out of (E0305), and
     /// one that is a box would have its contents moved out (E0306).
@@ -693,17 +713,28 @@ impl MoveCheck<'_, '_> {
 }
 
 /// The hint for a move out of `text`, which is behind a `&mut`
-/// reference: swap a new value in with `std.mem.replace`, or copy it. For
+/// reference: swap a new value in with `std.mem.replace` (or take it with
+/// `std.mem.take`, if its type `takes` an empty value), or copy it. For
 /// `*r` with `r` a variable, the reference `r` itself is passed.
-fn replace_hint(text: &str) -> String {
+fn replace_hint(text: &str, takes: bool) -> String {
     let is_name = |r: &&str| r.chars().all(|c| c.is_alphanumeric() || c == '_');
     match text.strip_prefix('*').filter(is_name) {
-        Some(r) => format!(
-            "swap it out with `std.mem.replace({r}, new_value)`, or copy it with `{r}.clone()`"
-        ),
+        Some(r) => format!("{}, or copy it with `{r}.clone()`", swap_out(r, takes)),
         None => format!(
-            "swap it out with `std.mem.replace(&mut {text}, new_value)`, or copy it with `{text}.clone()`"
+            "{}, or copy it with `{text}.clone()`",
+            swap_out(&format!("&mut {text}"), takes)
         ),
+    }
+}
+
+/// How to get a value out from behind the `&mut` reference `r`: take it
+/// with `std.mem.take` if its type `takes` an empty value, otherwise swap
+/// another value in with `std.mem.replace`.
+fn swap_out(r: &str, takes: bool) -> String {
+    if takes {
+        format!("take it out with `std.mem.take({r})`")
+    } else {
+        format!("swap it out with `std.mem.replace({r}, new_value)`")
     }
 }
 

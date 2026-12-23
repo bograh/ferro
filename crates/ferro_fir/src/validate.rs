@@ -2,6 +2,9 @@
 //! compiler bug: the driver runs `validate` after lowering in debug builds
 //! of `ferro`, and the FIR tests run it on everything they lower.
 
+use ferro_sema::BuiltinEnum;
+use ferro_syntax::ast::ReceiverKind;
+
 use crate::fir::*;
 
 /// Checks every function in `m`. The error names the function and the
@@ -185,6 +188,7 @@ impl Validator<'_> {
                 Ok(*ty)
             }
             Rvalue::Clone(place) => self.place_ty(place),
+            Rvalue::Str(_) => Ok(Ty::STRING),
             Rvalue::BoxNew(op) => {
                 let inner = self.operand_ty(op)?;
                 self.m.tcx.lookup(&TyKind::Box(inner)).ok_or_else(|| {
@@ -236,6 +240,16 @@ impl Validator<'_> {
                     return Ok(ta);
                 }
                 self.expect_ty("right operand", tb, ta)?;
+                if ta == Ty::STRING {
+                    for x in [a, b] {
+                        if matches!(x, Operand::Move(_)) {
+                            return Err(format!("`{}` on strings moves an operand", op.as_str()));
+                        }
+                    }
+                    if !matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Add) {
+                        return Err(format!("`{}` on strings", op.as_str()));
+                    }
+                }
                 Ok(match op {
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         Ty::BOOL
@@ -247,6 +261,57 @@ impl Validator<'_> {
                 })
             }
         }
+    }
+
+    /// A call of the `String` method `m`: the receiver reference, then
+    /// the method's arguments, and a destination for what it returns.
+    fn string_call(&self, m: StringMethod, args: &[Operand], dest_ty: Ty) -> Result<(), String> {
+        let tcx = &self.m.tcx;
+        let name = format!("String.{}", m.name());
+        let tys = args
+            .iter()
+            .map(|a| self.operand_ty(a))
+            .collect::<Result<Vec<Ty>, String>>()?;
+        let ref_to_string = |ty: Ty, mutable: bool| tcx.pointee(ty) == Some((Ty::STRING, mutable));
+        let receiver_mut = m.receiver() == ReceiverKind::RefMut;
+        let args_ok = match (m, tys.as_slice()) {
+            (StringMethod::Push, [r, c]) => ref_to_string(*r, receiver_mut) && *c == Ty::CHAR,
+            (StringMethod::PushStr, [r, s]) => {
+                ref_to_string(*r, receiver_mut) && ref_to_string(*s, false)
+            }
+            (StringMethod::Push | StringMethod::PushStr, _) => false,
+            (_, [r]) => ref_to_string(*r, receiver_mut),
+            _ => false,
+        };
+        if !args_ok {
+            let tys: Vec<String> = tys.iter().map(|t| self.ty_name(*t)).collect();
+            return Err(format!(
+                "call to `{name}` with arguments ({})",
+                tys.join(", ")
+            ));
+        }
+        let parsed = |value: Ty| {
+            tcx.builtin_enum_of(dest_ty) == Some(BuiltinEnum::Result)
+                && tcx.builtin_payload(dest_ty, BuiltinEnum::OK) == Some(value)
+                && tcx.builtin_payload(dest_ty, BuiltinEnum::ERR) == Some(Ty::STRING)
+        };
+        let dest_ok = match m {
+            StringMethod::Len => dest_ty == Ty::I64,
+            StringMethod::IsEmpty => dest_ty == Ty::BOOL,
+            StringMethod::Push | StringMethod::PushStr => dest_ty == Ty::UNIT,
+            StringMethod::Trim | StringMethod::ToUpper | StringMethod::ToLower => {
+                dest_ty == Ty::STRING
+            }
+            StringMethod::ParseInt => parsed(Ty::I64),
+            StringMethod::ParseFloat => parsed(Ty::F64),
+        };
+        if !dest_ok {
+            return Err(format!(
+                "call to `{name}` returns into a `{}`",
+                self.ty_name(dest_ty)
+            ));
+        }
+        Ok(())
     }
 
     fn statement(&self, s: &Statement) -> Result<(), String> {
@@ -385,6 +450,41 @@ impl Validator<'_> {
                             return Err(format!("call to `{name}` has no return block"));
                         }
                         Ok(())
+                    }
+                    Callee::MemTake => {
+                        let [a] = args.as_slice() else {
+                            return Err("`std.mem.take` takes 1 argument".into());
+                        };
+                        let a_ty = self.operand_ty(a)?;
+                        if a_ty == Ty::NEVER {
+                            return Ok(());
+                        }
+                        let TyKind::Ref(true, value_ty) = *self.m.tcx.kind(a_ty) else {
+                            return Err(format!(
+                                "argument to `std.mem.take` has type `{}`, expected a `&mut`",
+                                self.ty_name(a_ty)
+                            ));
+                        };
+                        if !self.m.tcx.has_empty_value(value_ty) {
+                            return Err(format!(
+                                "`std.mem.take` of `{}`, which has no empty value",
+                                self.ty_name(value_ty)
+                            ));
+                        }
+                        self.expect_ty("call destination", dest_ty, value_ty)?;
+                        if target.is_none() {
+                            return Err("call to `std.mem.take` has no return block".into());
+                        }
+                        Ok(())
+                    }
+                    Callee::String(sm) => {
+                        if target.is_none() {
+                            return Err(format!(
+                                "call to `String.{}` has no return block",
+                                sm.name()
+                            ));
+                        }
+                        self.string_call(*sm, args, dest_ty)
                     }
                 }
             }
@@ -685,6 +785,85 @@ mod tests {
         assert_eq!(
             with_call(&m, wrong),
             Err("invalid FIR in `main`: bb0: second argument to `std.mem.replace` has type `bool`, expected `i64`".into())
+        );
+    }
+
+    #[test]
+    fn checks_strings() {
+        // `_2: String`, `_3: &mut String`, `_4: bool`, `_5: &mut i64`,
+        // `_6: Result[i64, String]`.
+        let mut m = module(unit_fn(vec![], Terminator::Return));
+        let mut_ref = m.tcx.intern(TyKind::Ref(true, Ty::STRING));
+        let int_ref = m.tcx.intern(TyKind::Ref(true, Ty::I64));
+        let parsed = m.tcx.result(Ty::I64, Ty::STRING);
+        let f = &mut m.fns[0];
+        for ty in [Ty::STRING, mut_ref, Ty::BOOL, int_ref, parsed] {
+            f.locals.push(LocalDecl { ty, name: None });
+        }
+        let s = || Operand::Copy(Place::local(Local(2)));
+        let with = |m: &FirModule, stmts: Vec<Statement>, term: Option<Terminator>| {
+            let mut m = m.clone();
+            m.fns[0].blocks[0].stmts = stmts;
+            if let Some(term) = term {
+                m.fns[0].blocks[0].term = term;
+                m.fns[0].blocks.push(BasicBlock {
+                    stmts: vec![assign(0, Rvalue::Use(Operand::unit()))],
+                    term: Terminator::Return,
+                });
+            }
+            validate(&m)
+        };
+        let ok = vec![
+            assign(2, Rvalue::Str("hi".into())),
+            assign(4, Rvalue::Binary(BinOp::Eq, s(), s())),
+            assign(2, Rvalue::Binary(BinOp::Add, s(), s())),
+        ];
+        assert_eq!(with(&m, ok, None), Ok(()));
+        let less = vec![assign(4, Rvalue::Binary(BinOp::Lt, s(), s()))];
+        assert_eq!(
+            with(&m, less, None),
+            Err("invalid FIR in `main`: bb0: `<` on strings".into())
+        );
+        let moved = Operand::Move(Place::local(Local(2)));
+        let moving = vec![assign(4, Rvalue::Binary(BinOp::Eq, s(), moved))];
+        assert_eq!(
+            with(&m, moving, None),
+            Err("invalid FIR in `main`: bb0: `==` on strings moves an operand".into())
+        );
+        let call = |callee: Callee, args: Vec<Operand>, dest: u32| Terminator::Call {
+            callee,
+            args,
+            dest: Place::local(Local(dest)),
+            target: Some(BlockId(1)),
+            span: Span::new(0, 0),
+        };
+        let r = |l: u32| Operand::Copy(Place::local(Local(l)));
+        let char = Operand::Const(Const::Char('a'), Ty::CHAR);
+        let push = call(
+            Callee::String(StringMethod::Push),
+            vec![r(3), char.clone()],
+            0,
+        );
+        assert_eq!(with(&m, vec![], Some(push)), Ok(()));
+        let parse = call(Callee::String(StringMethod::ParseInt), vec![r(3)], 6);
+        assert_eq!(
+            with(&m, vec![], Some(parse)),
+            Err("invalid FIR in `main`: bb0: call to `String.parse_int` with arguments (&mut String)".into())
+        );
+        let push = call(Callee::String(StringMethod::Push), vec![r(3), char], 4);
+        assert_eq!(
+            with(&m, vec![], Some(push)),
+            Err("invalid FIR in `main`: bb0: call to `String.push` returns into a `bool`".into())
+        );
+        let take = call(Callee::MemTake, vec![r(3)], 2);
+        assert_eq!(with(&m, vec![], Some(take)), Ok(()));
+        let take = call(Callee::MemTake, vec![r(5)], 1);
+        assert_eq!(
+            with(&m, vec![], Some(take)),
+            Err(
+                "invalid FIR in `main`: bb0: `std.mem.take` of `i64`, which has no empty value"
+                    .into()
+            )
         );
     }
 

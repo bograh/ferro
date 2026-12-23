@@ -6,13 +6,13 @@
 |---|---|---|---|
 | 1 | `\|\|` | `bool` | `bool` (short-circuit) |
 | 2 | `&&` | `bool` | `bool` (short-circuit) |
-| 3 | `==` `!=` | two values of the same number type, `bool`, `char` or `()` | `bool` |
+| 3 | `==` `!=` | two values of the same number type, `bool`, `char`, `()` or `String` | `bool` |
 | 3 | `<` `<=` `>` `>=` | two values of the same number type, `bool` or `char` | `bool` |
 | 4 | `\|` | integers or `bool` | same type (bitwise or) |
 | 5 | `^` | integers or `bool` | same type (bitwise xor) |
 | 6 | `&` | integers or `bool` | same type (bitwise and) |
 | 7 | `<<` `>>` | an integer, shifted by any integer type | the left type (`>>` is arithmetic for signed types) |
-| 8 | `+` `-` | numbers of the same type | same type |
+| 8 | `+` `-` | numbers of the same type; `+` also joins two `String`s (see [Strings](13-strings.md#operators)) | same type |
 | 9 | `*` `/` `%` | numbers of the same type | same type |
 | prefix | `-` | a signed integer or a float | same type |
 | prefix | `!` | `bool` or an integer | logical not for `bool`, bitwise not for integers |

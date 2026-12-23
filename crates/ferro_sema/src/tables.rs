@@ -78,6 +78,14 @@ pub enum MethodRes {
     /// `std.mem.replace(dest, v)`: stores `v` behind the `&mut T` `dest`
     /// and returns the value that was there.
     MemReplace,
+    /// `std.mem.take(dest)`: returns the value behind the `&mut T` `dest`
+    /// and leaves `T`'s empty value there (see `TyCtx::has_empty_value`).
+    MemTake,
+    /// `String.new()`: an empty string.
+    StringNew,
+    /// A method of `String`. The receiver is borrowed (through any
+    /// references and boxes) as the method says.
+    String(StringMethod),
     /// `o.is_some()`, `o.is_none()`, `r.is_ok()` or `r.is_err()`: whether
     /// the receiver, borrowed through any references and boxes, holds the
     /// variant with this index.
@@ -92,6 +100,71 @@ pub enum MethodRes {
     /// receiver (which is moved) holds, or else `None`, dropping what the
     /// other variant holds.
     VariantToOption(u32),
+}
+
+/// The methods of `String`, which the runtime implements. Each borrows
+/// its receiver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StringMethod {
+    /// `len() -> int`: the length in bytes.
+    Len,
+    /// `is_empty() -> bool`
+    IsEmpty,
+    /// `push(c: char)`: appends `c`, UTF-8 encoded.
+    Push,
+    /// `push_str(s: &String)`: appends a copy of `s`.
+    PushStr,
+    /// `trim() -> String`: a copy without leading and trailing whitespace.
+    Trim,
+    /// `to_upper() -> String`: a copy with ASCII letters in upper case.
+    ToUpper,
+    /// `to_lower() -> String`: a copy with ASCII letters in lower case.
+    ToLower,
+    /// `parse_int() -> Result[int, String]`
+    ParseInt,
+    /// `parse_float() -> Result[f64, String]`
+    ParseFloat,
+}
+
+impl StringMethod {
+    pub const ALL: [StringMethod; 9] = [
+        StringMethod::Len,
+        StringMethod::IsEmpty,
+        StringMethod::Push,
+        StringMethod::PushStr,
+        StringMethod::Trim,
+        StringMethod::ToUpper,
+        StringMethod::ToLower,
+        StringMethod::ParseInt,
+        StringMethod::ParseFloat,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            StringMethod::Len => "len",
+            StringMethod::IsEmpty => "is_empty",
+            StringMethod::Push => "push",
+            StringMethod::PushStr => "push_str",
+            StringMethod::Trim => "trim",
+            StringMethod::ToUpper => "to_upper",
+            StringMethod::ToLower => "to_lower",
+            StringMethod::ParseInt => "parse_int",
+            StringMethod::ParseFloat => "parse_float",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<StringMethod> {
+        StringMethod::ALL.into_iter().find(|m| m.name() == name)
+    }
+
+    /// `&mut self` for the methods that change the string, `&self` for
+    /// the others.
+    pub fn receiver(self) -> ReceiverKind {
+        match self {
+            StringMethod::Push | StringMethod::PushStr => ReceiverKind::RefMut,
+            _ => ReceiverKind::Ref,
+        }
+    }
 }
 
 /// An argument whose reference type is converted to the parameter's:

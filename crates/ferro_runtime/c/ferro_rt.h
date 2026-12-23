@@ -37,6 +37,51 @@ void ferro_write_f32(FILE *f, float v, bool debug);
 void ferro_write_char(FILE *f, uint32_t c, bool debug);
 void ferro_write_newline(FILE *f);
 
+/* ----- strings --------------------------------------------------------------
+ * A `String` owns the `cap` bytes at `ptr` (NULL when `cap` is 0, so the
+ * empty string allocates nothing), of which the first `len` hold UTF-8
+ * text. There is no terminating NUL. The functions that take a `const`
+ * pointer only read the string. */
+typedef struct ferro_string {
+    char *ptr;
+    size_t len;
+    size_t cap;
+} ferro_string;
+
+/* The empty string. */
+static inline ferro_string ferro_string_new(void) {
+    ferro_string s = {NULL, 0, 0};
+    return s;
+}
+
+/* A new string holding a copy of the `len` bytes at `s`. */
+ferro_string ferro_string_from(const char *s, size_t len);
+ferro_string ferro_string_clone(const ferro_string *s);
+/* Frees the buffer. The string must not be used again. */
+void ferro_string_drop(ferro_string *s);
+bool ferro_string_eq(const ferro_string *a, const ferro_string *b);
+/* `a + b`: a new string; both operands are only read. */
+ferro_string ferro_string_concat(const ferro_string *a, const ferro_string *b);
+/* The length in bytes. */
+int64_t ferro_string_len(const ferro_string *s);
+/* Appends the char `c`, UTF-8 encoded. */
+void ferro_string_push(ferro_string *s, uint32_t c);
+/* Appends a copy of `t`, which may be `s` itself. */
+void ferro_string_push_str(ferro_string *s, const ferro_string *t);
+/* A copy without leading and trailing whitespace (Unicode White_Space,
+ * as Rust's `char::is_whitespace`). */
+ferro_string ferro_string_trim(const ferro_string *s);
+/* Copies with ASCII letters changed; other characters are kept. */
+ferro_string ferro_string_to_upper(const ferro_string *s);
+ferro_string ferro_string_to_lower(const ferro_string *s);
+/* Parse all of `s` as Rust's `i64::from_str` and `f64::from_str` do.
+ * On success they store the value in `*out` and return true; otherwise
+ * they store a new string with Rust's error message in `*err`. */
+bool ferro_string_parse_int(const ferro_string *s, int64_t *out, ferro_string *err);
+bool ferro_string_parse_float(const ferro_string *s, double *out, ferro_string *err);
+/* Display (the text) or Debug (quoted, with escapes) of a string. */
+void ferro_write_string(FILE *f, ferro_string s, bool debug);
+
 #define FERRO_OVERFLOW(cond, msg)                                              \
     do {                                                                       \
         if (FERRO_CHECKED && (cond)) ferro_panic(msg, loc);                    \

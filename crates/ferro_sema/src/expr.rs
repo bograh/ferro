@@ -9,13 +9,18 @@ use ferro_syntax::ast::*;
 use crate::LocalId;
 use crate::check::{Checker, LoopCx, LoopKind};
 use crate::format::parse_format;
-use crate::{Builtin, BuiltinEnum, Coercion, FmtPiece, MethodRes, Res, Ty, TyKind};
+use crate::{Builtin, BuiltinEnum, Coercion, FmtPiece, MethodRes, Res, StringMethod, Ty, TyKind};
 
 /// The functions of `std`, for hints.
 const STD_FNS: &str = "call its functions by their full path: `std.mem.swap(&mut a, &mut b)`, `std.mem.replace(&mut place, value)`";
 
 /// The functions of `std.mem`, for hints.
-const STD_MEM_FNS: &str = "`swap(&mut a, &mut b)` and `replace(&mut place, value)`";
+const STD_MEM_FNS: &str =
+    "`swap(&mut a, &mut b)`, `replace(&mut place, value)` and `take(&mut place)`";
+
+/// The types `std.mem.take` works on (see `TyCtx::has_empty_value`), for
+/// hints.
+const TAKE_TYPES: &str = "on a `String`, leaving `\"\"` behind, and on an `Option`, leaving `None`";
 
 /// See `Checker::place_mutability`.
 pub(crate) enum PlaceMut {
@@ -65,15 +70,6 @@ impl Checker<'_> {
         ty
     }
 
-    fn unsupported(&mut self, e: ExprId, what: &str) -> Ty {
-        let span = self.span(e);
-        self.err(
-            Diagnostic::error("E0299", format!("{what} are not supported yet"))
-                .primary(span, "not supported in this version of ferro"),
-        );
-        Ty::ERROR
-    }
-
     fn expr_inner(&mut self, e: ExprId, expected: Option<Ty>) -> Ty {
         let span = self.span(e);
         match &self.m.expr(e).kind {
@@ -83,7 +79,7 @@ impl Checker<'_> {
                 _ => Ty::F64,
             },
             ExprKind::Char(_) => Ty::CHAR,
-            ExprKind::Str(_) => self.unsupported(e, "string values outside of `println`"),
+            ExprKind::Str(_) => Ty::STRING,
             ExprKind::Bool(_) => Ty::BOOL,
             ExprKind::Unit => Ty::UNIT,
             ExprKind::Name(sym) => self.name_expr(e, *sym, expected),
@@ -370,7 +366,9 @@ impl Checker<'_> {
         use BinOp::*;
         let kind = self.t.tcx.kind(ty);
         match op {
-            Add | Sub | Mul | Div | Rem => matches!(kind, TyKind::Int(_) | TyKind::Float(_)),
+            // `a + b` on strings makes a new string from both.
+            Add => matches!(kind, TyKind::Int(_) | TyKind::Float(_) | TyKind::String),
+            Sub | Mul | Div | Rem => matches!(kind, TyKind::Int(_) | TyKind::Float(_)),
             BitAnd | BitOr | BitXor => matches!(kind, TyKind::Int(_) | TyKind::Bool),
             Shl | Shr => matches!(kind, TyKind::Int(_)),
             Lt | Le | Gt | Ge => matches!(
@@ -379,7 +377,12 @@ impl Checker<'_> {
             ),
             Eq | Ne => matches!(
                 kind,
-                TyKind::Int(_) | TyKind::Float(_) | TyKind::Char | TyKind::Bool | TyKind::Unit
+                TyKind::Int(_)
+                    | TyKind::Float(_)
+                    | TyKind::Char
+                    | TyKind::Bool
+                    | TyKind::Unit
+                    | TyKind::String
             ),
             And | Or => matches!(kind, TyKind::Bool),
         }
@@ -595,6 +598,10 @@ impl Checker<'_> {
                 );
             }
             _ => {}
+        }
+        // `s += t` on strings is lowered as `s.push_str(&t)`.
+        if op == Some(BinOp::Add) && lhs_ty == Ty::STRING {
+            self.string_sig(StringMethod::PushStr);
         }
         // Compound assignment exists only for `+ - * / %` (see the lexer).
         match op {
@@ -1049,9 +1056,13 @@ impl Checker<'_> {
         if let Some(module) = self.std_module(recv) {
             return self.std_call(e, recv, module, name, args, expected);
         }
-        if self.is_box_name(recv) {
+        if self.is_builtin_name(recv, "Box") {
             self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
             return self.box_call(e, name, args, expected);
+        }
+        if self.is_builtin_name(recv, "String") {
+            self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
+            return self.string_assoc_call(e, name, args);
         }
         if let Some(owner) = self.type_name_expr(recv) {
             // On an enum, a name that isn't an associated function is a
@@ -1121,6 +1132,9 @@ impl Checker<'_> {
         if let Some(which) = self.t.tcx.builtin_enum_of(self_ty) {
             return self.builtin_enum_method(e, self_ty, which, name, args);
         }
+        if self_ty == Ty::STRING {
+            return self.string_method(e, recv, name, args);
+        }
         self.check_args_only(args);
         let msg = format!(
             "no method named `{method}` found for type `{}`",
@@ -1130,12 +1144,13 @@ impl Checker<'_> {
         Ty::ERROR
     }
 
-    /// True if `e` is the name `Box` (and not a variable called `Box`).
-    fn is_box_name(&self, e: ExprId) -> bool {
+    /// True if `e` is the name of the built-in type `name` (and not a
+    /// variable called that): the `Box` of `Box.new(x)`.
+    fn is_builtin_name(&self, e: ExprId, name: &str) -> bool {
         let ExprKind::Name(sym) = self.m.expr(e).kind else {
             return false;
         };
-        self.name(sym) == "Box" && !self.scopes.iter().any(|s| s.contains_key(&sym))
+        self.name(sym) == name && !self.scopes.iter().any(|s| s.contains_key(&sym))
     }
 
     /// `Box.new(x)` or `Box.into_inner(b)`. The expected type flows into
@@ -1249,27 +1264,24 @@ impl Checker<'_> {
         self.mem_call(e, name, args, expected)
     }
 
-    /// `std.mem.swap(&mut a, &mut b)` or `std.mem.replace(&mut a, v)`.
-    /// The value type `T` comes from the first argument, which must be a
-    /// `&mut T`; the second is a `&mut T` for `swap` and a `T` for
-    /// `replace`, which returns a `T`.
+    /// `std.mem.swap(&mut a, &mut b)`, `std.mem.replace(&mut a, v)` or
+    /// `std.mem.take(&mut a)`. The value type `T` comes from the first
+    /// argument, which must be a `&mut T`; the second is a `&mut T` for
+    /// `swap` and a `T` for `replace`. `replace` and `take` return a `T`;
+    /// `take` needs a `T` with an empty value to leave behind (E0240).
     fn mem_call(&mut self, e: ExprId, name: Ident, args: &[ExprId], expected: Option<Ty>) -> Ty {
         let method = self.name(name.sym).to_string();
-        let res = match method.as_str() {
-            "swap" => MethodRes::MemSwap,
-            "replace" => MethodRes::MemReplace,
+        let (res, arity) = match method.as_str() {
+            "swap" => (MethodRes::MemSwap, 2),
+            "replace" => (MethodRes::MemReplace, 2),
+            "take" => (MethodRes::MemTake, 1),
             _ => {
                 self.check_args_only(args);
                 let msg = format!("cannot find function `std.mem.{method}`");
-                let hint = if method == "take" {
-                    "`std.mem.take` is planned: it comes with `String`, `Vec` and `Option`. Use `std.mem.replace(&mut place, new_value)` for now".to_string()
-                } else {
-                    format!("`std.mem` has {STD_MEM_FNS}")
-                };
                 self.err(
                     Diagnostic::error("E0225", msg)
                         .primary(name.span, "not found in `std.mem`")
-                        .hint(hint),
+                        .hint(format!("`std.mem` has {STD_MEM_FNS}")),
                 );
                 return Ty::ERROR;
             }
@@ -1284,10 +1296,10 @@ impl Checker<'_> {
                 value
             }
         };
-        if args.len() != 2 {
+        if args.len() != arity {
             self.check_args_only(args);
             let msg = format!(
-                "function `std.mem.{method}` takes 2 argument(s) but {} were supplied",
+                "function `std.mem.{method}` takes {arity} argument(s) but {} were supplied",
                 args.len()
             );
             let span = self.span(e);
@@ -1296,7 +1308,7 @@ impl Checker<'_> {
         }
         // `std.mem.replace(&mut x, 1)` where a `u8` is expected: `x` is one.
         let hint = expected
-            .filter(|t| res == MethodRes::MemReplace && !matches!(*t, Ty::ERROR | Ty::NEVER))
+            .filter(|t| res != MethodRes::MemSwap && !matches!(*t, Ty::ERROR | Ty::NEVER))
             .map(|t| self.t.tcx.intern(TyKind::Ref(true, t)));
         let first = self.expr_with(args[0], hint);
         let value_ty = match self.t.tcx.pointee(first) {
@@ -1320,7 +1332,7 @@ impl Checker<'_> {
             }
         };
         if value_ty == Ty::ERROR {
-            self.expr(args[1]);
+            self.check_args_only(&args[1..]);
             // `std.mem.replace(return 3, x)`: the call never happens.
             return result(if first == Ty::NEVER {
                 Ty::NEVER
@@ -1328,11 +1340,28 @@ impl Checker<'_> {
                 Ty::ERROR
             });
         }
-        if res == MethodRes::MemSwap {
-            let param = self.t.tcx.intern(TyKind::Ref(true, value_ty));
-            self.expect_arg(args[1], param);
-        } else {
-            self.expect(args[1], value_ty);
+        match res {
+            MethodRes::MemSwap => {
+                let param = self.t.tcx.intern(TyKind::Ref(true, value_ty));
+                self.expect_arg(args[1], param);
+            }
+            MethodRes::MemReplace => {
+                self.expect(args[1], value_ty);
+            }
+            _ if !self.t.tcx.has_empty_value(value_ty) => {
+                let msg = format!(
+                    "`std.mem.take` can't be used on a `{}`, which has no empty value",
+                    self.ty_name(value_ty)
+                );
+                let span = self.span(args[0]);
+                self.err(
+                    Diagnostic::error("E0240", msg)
+                        .primary(span, format!("this borrows a `{}`", self.ty_name(value_ty)))
+                        .note(format!("`std.mem.take` works {TAKE_TYPES}"))
+                        .hint("put a value of your choice in its place with `std.mem.replace(&mut place, new_value)`"),
+                );
+            }
+            _ => {}
         }
         result(value_ty)
     }
@@ -1379,7 +1408,7 @@ impl Checker<'_> {
     /// reborrowed (`r.bump()` borrows `*r`), so only the references
     /// matter. Values that aren't places (temporaries) may always be
     /// borrowed.
-    fn check_mut_borrow(&mut self, recv: ExprId, is_receiver: bool) {
+    pub(crate) fn check_mut_borrow(&mut self, recv: ExprId, is_receiver: bool) {
         let span = self.span(recv);
         let recv_ty = self.t.ty(recv);
         if is_receiver && let Some(mutable) = self.t.tcx.deref_mutability(recv_ty) {
@@ -1451,13 +1480,21 @@ impl Checker<'_> {
         });
         let Some(lit) = lit else {
             self.check_args_only(args);
-            self.err(
-                Diagnostic::error(
-                    "E0215",
-                    format!("the first argument to `{fname}` must be a string literal"),
-                )
-                .primary(call_span, ""),
-            );
+            let d = Diagnostic::error(
+                "E0215",
+                format!("the first argument to `{fname}` must be a string literal"),
+            )
+            .primary(call_span, "");
+            let d = match args.first() {
+                Some(a) if self.t.ty(*a) == Ty::STRING && b == Builtin::Panic => d.hint(
+                    "the message is written in place; to show a `String`, print it with `eprintln(\"{}\", s)` first",
+                ),
+                Some(a) if self.t.ty(*a) == Ty::STRING => d.hint(format!(
+                    "the format string is written in place; print a `String` through a placeholder: `{fname}(\"{{}}\", s)`"
+                )),
+                _ => d,
+            };
+            self.err(d);
             return if b == Builtin::Panic {
                 Ty::NEVER
             } else {
@@ -1524,8 +1561,8 @@ impl Checker<'_> {
         Ty::UNIT
     }
 
-    /// Types that `{}` can print: numbers, `bool` and `char`, and
-    /// references to them (which print what they point to).
+    /// Types that `{}` can print: numbers, `bool`, `char` and `String`,
+    /// and references and boxes of them (which print what they point to).
     fn displayable(&self, ty: Ty) -> bool {
         matches!(
             self.t.tcx.kind(self.t.tcx.auto_deref(ty)),
@@ -1533,6 +1570,7 @@ impl Checker<'_> {
                 | TyKind::Float(_)
                 | TyKind::Bool
                 | TyKind::Char
+                | TyKind::String
                 | TyKind::Never
                 | TyKind::Error
         )

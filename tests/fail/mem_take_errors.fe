@@ -1,0 +1,29 @@
+// `std.mem.take` leaves an empty value behind, so it works only on
+// `String` and `Option` (E0240). Its argument must be a `&mut` (E0202) to
+// something that may change (E0302), and it takes one argument (E0203).
+type Point struct {
+    x: int
+}
+
+fn take_from(r: &mut Result[int, String]) -> Result[int, String] {
+    std.mem.take(r) // error: E0240 @ 9
+}
+
+fn main() {
+    var n = 5
+    var p = Point { x: 1 }
+    var b = Box.new("boxed")
+    var t = ("a", Some("b"))
+    let s = "fixed"
+    var o: Option[String] = None
+    let _ = std.mem.take(&mut n) // error: E0240 @ 19
+    let _ = std.mem.take(&mut p) // error: E0240 @ 20
+    let _ = std.mem.take(&mut b) // error: E0240 @ 21
+    let _ = std.mem.take(&mut t) // error: E0240 @ 22
+    let _ = std.mem.take(&mut t.1)
+    let _ = std.mem.take(&mut *b)
+    let _ = std.mem.take(&o) // error: E0202 @ 25
+    let _ = std.mem.take(o) // error: E0202 @ 26
+    let _ = std.mem.take(&mut s) // error: E0302 @ 27
+    let _ = std.mem.take(&mut o, 1) // error: E0203 @ 28
+}

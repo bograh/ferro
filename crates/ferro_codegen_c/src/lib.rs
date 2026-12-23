@@ -7,8 +7,9 @@ use ferro_fir::*;
 
 mod types;
 
+use ferro_sema::BuiltinEnum;
 use types::{
-    box_inner_fn, box_new_fn, c_type, clone_value, drop_fn, field_name, int_c_type,
+    box_inner_fn, box_new_fn, c_type, clone_value, drop_fn, empty_value, field_name, int_c_type,
     variant_field_name, write_value,
 };
 
@@ -244,6 +245,7 @@ impl FnGen<'_> {
                     self.operand(op)
                 )
             }
+            Rvalue::Str(text) => format!("ferro_string_from({}, {})", c_string(text), text.len()),
             Rvalue::Variant(ty, v, ops) => {
                 let c_ty = c_type(self.m, *ty);
                 if ops.is_empty() {
@@ -270,6 +272,15 @@ impl FnGen<'_> {
             Rvalue::Binary(op, a, b) => {
                 let ty = self.ty(a);
                 let (a, b) = (self.operand(a), self.operand(b));
+                if ty == Ty::STRING {
+                    // The operands are places, read where they are.
+                    return match op {
+                        BinOp::Eq => format!("ferro_string_eq(&{a}, &{b})"),
+                        BinOp::Ne => format!("(!ferro_string_eq(&{a}, &{b}))"),
+                        BinOp::Add => format!("ferro_string_concat(&{a}, &{b})"),
+                        _ => unreachable!("`{}` on strings", op.as_str()),
+                    };
+                }
                 let loc = self.loc(span);
                 let name = match op {
                     BinOp::Add => "add",
@@ -320,6 +331,42 @@ impl FnGen<'_> {
                 };
             }
         }
+    }
+
+    /// A call of the `String` method `m`, implemented by the runtime. The
+    /// first argument is a pointer to the receiver.
+    fn string_call(&mut self, m: StringMethod, args: &[Operand], dest: &Place) {
+        let args: Vec<String> = args.iter().map(|a| self.operand(a)).collect();
+        let dest_ty = self.f.place_ty(&self.m.tcx, dest);
+        let dest = self.place(dest);
+        let s = &args[0];
+        let line = match m {
+            StringMethod::Len => format!("{dest} = ferro_string_len({s});"),
+            StringMethod::IsEmpty => format!("{dest} = ferro_string_len({s}) == 0;"),
+            StringMethod::Push => format!("ferro_string_push({s}, {}); {dest} = 0;", args[1]),
+            StringMethod::PushStr => {
+                format!("ferro_string_push_str({s}, {}); {dest} = 0;", args[1])
+            }
+            StringMethod::Trim => format!("{dest} = ferro_string_trim({s});"),
+            StringMethod::ToUpper => format!("{dest} = ferro_string_to_upper({s});"),
+            StringMethod::ToLower => format!("{dest} = ferro_string_to_lower({s});"),
+            StringMethod::ParseInt | StringMethod::ParseFloat => {
+                // The runtime stores the value or the error message; either
+                // is wrapped in the `Result`.
+                let (value_ty, parse) = match m {
+                    StringMethod::ParseInt => ("int64_t", "ferro_string_parse_int"),
+                    _ => ("double", "ferro_string_parse_float"),
+                };
+                let result = c_type(self.m, dest_ty);
+                let (ok, err) = (BuiltinEnum::OK, BuiltinEnum::ERR);
+                format!(
+                    "{{ {value_ty} ferro_v; ferro_string ferro_e; \
+                     if ({parse}({s}, &ferro_v, &ferro_e)) {dest} = (({result}){{ .tag = {ok}, .u.v{ok} = {{ ferro_v }} }}); \
+                     else {dest} = (({result}){{ .tag = {err}, .u.v{err} = {{ ferro_e }} }}); }}"
+                )
+            }
+        };
+        let _ = writeln!(self.out, "    {line}");
     }
 
     fn terminator(&mut self, t: &Terminator) {
@@ -428,6 +475,14 @@ impl FnGen<'_> {
                         let _ = writeln!(self.out, "    {} = *{a};", self.place(dest));
                         let _ = writeln!(self.out, "    *{a} = {v};");
                     }
+                    Callee::MemTake => {
+                        let a = self.operand(&args[0]);
+                        let value_ty = self.m.tcx.deref_target(self.ty(&args[0]));
+                        let empty = empty_value(self.m, value_ty.expect("checked by validate"));
+                        let _ = writeln!(self.out, "    {} = *{a};", self.place(dest));
+                        let _ = writeln!(self.out, "    *{a} = {empty};");
+                    }
+                    Callee::String(sm) => self.string_call(*sm, args, dest),
                 }
                 if let Some(t) = target {
                     let _ = writeln!(self.out, "    goto bb{};", t.0);

@@ -1,7 +1,7 @@
-// Misusing `std.mem.swap` and `std.mem.replace`: arguments that aren't
-// `&mut` (E0202, E0302), overlapping arguments (E0303), a moved value
-// (E0301 needs a program without other errors, see `mem_moves.fe`), and
-// names in `std` that don't exist (E0201, E0225).
+// Misusing `std.mem`: arguments that aren't `&mut` (E0202, E0302),
+// overlapping arguments (E0303), `take` on a type with no empty value
+// (E0240), a moved value (E0301 needs a program without other errors, see
+// `mem_moves.fe`), and names in `std` that don't exist (E0201, E0225).
 type Point struct { x: int, y: int }
 
 fn main() {
@@ -18,7 +18,7 @@ fn main() {
     std.mem.swap(&mut a, &mut a) // error: E0303 @ 18
     std.mem.swap(&mut p.x, &mut p.x) // error: E0303 @ 19
     let q = std.mem.replace(&mut p, p) // error: E0303 @ 20
-    std.mem.take(&mut p) // error: E0225 @ 21
+    std.mem.take(&mut p) // error: E0240 @ 21
     std.mem.forget(p) // error: E0225 @ 22
     std.io.read(1) // error: E0201 @ 23
     let s = std // error: E0201 @ 24

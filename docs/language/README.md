@@ -41,7 +41,7 @@ $ ferro run fib.fe
 10. [Ownership and references](10-ownership.md): moves, `.clone()`, `&T` and `&mut T`, `&`, `*`, automatic dereferencing, reference conversions at calls, where references can be, matching on references, aliasing rules, `std.mem.swap` and `std.mem.replace`, drops
 11. [Boxes](11-boxes.md): `Box[T]`, `*b`, `Box.into_inner`, recursive types, a binary search tree, deep `.clone()`
 12. [Option and Result](12-option-and-result.md): `Option[T]`, `Result[T, E]`, `Some`/`None`/`Ok`/`Err`, type inference, the `?` operator, `unwrap` and the other methods
-13. Strings (*planned*, Plan 4)
+13. [Strings](13-strings.md): `String`, literals as values, printing, `==`, `+`, the methods, `parse_int`/`parse_float`, ownership, `std.mem.take`
 14. Vectors (*planned*, Plan 4)
 15. Input and files (*planned*, Plan 4)
 16. [The `ferro` tool](16-the-ferro-tool.md): `run`, `build`, `check`, and their flags
@@ -68,7 +68,8 @@ $ ferro run fib.fe
 | `Box[T]`, recursive types, deterministic drops | Implemented |
 | `std.mem.swap`, `std.mem.replace` | Implemented |
 | `Option`, `Result`, `Some`/`None`/`Ok`/`Err`, `?`, `unwrap` and friends | Implemented |
-| `String`, `Vec`, `for`, `std.mem.take` | Planned (Plan 4) |
+| `String`: literals, `==`, `+`, methods, `parse_int`/`parse_float`; `std.mem.take` | Implemented |
+| `Vec`, `for`, `String.chars`/`split_whitespace`, input and files | Planned (Plan 4) |
 | Traits, generics, closures | Planned (v0.2) |
 | Packages, `ferro test`, `ferro fmt` | Planned (v0.3) |
 | Goroutines and channels | Planned (v0.4) |

@@ -115,6 +115,9 @@ pub enum TyKind {
     /// `Box[T]`: a `T` on the heap, owned by the box. It is freed when the
     /// box is dropped.
     Box(Ty),
+    /// `String`: owned UTF-8 text on the heap, freed when the string is
+    /// dropped.
+    String,
     Never,
     Error,
 }
@@ -135,6 +138,7 @@ impl Ty {
     pub const UNIT: Ty = Ty(12);
     pub const NEVER: Ty = Ty(13);
     pub const ERROR: Ty = Ty(14);
+    pub const STRING: Ty = Ty(15);
 }
 
 /// Index into `TyCtx::adts`.
@@ -319,6 +323,7 @@ impl TyCtx {
             TyKind::Unit,
             TyKind::Never,
             TyKind::Error,
+            TyKind::String,
         ] {
             tcx.intern(kind);
         }
@@ -515,8 +520,8 @@ impl TyCtx {
         }
     }
 
-    /// True if dropping a value of type `ty` must free memory: a box, or
-    /// a tuple, struct or enum that holds one anywhere.
+    /// True if dropping a value of type `ty` must free memory: a box or a
+    /// string, or a tuple, struct or enum that holds one anywhere.
     pub fn needs_drop(&self, ty: Ty) -> bool {
         self.needs_drop_inner(ty, &mut HashSet::new())
     }
@@ -526,7 +531,7 @@ impl TyCtx {
     /// of paths through them (`T2 { a: T1, b: T1 }` looks at `T1` once).
     fn needs_drop_inner(&self, ty: Ty, seen: &mut HashSet<AdtId>) -> bool {
         match self.kind(ty) {
-            TyKind::Box(_) => true,
+            TyKind::Box(_) | TyKind::String => true,
             TyKind::Tuple(elems) => elems.iter().any(|t| self.needs_drop_inner(*t, seen)),
             TyKind::Adt(id) => {
                 // A type seen before either needs no drop (otherwise the
@@ -558,7 +563,7 @@ impl TyCtx {
 
     /// True for types whose values are copied rather than moved: scalars,
     /// `()`, references, and tuples made only of such types. Structs,
-    /// enums and boxes are moved.
+    /// enums, boxes and strings are moved.
     pub fn is_copy(&self, ty: Ty) -> bool {
         match self.kind(ty) {
             TyKind::Int(_)
@@ -570,8 +575,15 @@ impl TyCtx {
             | TyKind::Error
             | TyKind::Ref(..) => true,
             TyKind::Tuple(elems) => elems.iter().all(|t| self.is_copy(*t)),
-            TyKind::Adt(_) | TyKind::Box(_) => false,
+            TyKind::Adt(_) | TyKind::Box(_) | TyKind::String => false,
         }
+    }
+
+    /// True for the types that `std.mem.take` works on: those with an
+    /// empty value to leave behind. That is `""` for a `String` and `None`
+    /// for an `Option`.
+    pub fn has_empty_value(&self, ty: Ty) -> bool {
+        ty == Ty::STRING || self.builtin_enum_of(ty) == Some(BuiltinEnum::Option)
     }
 
     pub fn is_int(&self, ty: Ty) -> bool {
@@ -610,6 +622,7 @@ impl TyCtx {
             TyKind::Ref(false, inner) => format!("&{}", self.display(*inner)),
             TyKind::Ref(true, inner) => format!("&mut {}", self.display(*inner)),
             TyKind::Box(inner) => format!("Box[{}]", self.display(*inner)),
+            TyKind::String => "String".into(),
             TyKind::Never => "!".into(),
             TyKind::Error => "{error}".into(),
         }
@@ -631,6 +644,7 @@ mod tests {
         assert_eq!(tcx.intern(TyKind::Unit), Ty::UNIT);
         assert_eq!(tcx.intern(TyKind::Never), Ty::NEVER);
         assert_eq!(tcx.intern(TyKind::Error), Ty::ERROR);
+        assert_eq!(tcx.intern(TyKind::String), Ty::STRING);
         assert_eq!(tcx.display(Ty::I64), "i64");
         assert_eq!(tcx.display(Ty::F32), "f32");
         assert_eq!(tcx.display(Ty::UNIT), "()");
@@ -715,6 +729,19 @@ mod tests {
         let rf = tcx.intern(TyKind::Ref(false, Ty::I64));
         let opt_ref = tcx.option(rf);
         assert!(tcx.contains_ref(opt_ref) && !tcx.contains_ref(r));
+    }
+
+    #[test]
+    fn strings_are_owned() {
+        let mut tcx = TyCtx::new();
+        assert_eq!(tcx.display(Ty::STRING), "String");
+        assert!(!tcx.is_copy(Ty::STRING) && tcx.needs_drop(Ty::STRING));
+        let pair = tcx.intern(TyKind::Tuple(vec![Ty::I64, Ty::STRING]));
+        let opt = tcx.option(Ty::STRING);
+        assert!(tcx.needs_drop(pair) && tcx.needs_drop(opt));
+        assert!(tcx.has_empty_value(Ty::STRING) && tcx.has_empty_value(opt));
+        let res = tcx.result(Ty::I64, Ty::STRING);
+        assert!(!tcx.has_empty_value(res) && !tcx.has_empty_value(pair));
     }
 
     #[test]

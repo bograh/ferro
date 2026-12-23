@@ -1,0 +1,126 @@
+// `parse_int` and `parse_float` return a `Result` with Rust's error
+// messages, so `?` passes the errors on. Input is Rust-like: an optional
+// sign and digits, with no whitespace around them.
+
+// The sum of two numbers in text; the first error is returned.
+fn add(a: &String, b: &String) -> Result[int, String] {
+    let x = a.parse_int()?
+    let y = b.parse_int()?
+    Ok(x + y)
+}
+
+// Width times height. The string `label` is alive when `?` returns
+// early, and is freed there.
+fn area(w: &String, h: &String) -> Result[int, String] {
+    let label = "area of " + *w + "x" + *h
+    let width = w.trim().parse_int()?
+    let height = h.trim().parse_int()?
+    println("{}", label)
+    Ok(width * height)
+}
+
+fn half(s: &String) -> Result[f64, String] {
+    Ok(s.parse_float()? / 2.0)
+}
+
+// The error is replaced with a message of the function's own.
+fn percent(s: &String) -> Result[int, String] {
+    let n = match s.parse_int() {
+        Ok(n) => n
+        Err(e) => return Err("bad percentage `" + *s + "`: " + e)
+    }
+    if n < 0 || n > 100 {
+        return Err("out of range")
+    }
+    Ok(n)
+}
+
+fn main() {
+    println("{:?}", "42".parse_int())
+    println("{:?}", "-17".parse_int())
+    println("{:?}", "+8".parse_int())
+    println("{:?}", "007".parse_int())
+    println("{:?}", "9223372036854775807".parse_int())
+    println("{:?}", "-9223372036854775808".parse_int())
+    println("{:?}", "9223372036854775808".parse_int())
+    println("{:?}", "-9223372036854775809".parse_int())
+    println("{:?}", "".parse_int())
+    println("{:?}", "-".parse_int())
+    println("{:?}", " 1".parse_int())
+    println("{:?}", "1.5".parse_int())
+    println("{:?}", "12a".parse_int())
+
+    println("{:?}", "2.5".parse_float())
+    println("{:?}", "-0.125".parse_float())
+    println("{:?}", "1e3".parse_float())
+    println("{:?}", "+.5".parse_float())
+    println("{:?}", "5.".parse_float())
+    println("{:?}", "7".parse_float())
+    println("{:?}", "1E-2".parse_float())
+    println("{:?}", "inf".parse_float())
+    println("{:?}", "-Infinity".parse_float())
+    println("{:?}", "1e400".parse_float())
+    println("{:?}", "".parse_float())
+    println("{:?}", ".".parse_float())
+    println("{:?}", "1e".parse_float())
+    println("{:?}", " 2.0".parse_float())
+    println("{:?}", "0x10".parse_float())
+    println("{:?}", "1_000".parse_float())
+
+    // `?` returns the first error, dropping what is alive.
+    println("{:?}", add(&"20", &"22"))
+    println("{:?}", add(&"x", &"22"))
+    println("{:?}", add(&"20", &""))
+    match add(&"1", &"99999999999999999999") {
+        Ok(n) => println("sum {}", n)
+        Err(e) => println("error: {}", e)
+    }
+    println("{:?}", area(&" 6 ", &"7"))
+    println("{:?}", area(&"6", &"seven"))
+    println("{:?} {:?}", half(&"5"), half(&"five"))
+    println("{:?}", percent(&"42"))
+    println("{:?}", percent(&"420"))
+    println("{:?}", percent(&"4 2"))
+}
+
+// expect:
+// Ok(42)
+// Ok(-17)
+// Ok(8)
+// Ok(7)
+// Ok(9223372036854775807)
+// Ok(-9223372036854775808)
+// Err("number too large to fit in target type")
+// Err("number too small to fit in target type")
+// Err("cannot parse integer from empty string")
+// Err("invalid digit found in string")
+// Err("invalid digit found in string")
+// Err("invalid digit found in string")
+// Err("invalid digit found in string")
+// Ok(2.5)
+// Ok(-0.125)
+// Ok(1000.0)
+// Ok(0.5)
+// Ok(5.0)
+// Ok(7.0)
+// Ok(0.01)
+// Ok(inf)
+// Ok(-inf)
+// Ok(inf)
+// Err("cannot parse float from empty string")
+// Err("invalid float literal")
+// Err("invalid float literal")
+// Err("invalid float literal")
+// Err("invalid float literal")
+// Err("invalid float literal")
+// Ok(42)
+// Err("invalid digit found in string")
+// Err("cannot parse integer from empty string")
+// error: number too large to fit in target type
+// area of  6 x7
+// Ok(42)
+// Err("invalid digit found in string")
+// Ok(2.5) Err("invalid float literal")
+// Ok(42)
+// Err("out of range")
+// Err("bad percentage `4 2`: invalid digit found in string")

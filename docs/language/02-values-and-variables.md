@@ -51,7 +51,7 @@ Other conversions, such as `bool` to `f64` or `char` to `f64`, are errors (E0226
 
 The only automatic conversions are between reference types, for arguments: a `&mut T` can be passed where a `&T` is expected, for example (see [Passing references to functions](10-ownership.md#passing-references-to-functions)).
 
-Tuples, structs and enums have chapters of their own, and so do [`Option` and `Result`](12-option-and-result.md). `String` and `Vec` are *planned* (Plan 4).
+Tuples, structs and enums have chapters of their own, and so do [`Option` and `Result`](12-option-and-result.md) and [`String`](13-strings.md), the text type. `Vec` is *planned* (Plan 4).
 
 ## `let` and `var`
 

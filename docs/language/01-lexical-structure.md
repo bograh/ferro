@@ -61,7 +61,7 @@ else {
 
 String and character escapes: `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\'` and `\u{XXXX}` (1–6 hex digits giving a Unicode scalar value).
 
-Today a string literal can only be used as the format string of `print`/`println`/`eprintln` or as the message of `panic`. The full `String` type is *planned* (Plan 4).
+A string literal is a value of type `String`; see [Strings](13-strings.md). The format string of `print`/`println`/`eprintln` and the message of `panic` must be literals.
 
 ## Keywords
 

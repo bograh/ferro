@@ -1,0 +1,133 @@
+// `String` values: literals, printing with `{}` and `{:?}`, `==`, `!=`,
+// `+` and `+=`, and the methods.
+
+fn shout(s: &String) -> String {
+    s.to_upper() + "!"
+}
+
+// Builds `n` copies of `part`, separated by commas.
+fn repeat(part: &String, n: int) -> String {
+    var out = String.new()
+    var i = 0
+    while i < n {
+        if i > 0 {
+            out.push(',')
+        }
+        out.push_str(part)
+        i += 1
+    }
+    out
+}
+
+fn louder(b: &Box[String]) -> String {
+    b.to_upper()
+}
+
+fn describe(s: &String) -> String {
+    if s.is_empty() {
+        "empty"
+    } else if *s == "ferro" {
+        "the language"
+    } else {
+        "something else"
+    }
+}
+
+fn main() {
+    // Literals are `String` values; `{}` prints the text.
+    let hello = "hello"
+    let empty = String.new()
+    println("{} {} [{}]", hello, hello.len(), empty)
+    println("{} {}", empty.len(), empty.is_empty())
+
+    // `len` counts bytes, not chars.
+    let accents = "caf\u{e9} \u{1F600}"
+    println("{} {}", accents, accents.len())
+    println("{}", "日本".len())
+
+    // `{:?}` quotes and escapes, as Rust does; `'` is not escaped.
+    println("{:?}", "tab\tnew\nline \"quoted\" back\\slash it's")
+    println("{:?}", "nul\0 bell\u{7} del\u{7f} c1\u{85} esc\u{1b} \u{e9}")
+    println("{:?} {:?}", empty, ("a", 'b', "c\n"))
+
+    // `+` reads both operands and makes a new string.
+    let world = "world"
+    let greeting = hello + ", " + world
+    println("{} / {} / {}", greeting, hello, world)
+    println("{}", shout(&greeting))
+
+    // Concatenation in a loop, with `+`, `+=` and `push`.
+    var a = String.new()
+    var b = ""
+    var i = 0
+    while i < 5 {
+        a = a + "ab"
+        b += "x"
+        b.push(('0'.as_u32() + i.as_u32()).as_u8().as_char())
+        i += 1
+    }
+    println("{} {} {} {}", a, a.len(), b, b.len())
+    b += b
+    println("{}", b)
+    println("{}", repeat(&"na", 4))
+
+    // `==` and `!=` compare the text, also between temporaries.
+    println("{} {}", "abc" == "abc", "abc" == "abd")
+    println("{} {}", "a" + "bc" == "ab" + "c", "x" != "x" + "")
+    println("{} {}", hello == "hel" + "lo", greeting != hello)
+    println("{} {} {}", describe(&""), describe(&"ferro"), describe(&hello))
+
+    // `push` appends a char as UTF-8, `push_str` a copy of a string.
+    var s = "na"
+    s.push('\u{EF}')
+    s.push('v')
+    s.push('e')
+    s.push_str(&" + ")
+    s.push_str(&hello)
+    println("{} {}", s, s.len())
+
+    // `trim` removes leading and trailing whitespace, Unicode included;
+    // `to_upper` and `to_lower` change ASCII letters only.
+    println("[{}]", "  \t spaced out \n ".trim())
+    println("[{}]", "\u{3000}\u{a0}wide\u{2003}".trim())
+    println("[{}] [{}]", "   ".trim(), "".trim())
+    println("{} {}", "Mixed Case 123 é".to_upper(), "Mixed Case 123 É".to_lower())
+
+    // Methods work through references and boxes, and on temporaries.
+    let boxed = Box.new("boxed")
+    println("{} {} {:?}", boxed.len(), (hello + "!").len(), louder(&boxed))
+    println("{}", boxed)
+
+    // `.clone()` makes an independent copy.
+    var original = "base"
+    var copy = original.clone()
+    copy.push_str(&"-copy")
+    original += "-orig"
+    println("{} {}", original, copy)
+}
+
+// expect:
+// hello 5 []
+// 0 true
+// café 😀 10
+// 6
+// "tab\tnew\nline \"quoted\" back\\slash it's"
+// "nul\0 bell\u{7} del\u{7f} c1\u{85} esc\u{1b} é"
+// "" ("a", 'b', "c\n")
+// hello, world / hello / world
+// HELLO, WORLD!
+// ababababab 10 x0x1x2x3x4 10
+// x0x1x2x3x4x0x1x2x3x4
+// na,na,na,na
+// true false
+// true false
+// true true
+// empty the language something else
+// naïve + hello 14
+// [spaced out]
+// [wide]
+// [] []
+// MIXED CASE 123 é mixed case 123 É
+// 5 6 "BOXED"
+// boxed
+// base-orig base-copy

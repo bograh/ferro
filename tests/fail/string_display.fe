@@ -1,0 +1,17 @@
+// `{}` prints strings, and references and boxes of them, but still not
+// the types that contain them: those only have `{:?}` (E0218).
+type Person struct {
+    name: String
+}
+
+fn main() {
+    let s = "text"
+    let b = Box.new("boxed")
+    let o = Some("maybe")
+    let p = Person { name: "Ann" }
+    println("{} {}", s, b)
+    println("{:?} {:?}", o, p)
+    println("{}", o) // error: E0218 @ 14
+    println("{}", p) // error: E0218 @ 15
+    println("{}", (s, 1)) // error: E0218 @ 16
+}

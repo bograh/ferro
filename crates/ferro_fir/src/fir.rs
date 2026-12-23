@@ -1,5 +1,5 @@
 use ferro_diag::Span;
-pub use ferro_sema::{AdtDef, FloatTy, FmtPiece, IntTy, Ty, TyCtx, TyKind};
+pub use ferro_sema::{AdtDef, FloatTy, FmtPiece, IntTy, StringMethod, Ty, TyCtx, TyKind};
 pub use ferro_syntax::ast::{BinOp, UnOp};
 
 /// A local slot. `Local(0)` is the return value; `Local(1..=param_count)`
@@ -87,6 +87,8 @@ pub enum Rvalue {
     Use(Operand),
     /// Never `And`/`Or`: those are lowered to branches. Both operands have
     /// the same type, except that a shift amount may be any integer type.
+    /// On `String`s (only `==`, `!=` and `+`), both operands are places
+    /// that are read without being moved.
     Binary(BinOp, Operand, Operand),
     Unary(UnOp, Operand),
     /// A primitive conversion (`x.as_T()`) to the given type.
@@ -109,6 +111,9 @@ pub enum Rvalue {
     /// `Box.into_inner(b)`: the contents of the box operand. The box's
     /// memory is freed; the contents are moved out, not dropped.
     BoxInner(Operand),
+    /// A new `String` holding this text: a string literal, or `""` for
+    /// `String.new()`.
+    Str(String),
 }
 
 #[derive(Clone, Debug)]
@@ -156,6 +161,14 @@ pub enum Callee {
     /// `&mut T` argument `dest`, which is then overwritten with `v`
     /// without being dropped.
     MemReplace,
+    /// `std.mem.take(dest)`: the result is the value behind the `&mut T`
+    /// argument `dest`, which is then overwritten with the empty value of
+    /// `T` (see `TyCtx::has_empty_value`) without being dropped.
+    MemTake,
+    /// A method of `String`, run by the runtime. The first argument is the
+    /// receiver, a `&String` or `&mut String` as the method takes it; the
+    /// method's arguments follow.
+    String(StringMethod),
 }
 
 #[derive(Clone, Debug)]

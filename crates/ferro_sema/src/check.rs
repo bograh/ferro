@@ -190,14 +190,14 @@ impl Checker<'_> {
         }
     }
 
-    /// The type named `sym`, a user-defined or built-in scalar type
-    /// (E0204 if there is none).
+    /// The type named `sym`, a user-defined type, a built-in scalar type
+    /// or `String` (E0204 if there is none).
     fn resolve_type_name(&mut self, sym: Symbol, span: Span) -> Ty {
         match self
             .type_by_name
             .get(&sym)
             .copied()
-            .or_else(|| primitive_type(self.name(sym)))
+            .or_else(|| plain_builtin_type(self.name(sym)))
         {
             Some(ty) => ty,
             None => {
@@ -644,10 +644,19 @@ impl Checker<'_> {
     }
 }
 
-/// True for the names of built-in types: the scalars, `Box`, `Option`
-/// and `Result`.
+/// True for the names of built-in types: the scalars, `String`, `Box`,
+/// `Option` and `Result`.
 pub(crate) fn is_builtin_type_name(name: &str) -> bool {
-    primitive_type(name).is_some() || Generic::named(name).is_some()
+    plain_builtin_type(name).is_some() || Generic::named(name).is_some()
+}
+
+/// The built-in types that take no type arguments, by name: the scalars
+/// and `String`.
+fn plain_builtin_type(name: &str) -> Option<Ty> {
+    match name {
+        "String" => Some(Ty::STRING),
+        _ => primitive_type(name),
+    }
 }
 
 /// The built-in types that take type arguments.
@@ -904,7 +913,10 @@ mod tests {
         assert_eq!(codes("fn main() { println(\"{}\") }"), ["E0217"]);
         assert_eq!(codes("fn main() { println(\"{\") }"), ["E0216"]);
         assert_eq!(codes("fn main() { println(\"{}\", ()) }"), ["E0218"]);
-        assert_eq!(codes("fn main() { let s = \"hi\" }"), ["E0299"]);
+        assert_eq!(
+            codes("fn main() { let s = \"hi\"\n println(s) }"),
+            ["E0215"]
+        );
         ok("fn main() { println(\"{:?}\", ()) }");
     }
 
@@ -1638,7 +1650,11 @@ fn main() {}");
             ["E0302"]
         );
         assert_eq!(body_codes("var a = 1\nstd.mem.replace(&mut a)"), ["E0203"]);
-        assert_eq!(body_codes("var a = 1\nstd.mem.take(&mut a)"), ["E0225"]);
+        assert_eq!(
+            body_codes("var a = 1\nlet _ = std.mem.take(&mut a)"),
+            ["E0240"]
+        );
+        assert_eq!(body_codes("var a = 1\nstd.mem.forget(&mut a)"), ["E0225"]);
         assert_eq!(body_codes("std.fs.read(1)"), ["E0201"]);
         assert_eq!(body_codes("let s = std"), ["E0201"]);
         // A variable called `std` is an ordinary value.
@@ -1648,6 +1664,93 @@ fn main() {}");
             ),
             Vec::<&str>::new()
         );
+    }
+
+    #[test]
+    fn strings() {
+        ok("type P struct { name: String }
+fn f(p: &P, r: &mut String, c: Box[String]) -> Result[int, String] {
+ var b = c
+ var s = \"a\" + p.name + *b
+ s += p.name
+ s.push('x')
+ r.push_str(&s)
+ b.push_str(r)
+ let _: bool = s == p.name && *r != \"b\" && s.is_empty()
+ let n: int = s.len() + s.trim().to_upper().to_lower().len()
+ let _: f64 = s.parse_float()?
+ println(\"{} {:?} {}\", s, p.name, b)
+ Ok(s.parse_int()? + n)
+}
+fn main() { var s = String.new()\n let _ = std.mem.take(&mut s)\n var o = Some(s.clone())\n let _ = std.mem.take(&mut o) }");
+        // Only `+`, `==` and `!=` (and `+=`) apply to strings.
+        assert_eq!(body_codes("let _ = \"a\" < \"b\""), ["E0219"]);
+        assert_eq!(body_codes("var s = \"a\"\n s -= \"b\""), ["E0219"]);
+        assert_eq!(body_codes("let _ = \"a\" + 'b'"), ["E0202"]);
+        // `push` and `push_str` change the string.
+        assert_eq!(body_codes("let s = \"a\"\n s.push('b')"), ["E0302"]);
+        assert_eq!(
+            codes("fn f(s: &String) { s.push_str(&\"b\") }\nfn main() {}"),
+            ["E0302"]
+        );
+        assert_eq!(body_codes("var s = \"a\"\n s.push_str(&s)"), ["E0303"]);
+        assert_eq!(body_codes("var s = \"a\"\n s.push_str('c')"), ["E0202"]);
+        assert_eq!(
+            body_codes("var s = \"a\"\n let _ = s + { s = \"c\"\n s }"),
+            ["E0303"]
+        );
+        assert_eq!(body_codes("let s = \"a\"\n let _ = s.chars()"), ["E0225"]);
+        assert_eq!(body_codes("let _ = String.from(\"a\")"), ["E0225"]);
+        assert_eq!(body_codes("let _ = String.new(1)"), ["E0203"]);
+        // Strings are moved, but the operands of `+` and `==` are only read.
+        assert_eq!(
+            codes("type P struct { name: String }\nfn f(p: P) -> String { p.name }\nfn main() {}"),
+            ["E0306"]
+        );
+        assert_eq!(
+            codes(
+                "type P struct { name: String }\nfn f(p: P) -> bool { p.name + p.name == p.name }\nfn main() {}"
+            ),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            body_codes("var s = \"a\"\n match &mut s { t => { let _ = s + \"b\" } }"),
+            ["E0304"]
+        );
+        // `String` is a built-in type name.
+        assert_eq!(codes("type String struct {}\nfn main() {}"), ["E0212"]);
+        assert_eq!(codes("impl String {}\nfn main() {}"), ["E0230"]);
+        assert_eq!(codes("fn f(s: String[int]) {}\nfn main() {}"), ["E0236"]);
+        let t = texts("fn main() { let s = \"a\"\n println(s)\n panic(s) }");
+        assert!(t.contains("println(\"{}\", s)"), "{t}");
+        assert!(t.contains("eprintln(\"{}\", s)"), "{t}");
+    }
+
+    #[test]
+    fn std_mem_take() {
+        assert_eq!(
+            body_codes("var s = \"a\"\n let t: String = std.mem.take(&mut s)"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            body_codes("var s = \"a\"\n let _ = std.mem.take(&s)"),
+            ["E0202"]
+        );
+        assert_eq!(
+            body_codes("let s = \"a\"\n let _ = std.mem.take(&mut s)"),
+            ["E0302"]
+        );
+        assert_eq!(
+            body_codes("var s = \"a\"\n let _ = std.mem.take(&mut s, 1)"),
+            ["E0203"]
+        );
+        assert_eq!(
+            body_codes("var r: Result[int, int] = Ok(1)\n let _ = std.mem.take(&mut r)"),
+            ["E0240"]
+        );
+        let t = texts("fn main() { var b = Box.new(1)\n let _ = std.mem.take(&mut b) }");
+        assert!(t.contains("can't be used on a `Box[i64]`"), "{t}");
+        assert!(t.contains("std.mem.replace"), "{t}");
     }
 
     #[test]

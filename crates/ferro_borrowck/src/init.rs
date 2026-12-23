@@ -98,6 +98,7 @@ fn rvalue_effects(rv: &Rvalue, out: &mut Vec<Effect>) {
         Rvalue::Ref(_, p) | Rvalue::Discriminant(p) | Rvalue::Clone(p) => {
             out.push(Effect::Use(p.local))
         }
+        Rvalue::Str(_) => {}
     }
 }
 

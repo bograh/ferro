@@ -60,6 +60,7 @@ fn rvalue(m: &FirModule, rv: &Rvalue) -> String {
         Rvalue::Clone(p) => format!("clone({})", place(p)),
         Rvalue::BoxNew(op) => format!("box_new({})", operand(op)),
         Rvalue::BoxInner(op) => format!("box_inner({})", operand(op)),
+        Rvalue::Str(text) => format!("{text:?}"),
         Rvalue::Use(op) => operand(op),
         Rvalue::Binary(op, a, b) => format!("{} {} {}", operand(a), op.as_str(), operand(b)),
         Rvalue::Unary(op, a) => format!("{}{}", op.as_str(), operand(a)),
@@ -139,6 +140,8 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
                     Callee::Panic { message } => format!("panic[{message:?}]"),
                     Callee::MemSwap => "std.mem.swap".to_string(),
                     Callee::MemReplace => "std.mem.replace".to_string(),
+                    Callee::MemTake => "std.mem.take".to_string(),
+                    Callee::String(sm) => format!("String.{}", sm.name()),
                 };
                 let target = target.map(|t| format!(" -> bb{}", t.0)).unwrap_or_default();
                 format!("{} = {}({}){}", place(dest), name, args.join(", "), target)
@@ -712,6 +715,67 @@ fn g(_1: Option[Box[i64]], _2: Box[i64]) -> Box[i64] {
             got.contains("_2 = discriminant((*_1))\n    _0 = _2 == 0\n"),
             "{got}"
         );
+    }
+
+    #[test]
+    fn strings() {
+        // Literals make new strings. Methods and `+=` are runtime calls
+        // with the receiver borrowed; `+` and `==` read their operands
+        // where they are, so `t` isn't moved.
+        let got = pretty(
+            "fn f(s: &mut String, t: String) -> bool {\n  s.push('a')\n  *s += t\n  let u = \"hi\" + t\n  u.len() > 1 && u == \"x\"\n}\nfn main() {}",
+            0,
+        );
+        let expected = "\
+fn f(_1: &mut String, _2: String) -> bool {
+    let _3: ()
+    let _4: ()
+    let _5: &mut String
+    let _6: &String
+    let _7: ()
+    let _8: String // u
+    let _9: String
+    let _10: bool
+    let _11: i64
+    let _12: &String
+    let _13: String
+  bb0:
+    _3 = String.push(_1, 'a') -> bb1
+  bb1:
+    _5 = &mut (*_1)
+    _6 = &_2
+    _7 = String.push_str(_5, _6) -> bb2
+  bb2:
+    _4 = ()
+    _9 = \"hi\"
+    _8 = _9 + _2
+    drop _9
+    _12 = &_8
+    _11 = String.len(_12) -> bb3
+  bb3:
+    _10 = _11 > 1
+    branch _10 -> bb4, bb5
+  bb4:
+    _13 = \"x\"
+    _0 = _8 == _13
+    drop _13
+    goto bb6
+  bb5:
+    _0 = false
+    goto bb6
+  bb6:
+    drop _8
+    drop _2
+    return
+}
+";
+        assert_eq!(got, expected);
+        // `std.mem.take` is a call, like `std.mem.replace`.
+        let got = pretty(
+            "fn g(o: &mut Option[String]) -> Option[String] { std.mem.take(o) }\nfn main() {}",
+            0,
+        );
+        assert!(got.contains("_0 = std.mem.take(_1) -> bb1\n"), "{got}");
     }
 
     #[test]

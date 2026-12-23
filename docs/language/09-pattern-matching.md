@@ -39,7 +39,7 @@ The value being matched (the *scrutinee*) is evaluated once. Like the condition 
 
 Patterns nest: `Click(Point { x, y: 0 }, _)` matches a `Click` whose point has `y == 0` and binds its `x`.
 
-Float literals can't be used as patterns.
+Float literals can't be used as patterns, and string literals can't either yet (E0101); compare with `==` in a guard: `s if s == "stop" => ...`.
 
 ### Variant names
 

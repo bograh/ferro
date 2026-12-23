@@ -9,7 +9,7 @@ This chapter covers moves, `.clone()`, references, the aliasing rules, `std.mem.
 Some values are *copied* when you assign or pass them, and the rest are *moved*:
 
 - **Copied:** integers, floats, `bool`, `char`, `()`, references, and tuples made only of these.
-- **Moved:** structs, enums (even ones with no data), boxes, and tuples that hold any of these.
+- **Moved:** structs, enums (even ones with no data), boxes, strings, and tuples that hold any of these.
 
 After a value has moved, the variable it came from can't be used any more. Using it is E0301:
 
@@ -72,7 +72,7 @@ Assigning to a field of a moved variable (`v.x = 1`) is still E0301: there is no
 
 ### Only whole variables move
 
-A move takes a whole variable. You can't move a struct or enum out of a field (`p.at`, `t.0`, E0306), out of a box (`*b`, E0306; use `Box.into_inner(b)`), or out of something you only borrowed (`*r`, `r.at` with `r: &T`, `self.at` in a `&self` method, E0305). Reading Copy fields is always fine, and so is borrowing:
+A move takes a whole variable. You can't move a struct, enum or string out of a field (`p.at`, `t.0`, E0306), out of a box (`*b`, E0306; use `Box.into_inner(b)`), or out of something you only borrowed (`*r`, `r.at` with `r: &T`, `self.at` in a `&self` method, E0305). Reading Copy fields is always fine, and so is borrowing:
 
 ```ferro
 fn first(l: &Line) -> Point {
@@ -141,7 +141,7 @@ show(a)
 show(b)
 ```
 
-`.clone()` works on structs, enums, tuples, boxes and scalars, and looks through references: on a `r: &Point`, `r.clone()` is a `Point`.
+`.clone()` works on structs, enums, tuples, boxes, strings and scalars, and looks through references: on a `r: &Point`, `r.clone()` is a `Point`.
 
 A type can define its own `clone` method. Calling `.clone()` on a value of that type calls it, but cloning a value that *contains* one (a struct field, a tuple element, a variant's field, or the contents of a box) doesn't: the containing value is cloned by the built-in deep copy, which copies every part field by field and never calls a user-defined `clone`:
 
@@ -454,11 +454,11 @@ The type `T` comes from the first argument, which must be a `&mut T` (E0202 for 
 
 Both are calls, so the [aliasing rules](#within-one-call-e0303) apply: the two arguments can't overlap. `std.mem.swap(&mut a, &mut a)` and `std.mem.replace(&mut p, p)` are E0303, while `std.mem.swap(&mut p.x, &mut p.y)` swaps two different fields.
 
-`std` is not a module you can use on its own: its functions are always called by their full path. `std` by itself is E0201, and so is a module other than `std.mem`. A function that `std.mem` doesn't have is E0225. `std.mem.take`, which leaves an empty value behind, is *planned* along with `String` and `Vec` (Plan 4).
+`std` is not a module you can use on its own: its functions are always called by their full path. `std` by itself is E0201, and so is a module other than `std.mem`. A function that `std.mem` doesn't have is E0225. [`std.mem.take`](13-strings.md#stdmemtake) takes a `String` or an `Option` out and leaves `""` or `None` behind.
 
 ## Drops
 
-When the owner of a value goes away, the value is *dropped*: every box it holds is freed, along with what the box holds. There is no garbage collector and no manual freeing; the compiler inserts the drops. Only boxes own memory today; `String` and `Vec` will too (Plan 4).
+When the owner of a value goes away, the value is *dropped*: every box and string it holds is freed, along with what the box holds. There is no garbage collector and no manual freeing; the compiler inserts the drops. Boxes and strings own memory today; `Vec` will too (Plan 4).
 
 A value is dropped exactly once, when its owner goes away:
 

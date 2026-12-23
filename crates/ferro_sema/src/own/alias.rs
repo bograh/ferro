@@ -5,7 +5,8 @@
 //! no lifetimes:
 //!
 //! - E0303: the arguments of one call (including an auto-ref'd receiver)
-//!   must not borrow overlapping places in conflicting ways;
+//!   must not borrow overlapping places in conflicting ways. The string
+//!   operands of `+`, `==` and `!=` are borrowed like call arguments;
 //! - E0304: in an arm whose bindings borrow from the scrutinee, the
 //!   scrutinee's place can't be moved, assigned or borrowed `&mut` (nor
 //!   borrowed `&`, if the bindings are `&mut`).
@@ -254,6 +255,17 @@ impl<'c, 'a> Uses<'c, 'a> {
         self.place(e, access);
     }
 
+    /// `e` is an operand of a binary operator, or the right side of a
+    /// compound assignment. One that isn't Copy (a string operand of `+`,
+    /// `==` or `!=`) is borrowed `&` where it is, not moved.
+    fn operand(&mut self, e: ExprId) {
+        if self.cx.t.tcx.is_copy(self.cx.t.ty(e)) {
+            self.value(e);
+        } else {
+            self.place(e, Access::Shared);
+        }
+    }
+
     /// `e` is accessed as a place with `access`; if it isn't a path, its
     /// parts are visited instead.
     fn place(&mut self, e: ExprId, access: Access) {
@@ -369,11 +381,15 @@ impl<'c, 'a> Uses<'c, 'a> {
             }
             ExprKind::Unary(_, a) | ExprKind::Try(a) => self.transient(|u| u.value(*a)),
             ExprKind::Binary(_, a, b) => self.transient(|u| {
-                u.value(*a);
-                u.value(*b);
+                u.operand(*a);
+                u.operand(*b);
             }),
-            ExprKind::Assign(_, lhs, rhs) => self.transient(|u| {
-                u.value(*rhs);
+            ExprKind::Assign(op, lhs, rhs) => self.transient(|u| {
+                if op.is_some() {
+                    u.operand(*rhs);
+                } else {
+                    u.value(*rhs);
+                }
                 u.place(*lhs, Access::Assign);
             }),
             ExprKind::Call(callee, args) => {
@@ -463,6 +479,13 @@ impl<'c, 'a> Uses<'c, 'a> {
             Some(MethodRes::Clone | MethodRes::IsVariant(_)) => {
                 self.receiver(recv, Access::Shared, name)
             }
+            Some(MethodRes::String(m)) => {
+                let access = match m.receiver() {
+                    ReceiverKind::RefMut => Access::Mut,
+                    _ => Access::Shared,
+                };
+                self.receiver(recv, access, name)
+            }
             Some(
                 MethodRes::Cast(_)
                 | MethodRes::Unwrap
@@ -475,7 +498,9 @@ impl<'c, 'a> Uses<'c, 'a> {
                 | MethodRes::BoxNew
                 | MethodRes::BoxInner
                 | MethodRes::MemSwap
-                | MethodRes::MemReplace,
+                | MethodRes::MemReplace
+                | MethodRes::MemTake
+                | MethodRes::StringNew,
             )
             | None => {}
         }
@@ -607,7 +632,12 @@ impl AliasCheck<'_, '_> {
             | ExprKind::TupleField(a, _, _)
             | ExprKind::Unary(_, a)
             | ExprKind::Try(a) => self.expr(*a),
-            ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) => {
+            ExprKind::Binary(op, a, b) => {
+                self.binary(*op, *a, *b);
+                self.expr(*a);
+                self.expr(*b);
+            }
+            ExprKind::Assign(_, a, b) => {
                 self.expr(*a);
                 self.expr(*b);
             }
@@ -759,14 +789,14 @@ impl AliasCheck<'_, '_> {
         let mut callee = self.cx.name(name.sym).to_string();
         let mut per_arg = vec![];
         match self.cx.t.method.get(&e).copied() {
-            Some(MethodRes::Method(_) | MethodRes::UnwrapOr) => {
+            Some(MethodRes::Method(_) | MethodRes::UnwrapOr | MethodRes::String(_)) => {
                 // The receiver is the first argument.
                 let mut uses = Uses::new(self.cx);
                 uses.method_receiver(e, recv);
                 per_arg.push(uses.out);
             }
             Some(MethodRes::Assoc(_)) => {}
-            Some(MethodRes::MemSwap | MethodRes::MemReplace) => {
+            Some(MethodRes::MemSwap | MethodRes::MemReplace | MethodRes::MemTake) => {
                 callee = format!("std.mem.{callee}");
             }
             // Casts and `.clone()` take no arguments, and variant
@@ -779,6 +809,24 @@ impl AliasCheck<'_, '_> {
             per_arg.push(uses.out);
         }
         self.check_call(&callee, per_arg);
+    }
+
+    /// `a op b` on strings borrows both operands until the result is
+    /// made, like the arguments of a call: neither may be changed while
+    /// the other is evaluated (`s + { s = t; u }`).
+    fn binary(&mut self, op: BinOp, a: ExprId, b: ExprId) {
+        if self.cx.t.tcx.is_copy(self.cx.t.ty(a)) {
+            return;
+        }
+        let per_arg = [a, b]
+            .iter()
+            .map(|&x| {
+                let mut uses = Uses::new(self.cx);
+                uses.operand(x);
+                uses.out
+            })
+            .collect();
+        self.check_call(op.as_str(), per_arg);
     }
 
     /// Reports the first pair of conflicting accesses made by different

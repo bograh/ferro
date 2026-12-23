@@ -4,12 +4,14 @@
 //!
 //! A `Box[T]` is a `T *` to memory from `ferro_alloc`. Every compound
 //! type gets a forward `typedef` first, so a type can hold a box of
-//! itself.
+//! itself. A `String` is the runtime's `ferro_string`, and the runtime
+//! clones, drops and prints it.
 
 use std::collections::HashSet;
 use std::fmt::Write;
 
 use ferro_fir::*;
+use ferro_sema::BuiltinEnum;
 
 /// The C type that represents `ty`.
 pub(crate) fn c_type(m: &FirModule, ty: Ty) -> String {
@@ -28,6 +30,7 @@ pub(crate) fn c_type(m: &FirModule, ty: Ty) -> String {
             format!("ferro_adt{}_{base}", id.0)
         }
         TyKind::Ref(_, inner) | TyKind::Box(inner) => format!("{} *", c_type(m, *inner)),
+        TyKind::String => "ferro_string".to_string(),
     }
 }
 
@@ -129,10 +132,14 @@ fn clone_fn(m: &FirModule, ty: Ty) -> String {
     format!("ferro_clone_{}", type_ident(m, ty))
 }
 
-/// The name of the generated function that drops a value of a type that
-/// needs dropping, given a pointer to it.
+/// The name of the function that drops a value of a type that needs
+/// dropping, given a pointer to it: generated, or the runtime's for a
+/// string.
 pub(crate) fn drop_fn(m: &FirModule, ty: Ty) -> String {
-    format!("ferro_drop_{}", type_ident(m, ty))
+    match m.tcx.kind(ty) {
+        TyKind::String => "ferro_string_drop".to_string(),
+        _ => format!("ferro_drop_{}", type_ident(m, ty)),
+    }
 }
 
 /// The name of the generated function that allocates a box of type `ty`
@@ -151,8 +158,24 @@ pub(crate) fn box_inner_fn(m: &FirModule, ty: Ty) -> String {
 pub(crate) fn clone_value(m: &FirModule, v: &str, ty: Ty) -> String {
     if has_clone_fn(m, ty) {
         format!("{}(&{v})", clone_fn(m, ty))
+    } else if ty == Ty::STRING {
+        format!("ferro_string_clone(&{v})")
     } else {
         v.to_string()
+    }
+}
+
+/// A C expression for the value that `std.mem.take` leaves behind in a
+/// place of type `ty` (see `TyCtx::has_empty_value`).
+pub(crate) fn empty_value(m: &FirModule, ty: Ty) -> String {
+    if ty == Ty::STRING {
+        return "ferro_string_new()".to_string();
+    }
+    match m.tcx.builtin_enum_of(ty) {
+        Some(BuiltinEnum::Option) => {
+            format!("(({}){{ .tag = {} }})", c_type(m, ty), BuiltinEnum::NONE)
+        }
+        _ => unreachable!("`std.mem.take` of a type without an empty value"),
     }
 }
 
@@ -480,6 +503,7 @@ pub(crate) fn write_value(m: &FirModule, stream: &str, v: &str, ty: Ty, debug: b
         TyKind::Char => format!("ferro_write_char({stream}, {v}, {debug});"),
         TyKind::Bool => format!("ferro_write_bool({stream}, {v});"),
         TyKind::Unit | TyKind::Never | TyKind::Error => write_lit(stream, "()"),
+        TyKind::String => format!("ferro_write_string({stream}, {v}, {debug});"),
         TyKind::Tuple(_) | TyKind::Adt(_) => format!("{}({stream}, {v});", debug_fn(m, ty)),
         // References and boxes print what they point to, as in Rust.
         TyKind::Ref(_, inner) | TyKind::Box(inner) => {

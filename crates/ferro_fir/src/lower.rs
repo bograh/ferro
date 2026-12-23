@@ -9,8 +9,9 @@
 //! Reading a place in a *consuming* position (a `let` initializer, an
 //! assignment's right side, a call argument, ...) moves it if its type
 //! isn't Copy (`Operand::Move`); sema has checked that such a place is a
-//! whole variable. `print` arguments, `&` operands, field bases, `&self`
-//! receivers and scrutinees are read without moving.
+//! whole variable. `print` arguments, the string operands of `+`, `==`
+//! and `!=`, `&` operands, field bases, `&self` receivers and scrutinees
+//! are read without moving.
 //!
 //! Lowering keeps a stack of *drop scopes*: a function's parameters, the
 //! variables of each block, match arm and `if let`/`while let`, and the
@@ -33,6 +34,7 @@ use crate::fir::*;
 
 mod option;
 mod pat;
+mod string;
 
 pub fn lower_module(m: &Module, t: &Tables, interner: &Interner) -> FirModule {
     let fns = (0..t.fns.len())
@@ -477,10 +479,11 @@ impl<'a> FnLowerer<'a> {
         Operand::Copy(tmp)
     }
 
-    /// The arguments of `print`/`println`/`eprintln`, left to right. They
-    /// are only borrowed: Copy values are read as for `operands`, and other
-    /// values are read where they are, without moving.
-    fn print_operands(&mut self, es: &[ExprId]) -> Vec<Operand> {
+    /// Operands that are only borrowed, left to right: the arguments of
+    /// `print`/`println`/`eprintln` and the string operands of `+`, `==`
+    /// and `!=`. Copy values are read as for `operands`, and other values
+    /// are read where they are, without moving.
+    fn borrowed_operands(&mut self, es: &[ExprId]) -> Vec<Operand> {
         let n = es.len();
         es.iter()
             .enumerate()
@@ -580,15 +583,17 @@ impl<'a> FnLowerer<'a> {
                     let op = self.operand(args[0]);
                     self.assign(dest, Rvalue::BoxNew(op), span);
                 }
-                MethodRes::MemSwap | MethodRes::MemReplace => {
+                MethodRes::MemSwap | MethodRes::MemReplace | MethodRes::MemTake => {
                     let ops = self.operands(args);
-                    let callee = if self.t.method[&e] == MethodRes::MemSwap {
-                        Callee::MemSwap
-                    } else {
-                        Callee::MemReplace
+                    let callee = match self.t.method[&e] {
+                        MethodRes::MemSwap => Callee::MemSwap,
+                        MethodRes::MemReplace => Callee::MemReplace,
+                        _ => Callee::MemTake,
                     };
                     self.emit_call(dest, callee, ops, span);
                 }
+                MethodRes::StringNew => self.assign(dest, Rvalue::Str(String::new()), span),
+                MethodRes::String(m) => self.lower_string_method(dest, m, *recv, args, span),
                 MethodRes::BoxInner => {
                     if self.t.tcx.box_inner(self.t.ty(args[0])).is_none() {
                         // `Box.into_inner(return)`: nothing to unbox.
@@ -606,9 +611,18 @@ impl<'a> FnLowerer<'a> {
             ExprKind::Binary(ast::BinOp::And, a, b) => self.short_circuit(dest, *a, *b, true),
             ExprKind::Binary(ast::BinOp::Or, a, b) => self.short_circuit(dest, *a, *b, false),
             ExprKind::Binary(op, a, b) => {
-                let ops = self.operands(&[*a, *b]);
+                // Strings are compared and joined where they are.
+                let ops = if [a, b].iter().all(|x| self.t.tcx.is_copy(self.t.ty(**x))) {
+                    self.operands(&[*a, *b])
+                } else {
+                    self.borrowed_operands(&[*a, *b])
+                };
                 let [l, r] = <[Operand; 2]>::try_from(ops).unwrap();
                 self.assign(dest, Rvalue::Binary(*op, l, r), span);
+            }
+            ExprKind::Assign(Some(_), lhs, rhs) if self.t.ty(*lhs) == Ty::STRING => {
+                self.lower_string_append(*lhs, *rhs, span);
+                self.assign_unit(dest, span);
             }
             ExprKind::Assign(op, lhs, rhs) => {
                 let place = self.place_of(*lhs);
@@ -745,7 +759,8 @@ impl<'a> FnLowerer<'a> {
                 self.drop_scopes_from(0, span);
                 self.diverge(Terminator::Return);
             }
-            ExprKind::Str(_) | ExprKind::Error => {
+            ExprKind::Str(text) => self.assign(dest, Rvalue::Str(text.clone()), span),
+            ExprKind::Error => {
                 panic!(
                     "unexpected expression in lowering at {span:?}; type checking should have rejected it"
                 )
@@ -786,27 +801,30 @@ impl<'a> FnLowerer<'a> {
     fn receiver(&mut self, id: FnId, recv: ExprId) -> Operand {
         let info = self.t.fn_info(id);
         let param_ty = info.sig.params[0];
-        let recv_ty = self.t.ty(recv);
-        let span = self.m.expr(recv).span;
-        let kind = info.receiver.expect("method has a receiver");
-        match kind {
-            // Already a reference of the right kind (`self` inside another
-            // method): pass it on.
-            ReceiverKind::Ref | ReceiverKind::RefMut if recv_ty == param_ty => self.operand(recv),
-            // Borrow the value, reborrowing through references
-            // (`&*self` for a `&mut self` calling a `&self` method).
-            ReceiverKind::Ref | ReceiverKind::RefMut => {
-                let place = self.deref_place_of(recv);
-                let tmp = self.temp(param_ty);
-                let wanted_mut = kind == ReceiverKind::RefMut;
-                self.assign(&tmp, Rvalue::Ref(wanted_mut, place), span);
-                Operand::Copy(tmp)
-            }
+        match info.receiver.expect("method has a receiver") {
+            ReceiverKind::Ref | ReceiverKind::RefMut => self.borrowed_receiver(recv, param_ty),
             // A value receiver is moved before the arguments are evaluated
             // (`b.sum(b.bump())`). It is never a reference: sema rejects
             // moving out of one (E0305).
             ReceiverKind::Value => self.stable_operand(recv),
         }
+    }
+
+    /// The receiver `recv` of a method that takes `&self` or `&mut self`,
+    /// as the reference type `param_ty`.
+    fn borrowed_receiver(&mut self, recv: ExprId, param_ty: Ty) -> Operand {
+        // Already a reference of the right kind (`self` inside another
+        // method): pass it on.
+        if self.t.ty(recv) == param_ty {
+            return self.operand(recv);
+        }
+        // Borrow the value, reborrowing through references (`&*self` for
+        // a `&mut self` calling a `&self` method).
+        let (_, mutable) = self.t.tcx.pointee(param_ty).expect("a reference receiver");
+        let place = self.deref_place_of(recv);
+        let tmp = self.temp(param_ty);
+        self.assign(&tmp, Rvalue::Ref(mutable, place), self.m.expr(recv).span);
+        Operand::Copy(tmp)
     }
 
     /// A call to a user function whose arguments are already lowered.
@@ -854,7 +872,7 @@ impl<'a> FnLowerer<'a> {
                     newline: b != Builtin::Print,
                     stderr: b == Builtin::Eprintln,
                 };
-                (callee, self.print_operands(&args[1..]))
+                (callee, self.borrowed_operands(&args[1..]))
             }
             Res::Local(_) => unreachable!("calling a local is rejected by type checking"),
         };

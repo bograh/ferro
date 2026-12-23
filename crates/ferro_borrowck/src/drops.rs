@@ -341,6 +341,37 @@ fn f(_1: Option[i64]) -> Option[i64] {
     }
 
     #[test]
+    fn strings_are_dropped_unless_moved() {
+        // `+` reads `a` without moving it, so both `a` and the literal's
+        // temporary are dropped; `b` is moved into the tuple (through a
+        // temporary, which fixes its value before the next element).
+        let src = "fn f() -> (String, int) {
+    let a = \"x\"
+    let b = a + \"y\"
+    (b, 1)
+}
+fn main() {}";
+        let expected = "\
+fn f() -> (String, i64) {
+    let _1: String // a
+    let _2: String // b
+    let _3: String
+    let _4: String
+  bb0:
+    _1 = \"x\"
+    _3 = \"y\"
+    _2 = _1 + _3
+    drop _3
+    _4 = move _2
+    _0 = (String, i64) { move _4, 1 }
+    drop _1
+    return
+}
+";
+        assert_eq!(elaborated(src, 0), expected);
+    }
+
+    #[test]
     fn reassignment_drops_the_old_value() {
         // In the loop, `a` may have been moved by `take`: the assignment
         // drops the old value only if the flag is set, then sets it. A call
