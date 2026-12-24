@@ -794,6 +794,18 @@ impl Parser<'_> {
                 Some(self.module.alloc_pat(kind, first.span.to(end)))
             }
             TokenKind::LBrace => self.parse_struct_pattern(first),
+            // `Self` is a type, so on its own it can't name a variable.
+            // As a binding it would silently match everything.
+            _ if first.sym == self.self_type => {
+                self.diags.push(
+                    Diagnostic::error("E0101", "expected a pattern, found `Self`")
+                        .primary(first.span, "")
+                        .hint(
+                            "name a variant, `Self.Variant`, or take a struct apart, `Self { .. }`",
+                        ),
+                );
+                Some(self.module.alloc_pat(PatKind::Wild, first.span))
+            }
             _ => Some(self.module.alloc_pat(PatKind::Binding(first), first.span)),
         }
     }
