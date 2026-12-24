@@ -9,7 +9,8 @@ use ferro_syntax::ast::*;
 
 use crate::check::Checker;
 use crate::expr::PlaceMut;
-use crate::{MethodRes, Ty, TyKind};
+use crate::generics::TypeRef;
+use crate::{Bound, MethodRes, Ty, TyKind};
 
 /// The functions of `std`, for hints.
 const STD_FNS: &str = "call its functions by their full path: `std.mem.swap(&mut a, &mut b)`, `std.mem.replace(&mut place, value)`";
@@ -23,21 +24,6 @@ const STD_MEM_FNS: &str =
 const TAKE_TYPES: &str = "on a `String`, leaving `\"\"` behind, on a `Vec`, leaving an empty vector, and on an `Option`, leaving `None`";
 
 impl Checker<'_> {
-    /// If `e` is a bare name that refers to a type (`Point`, `Self`) rather
-    /// than a variable, that type.
-    pub(crate) fn type_name_expr(&self, e: ExprId) -> Option<Ty> {
-        let ExprKind::Name(sym) = self.m.expr(e).kind else {
-            return None;
-        };
-        if self.scopes.iter().any(|s| s.contains_key(&sym)) {
-            return None;
-        }
-        if self.name(sym) == "Self" {
-            return self.self_ty;
-        }
-        self.type_by_name.get(&sym).copied()
-    }
-
     pub(crate) fn method_call(
         &mut self,
         e: ExprId,
@@ -61,17 +47,9 @@ impl Checker<'_> {
             self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
             return self.vec_assoc_call(e, name, args, expected);
         }
-        if let Some(owner) = self.type_name_expr(recv) {
-            // On an enum, a name that isn't an associated function is a
-            // variant (and E0234 if it doesn't exist either).
-            if let Some((_, def)) = self.t.tcx.adt_of(owner)
-                && (def.variant_index(name.sym).is_some()
-                    || (def.is_enum() && !self.methods.contains_key(&(owner, name.sym))))
-            {
-                self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
-                return self.qualified_variant(e, owner, name, Some(args));
-            }
-            return self.assoc_call(e, recv, owner, name, args);
+        if let Some(owner) = self.type_ref(recv) {
+            self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
+            return self.type_call(e, owner, name, args, expected);
         }
         let recv_ty = self.expr(recv);
         if recv_ty == Ty::ERROR {
@@ -83,9 +61,8 @@ impl Checker<'_> {
         // A box is cloned as a whole, with its contents, as in Rust.
         let clone_ty = self.t.tcx.strip_refs(recv_ty);
         let clones_box = method == "clone" && self.t.tcx.box_inner(clone_ty).is_some();
-        if !clones_box && let Some(&id) = self.methods.get(&(self_ty, name.sym)) {
-            let info = self.t.fn_info(id).clone();
-            let Some(receiver) = info.receiver else {
+        if !clones_box && let Some(id) = self.method_of(self_ty, name.sym) {
+            let Some(receiver) = self.t.fn_info(id).receiver else {
                 self.check_args_only(args);
                 let msg = format!("`{method}` is an associated function, not a method");
                 let hint = format!("call it as `{}.{method}(...)`", self.ty_name(self_ty));
@@ -100,12 +77,16 @@ impl Checker<'_> {
                 self.check_mut_borrow(recv, true);
             }
             let what = format!("method `{method}`");
-            self.check_call_args(e, &what, &info.sig.params[1..], args);
+            let known = self.type_args_of(self_ty);
+            let ret = self.call_fn(e, id, name.span, what, known, args, expected);
             self.t.method.insert(e, MethodRes::Method(id));
-            return info.sig.ret;
+            return ret;
         }
         if method == "clone" {
             self.check_call_args(e, "method `clone`", &[], args);
+            if !self.can_clone(clone_ty, name) {
+                return Ty::ERROR;
+            }
             self.t.method.insert(e, MethodRes::Clone);
             return clone_ty;
         }
@@ -145,13 +126,90 @@ impl Checker<'_> {
         Ty::ERROR
     }
 
+    /// Whether a `ty` can be copied with `.clone()`, called at `name`
+    /// (E0225 if not): a `T` only if it has the bound.
+    fn can_clone(&mut self, ty: Ty, name: Ident) -> bool {
+        if self.t.tcx.satisfies(ty, Bound::Clone) {
+            return true;
+        }
+        let msg = format!(
+            "no method named `clone` found for type `{}`",
+            self.ty_name(ty)
+        );
+        let d = Diagnostic::error("E0225", msg).primary(name.span, "method not found");
+        let d = match self.t.tcx.kind(ty) {
+            TyKind::Param(_) => d,
+            _ => d.note("cloning a value clones everything in it"),
+        };
+        let d = self.with_bound_hint(d, ty, Bound::Clone);
+        self.err(d);
+        false
+    }
+
+    /// The type arguments that the type `ty` is written with, if it is an
+    /// instance of a generic type.
+    pub(crate) fn type_args_of(&self, ty: Ty) -> Vec<Ty> {
+        let def = self.t.tcx.adt_of(ty).map(|(_, def)| def);
+        match def.and_then(|def| def.generic.as_ref()) {
+            Some((_, args)) => args.clone(),
+            None => vec![],
+        }
+    }
+
+    /// `Type.name(args)`: an associated function, or a variant.
+    fn type_call(
+        &mut self,
+        e: ExprId,
+        owner: TypeRef,
+        name: Ident,
+        args: &[ExprId],
+        expected: Option<Ty>,
+    ) -> Ty {
+        if owner == TypeRef::Ty(Ty::ERROR) {
+            self.check_args_only(args);
+            return Ty::ERROR;
+        }
+        let ty = self.decl_ty(owner);
+        if self.t.tcx.vec_elem(ty).is_some() {
+            return self.vec_assoc_call(e, name, args, Some(ty));
+        }
+        if let Some(inner) = self.t.tcx.box_inner(ty) {
+            return self.box_type_call(e, inner, name, args);
+        }
+        // On an enum, a name that isn't an associated function is a
+        // variant (and E0234 if it doesn't exist either).
+        if let Some((_, def)) = self.t.tcx.adt_of(ty)
+            && (def.variant_index(name.sym).is_some()
+                || (def.is_enum() && self.method_of(ty, name.sym).is_none()))
+        {
+            return self.qualified_variant(e, owner, name, Some(args), expected);
+        }
+        self.assoc_call(e, owner, name, args, expected)
+    }
+
+    /// `Box[inner].name(args)`. Like `Box.name(args)`, but the argument
+    /// must have the type that `inner` says.
+    fn box_type_call(&mut self, e: ExprId, inner: Ty, name: Ident, args: &[ExprId]) -> Ty {
+        let boxed = self.t.tcx.intern(TyKind::Box(inner));
+        let (arg_ty, ret) = match self.name(name.sym) {
+            "into_inner" => (boxed, inner),
+            _ => (inner, boxed),
+        };
+        let found = self.box_call(e, name, args, Some(ret));
+        if !matches!(found, Ty::ERROR | Ty::NEVER) && found != ret {
+            self.coerce_expr(args[0], self.t.ty(args[0]), arg_ty);
+            return ret;
+        }
+        found
+    }
+
     /// True if `e` is the name of the built-in type `name` (and not a
     /// variable called that): the `Box` of `Box.new(x)`.
     pub(crate) fn is_builtin_name(&self, e: ExprId, name: &str) -> bool {
         let ExprKind::Name(sym) = self.m.expr(e).kind else {
             return false;
         };
-        self.name(sym) == name && !self.scopes.iter().any(|s| s.contains_key(&sym))
+        self.name(sym) == name && !self.is_local(sym)
     }
 
     /// `Box.new(x)` or `Box.into_inner(b)`. The expected type flows into
@@ -371,25 +429,23 @@ impl Checker<'_> {
     fn assoc_call(
         &mut self,
         e: ExprId,
-        recv: ExprId,
-        owner: Ty,
+        owner: TypeRef,
         name: Ident,
         args: &[ExprId],
+        expected: Option<Ty>,
     ) -> Ty {
-        self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
         let method = self.name(name.sym).to_string();
-        let Some(&id) = self.methods.get(&(owner, name.sym)) else {
+        let ty = self.decl_ty(owner);
+        let owner_name = self.decl_name(owner);
+        let Some(id) = self.method_of(ty, name.sym) else {
             self.check_args_only(args);
-            let msg = format!(
-                "no associated function named `{method}` found for type `{}`",
-                self.ty_name(owner)
-            );
+            let msg =
+                format!("no associated function named `{method}` found for type `{owner_name}`");
             let d = Diagnostic::error("E0225", msg).primary(name.span, "not found");
-            self.err(self.similar_name_hint(d, name.sym, self.user_method_names(owner, false)));
+            self.err(self.similar_name_hint(d, name.sym, self.user_method_names(ty, false)));
             return Ty::ERROR;
         };
-        let info = self.t.fn_info(id).clone();
-        if info.receiver.is_some() {
+        if self.t.fn_info(id).receiver.is_some() {
             self.check_args_only(args);
             let msg = format!("`{method}` is a method, not an associated function");
             self.err(
@@ -399,10 +455,14 @@ impl Checker<'_> {
             );
             return Ty::ERROR;
         }
-        let what = format!("function `{}.{method}`", self.ty_name(owner));
-        self.check_call_args(e, &what, &info.sig.params, args);
+        let what = format!("function `{owner_name}.{method}`");
+        let known = match owner {
+            TypeRef::Ty(ty) => self.type_args_of(ty),
+            TypeRef::Template(_) => vec![],
+        };
+        let ret = self.call_fn(e, id, name.span, what, known, args, expected);
         self.t.method.insert(e, MethodRes::Assoc(id));
-        info.sig.ret
+        ret
     }
 
     /// `&mut e`, and the receiver of a `&mut self` method, need a place

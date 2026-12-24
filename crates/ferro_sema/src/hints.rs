@@ -95,8 +95,9 @@ impl Checker<'_> {
 
     /// The names of the types a program can write.
     pub(crate) fn type_names(&self) -> Vec<&str> {
-        let user = self.type_by_name.keys().map(|&s| self.name(s));
-        user.chain(BUILTIN_TYPES).collect()
+        let params = self.type_params.iter().map(|(s, _)| s);
+        let user = self.type_by_name.keys().chain(params);
+        user.map(|&s| self.name(s)).chain(BUILTIN_TYPES).collect()
     }
 
     /// The fields of the struct type `ty`.
@@ -120,7 +121,9 @@ impl Checker<'_> {
     /// The methods (with a `self` receiver) of the user type `ty`, or its
     /// associated functions (without one).
     pub(crate) fn user_method_names(&self, ty: Ty, with_receiver: bool) -> Vec<&str> {
-        let fns = self.methods.iter().filter(|((owner, _), _)| *owner == ty);
+        let decl = self.decl_of(ty);
+        let fns = self.methods.iter();
+        let fns = fns.filter(|((owner, _), _)| Some(*owner) == decl);
         fns.filter(|(_, id)| self.t.fn_info(**id).receiver.is_some() == with_receiver)
             .map(|((_, sym), _)| self.name(*sym))
             .chain(with_receiver.then_some("clone"))
@@ -159,7 +162,7 @@ impl Checker<'_> {
                 _ => None,
             };
         }
-        let id = *self.methods.get(&(ty, sym))?;
+        let id = self.method_of(ty, sym)?;
         let info = self.t.fn_info(id);
         info.receiver?;
         Some(info.sig.params.len() - 1)

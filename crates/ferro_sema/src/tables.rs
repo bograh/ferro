@@ -442,7 +442,8 @@ pub struct Tables {
     pub locals: Vec<LocalInfo>,
     /// Type of every expression, indexed by `ExprId`.
     pub expr_ty: Vec<Ty>,
-    /// Resolution of every `Name` expression.
+    /// Resolution of every `Name` expression, and of `f[int]` where `f` is
+    /// a function.
     pub res: HashMap<ExprId, Res>,
     /// Resolution of every `MethodCall` expression.
     pub method: HashMap<ExprId, MethodRes>,
@@ -490,16 +491,17 @@ impl Tables {
         if let Some(&(ty, vi)) = self.variant.get(&call) {
             return CallRes::Variant(ty, vi);
         }
-        if !matches!(m.expr(callee).kind, ExprKind::Name(_)) {
-            return CallRes::Expr(callee);
-        }
         match self.res.get(&callee) {
+            // Also for `f[int]`, a function with type arguments.
             Some(&Res::Fn(id)) => CallRes::Fn(id),
             Some(&Res::Builtin(b)) => CallRes::Builtin(b),
             // Not reached yet: calling a variable is E0214, and the type
             // checker doesn't record what the name is.
             Some(Res::Local(_)) => CallRes::Expr(callee),
-            None => CallRes::Unresolved,
+            None => match m.expr(callee).kind {
+                ExprKind::Name(_) => CallRes::Unresolved,
+                _ => CallRes::Expr(callee),
+            },
         }
     }
 
