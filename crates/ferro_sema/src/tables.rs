@@ -4,7 +4,7 @@ use ferro_diag::Span;
 use ferro_syntax::Symbol;
 use ferro_syntax::ast::{ExprId, ExprKind, FnDecl, Item, Module, PatId, PatKind, ReceiverKind};
 
-use crate::{FmtPiece, Ty, TyCtx};
+use crate::{FmtPiece, ParamId, Ty, TyCtx};
 
 /// Index into `Tables::locals`. Unique across the whole module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -427,6 +427,9 @@ pub struct FnInfo {
     pub params: Vec<LocalId>,
     /// The type of the `impl` block for methods and associated functions.
     pub owner: Option<Ty>,
+    /// The type parameters: those of the `impl` block, then the
+    /// function's own.
+    pub generics: Vec<ParamId>,
     pub receiver: Option<ReceiverKind>,
     pub source: FnSource,
     pub span: Span,
@@ -459,6 +462,9 @@ pub struct Tables {
     pub coercions: HashMap<ExprId, Coercion>,
     /// Parsed format string of each `print`/`println`/`eprintln` call, keyed by the call.
     pub fmt: HashMap<ExprId, Vec<FmtPiece>>,
+    /// The type arguments of each call of a generic function or method,
+    /// in the order of `FnInfo::generics`, by the `Call` or `MethodCall`.
+    pub type_args: HashMap<ExprId, Vec<Ty>>,
     pub main_fn: Option<FnId>,
 }
 

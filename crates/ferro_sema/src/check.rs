@@ -513,6 +513,7 @@ impl Checker<'_> {
             sig: FnSig { params, ret },
             params: param_locals,
             owner,
+            generics: vec![],
             receiver: receiver.map(|r| r.kind),
             source,
             span: f.name.span,

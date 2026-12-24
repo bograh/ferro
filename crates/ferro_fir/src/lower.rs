@@ -150,6 +150,7 @@ impl<'a> FnLowerer<'a> {
         FirFn {
             name,
             symbol,
+            generics: info.generics.clone(),
             param_count: info.params.len(),
             ret_ty: info.sig.ret,
             locals: self.locals,
@@ -662,11 +663,11 @@ impl<'a> FnLowerer<'a> {
                 MethodRes::Method(id) => {
                     let mut ops = vec![self.receiver(id, *recv)];
                     ops.extend(self.operands(args));
-                    self.call_fn(dest, id, ops, span);
+                    self.call_fn(dest, e, id, ops, span);
                 }
                 MethodRes::Assoc(id) => {
                     let ops = self.operands(args);
-                    self.call_fn(dest, id, ops, span);
+                    self.call_fn(dest, e, id, ops, span);
                 }
                 MethodRes::Clone => {
                     let place = self.strip_refs_place_of(*recv);
@@ -923,14 +924,21 @@ impl<'a> FnLowerer<'a> {
     }
 
     /// A call to a user function whose arguments are already lowered.
-    fn call_fn(&mut self, dest: &Place, id: FnId, args: Vec<Operand>, span: Span) {
-        self.emit_call(dest, Callee::Fn(id.0 as usize), args, span);
+    fn call_fn(&mut self, dest: &Place, call: ExprId, id: FnId, args: Vec<Operand>, span: Span) {
+        let type_args = self.type_args(call);
+        self.emit_call(dest, Callee::Fn(id.0 as usize, type_args), args, span);
     }
 
     /// A call to `callee`, a function of `std.mem`.
     fn call_mem(&mut self, dest: &Place, callee: Callee, args: &[ExprId], span: Span) {
         let ops = self.operands(args);
         self.emit_call(dest, callee, ops, span);
+    }
+
+    /// The type arguments of `call`; none unless it calls a generic
+    /// function.
+    fn type_args(&self, call: ExprId) -> Vec<Ty> {
+        self.t.type_args.get(&call).cloned().unwrap_or_default()
     }
 
     /// A call that returns, continuing in a new block.
@@ -949,7 +957,10 @@ impl<'a> FnLowerer<'a> {
     fn call(&mut self, dest: &Place, call: ExprId, callee: ExprId, args: &[ExprId]) {
         let span = self.m.expr(call).span;
         let (callee, args) = match self.t.call_res(self.m, call, callee) {
-            CallRes::Fn(id) => (Callee::Fn(id.0 as usize), self.operands(args)),
+            CallRes::Fn(id) => {
+                let callee = Callee::Fn(id.0 as usize, self.type_args(call));
+                (callee, self.operands(args))
+            }
             CallRes::Builtin(Builtin::Panic) => {
                 let ExprKind::Str(message) = &self.m.expr(args[0]).kind else {
                     unreachable!("panic argument checked to be a string literal")

@@ -135,7 +135,7 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
             } => {
                 let args: Vec<String> = args.iter().map(operand).collect();
                 let name = match callee {
-                    Callee::Fn(i) => m.fns[*i].name.clone(),
+                    Callee::Fn(i, _) => m.fns[*i].name.clone(),
                     Callee::Print {
                         pieces,
                         newline,

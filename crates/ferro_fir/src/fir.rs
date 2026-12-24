@@ -1,6 +1,6 @@
 use ferro_diag::Span;
 pub use ferro_sema::{
-    AdtDef, FloatTy, FmtPiece, IntTy, StringMethod, Ty, TyCtx, TyKind, VecMethod,
+    AdtDef, FloatTy, FmtPiece, IntTy, ParamId, StringMethod, Ty, TyCtx, TyKind, VecMethod,
 };
 pub use ferro_syntax::ast::{BinOp, UnOp};
 
@@ -163,8 +163,9 @@ pub enum StatementKind {
 
 #[derive(Clone, Debug)]
 pub enum Callee {
-    /// Index into `FirModule::fns` (equal to the callee's `FnId`).
-    Fn(usize),
+    /// Index into `FirModule::fns` (equal to the callee's `FnId`), and
+    /// the type arguments, in the order of `FirFn::generics`.
+    Fn(usize, Vec<Ty>),
     Print {
         pieces: Vec<FmtPiece>,
         newline: bool,
@@ -256,6 +257,8 @@ pub struct FirFn {
     /// identifier: `f_area` for a free function, `m0_area` for a method of
     /// the first user-defined type.
     pub symbol: String,
+    /// The type parameters that the types below may mention.
+    pub generics: Vec<ParamId>,
     pub param_count: usize,
     pub ret_ty: Ty,
     pub locals: Vec<LocalDecl>,

@@ -607,7 +607,7 @@ impl FnGen<'_> {
                 self.span = *span;
                 self.mark_line(*span);
                 match callee {
-                    Callee::Fn(i) => {
+                    Callee::Fn(i, _) => {
                         let args: Vec<String> = args.iter().map(|a| self.operand(a)).collect();
                         let _ = writeln!(
                             self.out,

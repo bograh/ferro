@@ -486,7 +486,7 @@ impl Validator<'_> {
                 }
                 let dest_ty = self.place_ty(dest)?;
                 match callee {
-                    Callee::Fn(i) => {
+                    Callee::Fn(i, _) => {
                         let Some(g) = self.m.fns.get(*i) else {
                             return Err(format!("call to missing function #{i}"));
                         };
@@ -637,6 +637,7 @@ mod tests {
         FirFn {
             name: "main".into(),
             symbol: "f_main".into(),
+            generics: vec![],
             param_count: 0,
             ret_ty: Ty::UNIT,
             locals: vec![
@@ -845,7 +846,7 @@ mod tests {
             BasicBlock {
                 stmts: vec![],
                 term: Terminator::Call {
-                    callee: Callee::Fn(0),
+                    callee: Callee::Fn(0, vec![]),
                     args: vec![],
                     dest: Place::local(Local(0)),
                     target: Some(BlockId(1)),
