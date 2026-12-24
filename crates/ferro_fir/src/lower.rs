@@ -32,7 +32,7 @@
 use std::collections::HashMap;
 
 use ferro_diag::Span;
-use ferro_sema::{Builtin, Coercion, FnId, LocalId, MethodRes, Res, Tables};
+use ferro_sema::{Builtin, CallRes, Coercion, FnId, LocalId, MethodRes, Res, Tables};
 use ferro_syntax::ast::{self, ExprId, ExprKind, Module, ReceiverKind};
 use ferro_syntax::{Interner, Symbol};
 
@@ -948,9 +948,9 @@ impl<'a> FnLowerer<'a> {
 
     fn call(&mut self, dest: &Place, call: ExprId, callee: ExprId, args: &[ExprId]) {
         let span = self.m.expr(call).span;
-        let (callee, args) = match self.t.res[&callee] {
-            Res::Fn(id) => (Callee::Fn(id.0 as usize), self.operands(args)),
-            Res::Builtin(Builtin::Panic) => {
+        let (callee, args) = match self.t.call_res(self.m, call, callee) {
+            CallRes::Fn(id) => (Callee::Fn(id.0 as usize), self.operands(args)),
+            CallRes::Builtin(Builtin::Panic) => {
                 let ExprKind::Str(message) = &self.m.expr(args[0]).kind else {
                     unreachable!("panic argument checked to be a string literal")
                 };
@@ -966,9 +966,9 @@ impl<'a> FnLowerer<'a> {
                 });
                 return;
             }
-            Res::Builtin(Builtin::ReadLine) => (Callee::ReadLine, vec![]),
-            Res::Builtin(Builtin::ReadFile) => (Callee::ReadFile, self.operands(args)),
-            Res::Builtin(b @ (Builtin::Print | Builtin::Println | Builtin::Eprintln)) => {
+            CallRes::Builtin(Builtin::ReadLine) => (Callee::ReadLine, vec![]),
+            CallRes::Builtin(Builtin::ReadFile) => (Callee::ReadFile, self.operands(args)),
+            CallRes::Builtin(b @ (Builtin::Print | Builtin::Println | Builtin::Eprintln)) => {
                 let pieces = self.t.fmt[&call].clone();
                 let callee = Callee::Print {
                     pieces,
@@ -977,7 +977,10 @@ impl<'a> FnLowerer<'a> {
                 };
                 (callee, self.borrowed_operands(&args[1..]))
             }
-            Res::Local(_) => unreachable!("calling a local is rejected by type checking"),
+            CallRes::Variant(..) => unreachable!("`lower_into` builds variants"),
+            CallRes::Unresolved | CallRes::Expr(_) => {
+                unreachable!("only functions can be called after type checking")
+            }
         };
         self.emit_call(dest, callee, args, span);
     }

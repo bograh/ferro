@@ -807,6 +807,7 @@ mod tests {
     use ferro_syntax::parse;
 
     use super::*;
+    use crate::CallRes;
 
     /// Type-checks `src` and returns the error codes reported (in order).
     fn codes(src: &str) -> Vec<&'static str> {
@@ -839,6 +840,65 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    #[test]
+    fn callees() {
+        let src = "type E enum { V(n: int) }\nfn f(n: int) {}\nfn main() { f(1)\n println(\"\")\n Some(2)\n let e: E = V(3)\n nope(4)\n let x = 5\n x(6)\n { f }(7)\n V(8) }";
+        let file = SourceFile::new("t.fe", src);
+        let mut interner = Interner::new();
+        let mut diags = Diagnostics::new();
+        let m = parse(&file, &mut interner, &mut diags);
+        assert!(!diags.has_errors(), "parse errors in test source");
+        let t = check(&m, &interner, &mut diags);
+        let found: Vec<&str> = (0..m.exprs.len() as u32)
+            .filter_map(|i| match m.expr(ExprId(i)).kind {
+                ExprKind::Call(callee, _) => Some((ExprId(i), callee)),
+                _ => None,
+            })
+            .map(|(call, callee)| match t.call_res(&m, call, callee) {
+                CallRes::Variant(..) => "variant",
+                CallRes::Fn(_) => "fn",
+                CallRes::Builtin(_) => "builtin",
+                CallRes::Unresolved => "unresolved",
+                CallRes::Expr(e) => {
+                    assert_eq!(e, callee);
+                    "expr"
+                }
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "fn",
+                "builtin",
+                "variant",
+                "variant",
+                "unresolved",
+                "unresolved",
+                "expr",
+                "unresolved"
+            ]
+        );
+    }
+
+    #[test]
+    fn callees_that_are_not_names_report_once() {
+        // Errors in the callee, which isn't checked, aren't reported; those
+        // in the arguments are.
+        for (call, expected) in [
+            ("{ let r = &p; r }(1)", vec!["E0214"]),
+            ("(&p)(1)", vec!["E0214"]),
+            ("nope()(1)", vec!["E0214"]),
+            ("p.name(1)(2)", vec!["E0214"]),
+            ("{ take }(v[0])", vec!["E0214", "E0306"]),
+            ("{ take }(&p)", vec!["E0214", "E0310"]),
+        ] {
+            let src = format!(
+                "type P struct {{ x: int }}\nfn take(p: P) {{}}\nfn main() {{ let p = P {{ x: 1 }}\n let v = vec[P {{ x: 2 }}]\n {call} }}"
+            );
+            assert_eq!(codes(&src), expected, "{call}");
+        }
     }
 
     #[test]

@@ -148,8 +148,12 @@ impl Checker<'_> {
                 self.escapes_in_payload(e, args)
             }
             ExprKind::Call(callee, args) => {
-                let how = self.call_args(e, *callee);
-                self.escapes_in_all(args, how.allows_refs())
+                let res = self.t.call_res(self.m, e, *callee);
+                // A callee without a type wasn't checked: the call is
+                // reported already, and a `&` in it isn't reported too.
+                let callee = res.operand().filter(|&f| self.t.ty(f) != Ty::ERROR);
+                self.escapes_in_all(args, res.args().allows_refs())
+                    | callee.is_some_and(|f| self.escapes_in(f, false))
             }
             ExprKind::MethodCall(recv, _, args) => {
                 let how = self.method_args(e);
@@ -203,18 +207,6 @@ impl Checker<'_> {
             ExprKind::Break(v) | ExprKind::Return(v) => {
                 v.is_some_and(|v| self.escapes_in(v, false))
             }
-        }
-    }
-
-    /// How the call `e`, to `callee`, takes its arguments.
-    fn call_args(&self, e: ExprId, callee: ExprId) -> ArgUse {
-        if self.t.variant.contains_key(&e) {
-            return ArgUse::Owned;
-        }
-        match self.t.res.get(&callee) {
-            Some(Res::Fn(_)) => ArgUse::Params,
-            Some(Res::Builtin(b)) => b.args(),
-            Some(Res::Local(_)) | None => ArgUse::Owned,
         }
     }
 
@@ -614,7 +606,13 @@ impl MoveCheck<'_, '_> {
                     self.consumed(*rhs);
                 }
             }
-            ExprKind::Call(callee, args) => self.args(args, self.cx.call_args(e, *callee)),
+            ExprKind::Call(callee, args) => {
+                let res = self.cx.t.call_res(self.cx.m, e, *callee);
+                self.args(args, res.args());
+                if let Some(callee) = res.operand() {
+                    self.visit(callee);
+                }
+            }
             ExprKind::MethodCall(recv, name, args) => {
                 let res = self.cx.t.method.get(&e);
                 match res.and_then(|res| res.receiver(&self.cx.t)) {

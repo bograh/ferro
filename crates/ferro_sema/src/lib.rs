@@ -19,8 +19,8 @@ mod vec;
 pub use check::{check, check_with};
 pub use format::FmtPiece;
 pub use tables::{
-    ArgUse, Builtin, Coercion, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, MethodRes, Res,
-    StringMethod, Tables, VecMethod,
+    ArgUse, Builtin, CallRes, Coercion, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo,
+    MethodRes, Res, StringMethod, Tables, VecMethod,
 };
 pub use ty::{
     AdtDef, AdtId, AdtKind, BuiltinEnum, FieldDef, FloatTy, IntTy, Ty, TyCtx, TyKind, VariantDef,

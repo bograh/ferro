@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use ferro_diag::Span;
 use ferro_syntax::Symbol;
-use ferro_syntax::ast::{ExprId, FnDecl, Item, Module, PatId, PatKind, ReceiverKind};
+use ferro_syntax::ast::{ExprId, ExprKind, FnDecl, Item, Module, PatId, PatKind, ReceiverKind};
 
 use crate::{FmtPiece, Ty, TyCtx};
 
@@ -101,6 +101,42 @@ pub enum Res {
     Local(LocalId),
     Fn(FnId),
     Builtin(Builtin),
+}
+
+/// What a `callee(args)` expression calls (see `Tables::call_res`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallRes {
+    /// `V(args)`: builds variant `n` of the enum type.
+    Variant(Ty, u32),
+    Fn(FnId),
+    Builtin(Builtin),
+    /// A name that can't be called, which is reported already.
+    Unresolved,
+    /// Any other expression: the call would be to its value. Nothing has
+    /// a value that can be called yet, so the type checker rejects these
+    /// (E0214) without checking the callee.
+    Expr(ExprId),
+}
+
+impl CallRes {
+    pub fn args(self) -> ArgUse {
+        match self {
+            CallRes::Fn(_) => ArgUse::Params,
+            CallRes::Builtin(b) => b.args(),
+            CallRes::Variant(..) | CallRes::Unresolved | CallRes::Expr(_) => ArgUse::Owned,
+        }
+    }
+
+    /// The callee, if it is an operand of the call: one that is read,
+    /// after the arguments, rather than a name for what is called.
+    pub fn operand(self) -> Option<ExprId> {
+        match self {
+            CallRes::Expr(callee) => Some(callee),
+            CallRes::Variant(..) | CallRes::Fn(_) | CallRes::Builtin(_) | CallRes::Unresolved => {
+                None
+            }
+        }
+    }
 }
 
 /// What a `receiver.name(args)` expression does.
@@ -441,6 +477,24 @@ impl Tables {
 
     pub fn fn_info(&self, id: FnId) -> &FnInfo {
         &self.fns[id.0 as usize]
+    }
+
+    /// What the `Call` expression `call`, whose callee is `callee`, calls.
+    pub fn call_res(&self, m: &Module, call: ExprId, callee: ExprId) -> CallRes {
+        if let Some(&(ty, vi)) = self.variant.get(&call) {
+            return CallRes::Variant(ty, vi);
+        }
+        if !matches!(m.expr(callee).kind, ExprKind::Name(_)) {
+            return CallRes::Expr(callee);
+        }
+        match self.res.get(&callee) {
+            Some(&Res::Fn(id)) => CallRes::Fn(id),
+            Some(&Res::Builtin(b)) => CallRes::Builtin(b),
+            // Not reached yet: calling a variable is E0214, and the type
+            // checker doesn't record what the name is.
+            Some(Res::Local(_)) => CallRes::Expr(callee),
+            None => CallRes::Unresolved,
+        }
     }
 
     /// The first binding in `pat` that takes a value that isn't Copy by

@@ -24,7 +24,7 @@ use ferro_syntax::Symbol;
 use ferro_syntax::ast::*;
 
 use crate::check::Checker;
-use crate::{ArgUse, LocalId, MethodRes, Res, TyKind};
+use crate::{ArgUse, CallRes, LocalId, MethodRes, Res, TyKind};
 
 /// One step from a place to a part of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -644,9 +644,12 @@ impl<'c, 'a> Uses<'c, 'a> {
                 u.place(*lhs, Access::Assign);
             }),
             ExprKind::Call(callee, args) => self.transient(|u| {
-                let how = u.cx.call_args(e, *callee);
+                let res = u.cx.t.call_res(u.cx.m, e, *callee);
                 for &a in args {
-                    u.arg(a, how);
+                    u.arg(a, res.args());
+                }
+                if let Some(callee) = res.operand() {
+                    u.place(callee, Access::Read);
                 }
             }),
             ExprKind::MethodCall(recv, _, args) => self.transient(|u| {
@@ -886,9 +889,13 @@ impl AliasCheck<'_, '_> {
                 self.expr(*b);
             }
             ExprKind::Call(callee, args) => {
-                self.call(e, *callee, args);
+                let res = self.cx.t.call_res(self.cx.m, e, *callee);
+                self.call(res, *callee, args);
                 for &a in args {
                     self.expr(a);
+                }
+                if let Some(callee) = res.operand() {
+                    self.expr(callee);
                 }
             }
             ExprKind::MethodCall(recv, _, args) => {
@@ -1020,17 +1027,14 @@ impl AliasCheck<'_, '_> {
 
     // ----- E0303 ---------------------------------------------------------
 
-    fn call(&mut self, e: ExprId, callee: ExprId, args: &[ExprId]) {
-        // Variants hold no references, so their arguments can't conflict.
-        if self.cx.t.variant.contains_key(&e) {
-            return;
+    fn call(&mut self, res: CallRes, callee: ExprId, args: &[ExprId]) {
+        match res {
+            CallRes::Fn(_) | CallRes::Builtin(_) => {}
+            // Variants hold no references, so their arguments can't
+            // conflict. The others are reported already.
+            CallRes::Variant(..) | CallRes::Unresolved | CallRes::Expr(_) => return,
         }
-        match self.cx.t.res.get(&callee) {
-            Some(Res::Fn(_) | Res::Builtin(_)) => {}
-            Some(Res::Local(_)) | None => return,
-        }
-        let how = self.cx.call_args(e, callee);
-        let per_arg = self.arg_uses(args, how).collect();
+        let per_arg = self.arg_uses(args, res.args()).collect();
         let name = self.cx.place_text(callee);
         self.check_call(&name, per_arg);
     }
