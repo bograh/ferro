@@ -5,7 +5,7 @@ sidebar:
   label: 11. Boxes
 ---
 
-A `Box[T]` holds a `T` on the heap. The box owns its value: when the box goes away, the value and its memory are freed with it (see [Drops](10-ownership.md#drops)). Boxes are how a type can contain itself, as lists and trees do.
+A `Box[T]` holds a `T` on the heap. The box owns its value: when the box goes away, the value and its memory are freed with it (see [Drops](10-ownership.md#drops)). Boxes are how a type can contain itself, as lists and trees do. For a value with several owners, see [Sharing with Rc](18-rc.md).
 
 ## Making and using a box
 
@@ -198,7 +198,7 @@ A pattern on `*b` that would move a struct or enum out of the box is E0306, like
 
 ## Cloning
 
-`.clone()` on a box makes a new box with a copy of the value inside, and the clone of a struct, enum or tuple clones the boxes it holds. The copy and the original are independent:
+`.clone()` on a box makes a new box with a copy of the value inside, and the clone of a struct, enum or tuple clones the boxes it holds. The copy and the original are independent (only an [`Rc`](18-rc.md#cloning-values-that-hold-an-rc) in the box stays shared):
 
 ```ferro
 let a = Box.new(Box.new(7))
@@ -211,4 +211,4 @@ println("{} {}", a, c)         // 7 8
 
 ## Type arguments
 
-`Box`, [`Option` and `Result`](12-option-and-result.md) and [`Vec`](14-vectors.md) are the only types that take type arguments today. `Box` without one, `Box[A, B]`, or type arguments on any other type, such as `Point[int]`, is E0236. A box can't hold a reference (E0310), because references can't be stored. Generic types of your own are *planned* for v0.2.
+`Box`, [`Rc`](18-rc.md), [`Option` and `Result`](12-option-and-result.md) and [`Vec`](14-vectors.md) are the only types that take type arguments today. `Box` without one, `Box[A, B]`, or type arguments on any other type, such as `Point[int]`, is E0236. A box can't hold a reference (E0310), because references can't be stored. Generic types of your own are *planned* for v0.2.

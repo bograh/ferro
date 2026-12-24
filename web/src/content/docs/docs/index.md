@@ -51,6 +51,7 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 15. [Input and files](15-input-and-files.md): `read_line`, `read_file`, their errors
 16. [The `ferro` tool](16-the-ferro-tool.md): `run`, `build`, `check`, and their flags
 17. [Error reference](17-errors.md): every compiler error code and what it means
+18. [Sharing with Rc](18-rc.md): `Rc[T]`, handles and `.clone()`, `Rc.count`, `Rc.ptr_eq`, `Rc.try_unwrap`, why shared values are read-only, shared lists. Read it after [Boxes](11-boxes.md)
 
 ## Status
 
@@ -72,6 +73,7 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 | References (`&T`, `&mut T`) as parameters, `&`/`*`, auto-deref, matching on references, conversions at calls | Implemented |
 | Aliasing checks | Implemented |
 | `Box[T]`, recursive types, deterministic drops | Implemented |
+| `Rc[T]`: shared read-only values, `Rc.count`, `Rc.ptr_eq`, `Rc.try_unwrap` | Implemented |
 | `std.mem.swap`, `std.mem.replace` | Implemented |
 | `Option`, `Result`, `Some`/`None`/`Ok`/`Err`, `?`, `unwrap` and friends | Implemented |
 | `String`: literals, `==`, `+`, methods, `parse_int`/`parse_float`; `std.mem.take` | Implemented |
