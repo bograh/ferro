@@ -49,7 +49,22 @@ pub fn terminator_effects(t: &Terminator) -> Vec<Effect> {
     let mut out = vec![];
     match t {
         Terminator::Branch { cond, .. } => operand_effect(cond, &mut out),
-        Terminator::Call { args, dest, .. } => {
+        Terminator::Call {
+            callee, args, dest, ..
+        } => {
+            // A callee that reads a place must say so here.
+            match callee {
+                Callee::Fn(_)
+                | Callee::Print { .. }
+                | Callee::Panic { .. }
+                | Callee::MemSwap
+                | Callee::MemReplace
+                | Callee::MemTake
+                | Callee::String(_)
+                | Callee::Vec(_)
+                | Callee::ReadLine
+                | Callee::ReadFile => {}
+            }
             for a in args {
                 operand_effect(a, &mut out);
             }

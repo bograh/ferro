@@ -24,7 +24,7 @@ use ferro_syntax::Symbol;
 use ferro_syntax::ast::*;
 
 use crate::check::Checker;
-use crate::{ArgUse, CallRes, LocalId, MethodRes, Res, TyKind};
+use crate::{ArgUse, CallRes, LocalId, MethodRes, Res, Ty, TyKind};
 
 /// One step from a place to a part of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1031,8 +1031,13 @@ impl AliasCheck<'_, '_> {
         match res {
             CallRes::Fn(_) | CallRes::Builtin(_) => {}
             // Variants hold no references, so their arguments can't
-            // conflict. The others are reported already.
-            CallRes::Variant(..) | CallRes::Unresolved | CallRes::Expr(_) => return,
+            // conflict.
+            CallRes::Variant(..) => return,
+            // Reported already. A callee gets a type once values can be
+            // called, and then its arguments are checked here.
+            CallRes::Unresolved => return,
+            CallRes::Expr(callee) if self.cx.t.ty(callee) == Ty::ERROR => return,
+            CallRes::Expr(_) => {}
         }
         let per_arg = self.arg_uses(args, res.args()).collect();
         let name = self.cx.place_text(callee);

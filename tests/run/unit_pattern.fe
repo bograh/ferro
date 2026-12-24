@@ -1,0 +1,34 @@
+// `()` as a pattern, on its own and inside others.
+fn save(n: int) -> Result[(), String] {
+    if n < 0 {
+        return Err("negative")
+    }
+    Ok(())
+}
+
+fn report(r: &Result[(), String]) {
+    match r {
+        Ok(()) => println("saved")
+        Err(e) => println("failed: {}", e)
+    }
+}
+
+fn main() {
+    let () = println("start")
+    report(&save(1))
+    report(&save(-1))
+    match (save(2), 2) {
+        (Ok(()), n) => println("{}", n)
+        (Err(_), _) => println("no")
+    }
+    match () {
+        () => println("unit")
+    }
+}
+
+// expect:
+// start
+// saved
+// failed: negative
+// 2
+// unit
