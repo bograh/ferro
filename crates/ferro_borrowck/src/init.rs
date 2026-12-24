@@ -115,17 +115,23 @@ pub struct LocalInit {
     /// On some path, the local holds no value: it was never assigned, or
     /// it was moved.
     pub maybe_uninit: bool,
-    /// A move of the local that reaches this point without an assignment
-    /// in between, on some path.
+    /// The moves of the local that reach this point without an assignment
+    /// in between, on some path: the one that comes first in the source.
     pub moved_at: Option<Span>,
 }
 
 impl LocalInit {
+    /// Merges what is known on another path into this. Every field is the
+    /// union, or the minimum, over the paths, so the order in which paths
+    /// are merged doesn't matter: E0301 always names the same move.
     fn join(&mut self, other: LocalInit) -> bool {
         let old = *self;
         self.maybe_init |= other.maybe_init;
         self.maybe_uninit |= other.maybe_uninit;
-        self.moved_at = self.moved_at.or(other.moved_at);
+        self.moved_at = [self.moved_at, other.moved_at]
+            .into_iter()
+            .flatten()
+            .min_by_key(|s| (s.lo, s.hi));
         *self != old
     }
 }
@@ -215,41 +221,195 @@ pub struct InitAnalysis {
 
 impl InitAnalysis {
     pub fn compute(f: &FirFn) -> InitAnalysis {
+        InitAnalysis::compute_counting(f).0
+    }
+
+    /// `compute`, and the number of times it visited a block.
+    ///
+    /// Each pass visits the blocks whose entry state changed since their
+    /// last visit, in reverse postorder. All predecessors of a block come
+    /// before it, except those that jump back to the start of a loop, so
+    /// without loops one visit per block is enough. Only a jump back asks
+    /// for another pass, and a move can't need more jumps back to reach a
+    /// block than loops are nested: a block in a function whose loops nest
+    /// `d` deep is visited at most `d + 1` times.
+    ///
+    /// The order decides only how much work this is, not the result:
+    /// `LocalInit::join` gives the same state in any order.
+    fn compute_counting(f: &FirFn) -> (InitAnalysis, usize) {
+        let order = reverse_postorder(f);
+        let mut position = vec![usize::MAX; f.blocks.len()];
+        for (i, bb) in order.iter().enumerate() {
+            position[bb.0 as usize] = i;
+        }
         let mut entry: Vec<Option<InitState>> = vec![None; f.blocks.len()];
         entry[0] = Some(InitState::entry(f));
-        let mut work = vec![BlockId(0)];
-        while let Some(bb) = work.pop() {
-            let block = &f.blocks[bb.0 as usize];
-            let mut state = entry[bb.0 as usize]
-                .clone()
-                .expect("queued blocks are reached");
-            for s in &block.stmts {
-                for e in statement_effects(s) {
-                    state.apply(e, s.span);
+        // The blocks to visit, by position in `order`, and the first of
+        // them that this pass has already gone past.
+        let mut queued = vec![false; order.len()];
+        queued[0] = true;
+        let mut next_pass = Some(0);
+        let mut visits = 0;
+        // Reused, so that a visit doesn't allocate a state.
+        let mut state = InitState { locals: vec![] };
+        while let Some(start) = next_pass.take() {
+            for i in start..order.len() {
+                if !std::mem::take(&mut queued[i]) {
+                    continue;
                 }
-            }
-            let span = terminator_span(&block.term);
-            for e in terminator_effects(&block.term) {
-                state.apply(e, span);
-            }
-            for succ in block.term.successors() {
-                let changed = match &mut entry[succ.0 as usize] {
-                    Some(old) => old.join(&state),
-                    slot @ None => {
-                        *slot = Some(state.clone());
-                        true
+                visits += 1;
+                let bb = order[i].0 as usize;
+                let block = &f.blocks[bb];
+                let at_entry = entry[bb].as_ref().expect("queued blocks are reached");
+                state.locals.clone_from(&at_entry.locals);
+                for s in &block.stmts {
+                    for e in statement_effects(s) {
+                        state.apply(e, s.span);
                     }
-                };
-                if changed && !work.contains(&succ) {
-                    work.push(succ);
+                }
+                let span = terminator_span(&block.term);
+                for e in terminator_effects(&block.term) {
+                    state.apply(e, span);
+                }
+                for succ in block.term.successors() {
+                    let changed = match &mut entry[succ.0 as usize] {
+                        Some(old) => old.join(&state),
+                        slot @ None => {
+                            *slot = Some(state.clone());
+                            true
+                        }
+                    };
+                    if changed {
+                        let p = position[succ.0 as usize];
+                        queued[p] = true;
+                        if p <= i {
+                            next_pass = Some(next_pass.map_or(p, |first: usize| first.min(p)));
+                        }
+                    }
                 }
             }
         }
-        InitAnalysis { entry }
+        (InitAnalysis { entry }, visits)
     }
 
     /// The state at the entry of `bb`, or `None` if no path reaches it.
     pub fn entry(&self, bb: BlockId) -> Option<&InitState> {
         self.entry[bb.0 as usize].as_ref()
+    }
+}
+
+/// The blocks that can be reached, each before its successors except where
+/// a loop jumps back. Keeps its own stack: a large function has more
+/// blocks than fit in recursive calls.
+fn reverse_postorder(f: &FirFn) -> Vec<BlockId> {
+    let successors = |bb: BlockId| f.blocks[bb.0 as usize].term.successors().into_iter();
+    let mut seen = vec![false; f.blocks.len()];
+    seen[0] = true;
+    let mut order = vec![];
+    // The path to the current block, with the successors still to follow.
+    let mut stack = vec![(BlockId(0), successors(BlockId(0)))];
+    while let Some((bb, rest)) = stack.last_mut() {
+        match rest.next() {
+            Some(succ) => {
+                if !std::mem::replace(&mut seen[succ.0 as usize], true) {
+                    stack.push((succ, successors(succ)));
+                }
+            }
+            None => {
+                order.push(*bb);
+                stack.pop();
+            }
+        }
+    }
+    order.reverse();
+    order
+}
+
+#[cfg(test)]
+mod tests {
+    use ferro_diag::{Diagnostics, SourceFile};
+    use ferro_syntax::{Interner, parse};
+
+    use super::*;
+
+    /// Runs the analysis on the only function of `src`. Returns the number
+    /// of blocks that can be reached, and of visits.
+    fn count(src: &str) -> (usize, usize) {
+        let file = SourceFile::new("t.fe", src);
+        let mut interner = Interner::new();
+        let mut diags = Diagnostics::new();
+        let m = parse(&file, &mut interner, &mut diags);
+        let t = ferro_sema::check(&m, &interner, &mut diags);
+        assert!(!diags.has_errors(), "{:?}", diags.into_vec());
+        let fir = ferro_fir::lower_module(&m, &t, &interner);
+        let (analysis, visits) = InitAnalysis::compute_counting(&fir.fns[0]);
+        (analysis.entry.iter().flatten().count(), visits)
+    }
+
+    #[test]
+    fn blocks_outside_loops_are_visited_once() {
+        let mut src = String::from("fn main() {\nvar t = 0\n");
+        for i in 0..300 {
+            src += &format!("let s{i} = \"x\"\nif t > {i} {{ t += s{i}.len() }}\n");
+        }
+        src += "println(\"{}\", t)\n}";
+        let (blocks, visits) = count(&src);
+        assert!(blocks > 600, "{blocks} blocks");
+        assert_eq!(visits, blocks);
+    }
+
+    #[test]
+    fn loops_are_visited_once_more_per_level() {
+        // 20 nests of 5 loops. Each level moves its own box in its last
+        // statement, and assigns it again at the start of the next
+        // iteration.
+        let depth = 5;
+        let mut src = String::from("fn main() {\nvar t = 0\n");
+        for i in 0..20 {
+            for d in 0..depth {
+                src += &format!("var b{i}_{d} = Box.new(t)\n");
+            }
+            for d in 0..depth {
+                src += &format!("while t < {d} {{\nb{i}_{d} = Box.new(t)\n");
+            }
+            for d in (0..depth).rev() {
+                src += &format!("let c{i}_{d} = b{i}_{d}\nif *c{i}_{d} > 5 {{ continue }}\n}}\n");
+            }
+        }
+        src += "}";
+        let (blocks, visits) = count(&src);
+        assert!(blocks > 500, "{blocks} blocks");
+        assert!(visits > blocks, "{visits} visits of {blocks} blocks");
+        assert!(
+            visits <= blocks * (depth + 1),
+            "{visits} visits of {blocks} blocks"
+        );
+    }
+
+    #[test]
+    fn long_functions_do_not_overflow_the_stack() {
+        let n = 100_000;
+        let mut blocks: Vec<BasicBlock> = (1..n)
+            .map(|i| BasicBlock {
+                stmts: vec![],
+                term: Terminator::Goto(BlockId(i)),
+            })
+            .collect();
+        blocks.push(BasicBlock {
+            stmts: vec![],
+            term: Terminator::Return,
+        });
+        let f = FirFn {
+            name: "f".into(),
+            symbol: "f_f".into(),
+            param_count: 0,
+            ret_ty: Ty::UNIT,
+            locals: vec![LocalDecl {
+                ty: Ty::UNIT,
+                name: None,
+            }],
+            blocks,
+        };
+        assert_eq!(InitAnalysis::compute_counting(&f).1, n as usize);
     }
 }
