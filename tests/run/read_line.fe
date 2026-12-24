@@ -1,0 +1,57 @@
+// `read_line`: each `// stdin:` line below is one line of input. Lines
+// come back without their newline; empty lines and spaces are kept; at
+// the end of the input every call returns `None`.
+
+fn sum_numbers() -> Result[int, String] {
+    var total = 0
+    while let Some(line) = read_line() {
+        if line == "end" {
+            return Ok(total)
+        }
+        total += line.trim().parse_int()?
+    }
+    Err("no `end` line")
+}
+
+fn main() {
+    let first = read_line()
+    println("{:?}", first)
+    let second = read_line().unwrap()
+    println("{:?} {} bytes, {} chars", second, second.len(), second.chars().len())
+    println("{:?}", read_line())
+    println("{:?}", read_line().unwrap().trim())
+
+    // `?` passes on the error of the first bad number; the rest of the
+    // input is read by the loop below.
+    println("{:?}", sum_numbers())
+    println("{:?}", sum_numbers())
+
+    var rest: Vec[String] = Vec.new()
+    while let Some(line) = read_line() {
+        rest.push(line)
+    }
+    println("{:?}", rest)
+    println("{:?} {:?}", read_line(), read_line().is_none())
+}
+
+// stdin: hello, world
+// stdin: héllo ✓
+// stdin:
+// stdin:    padded
+// stdin: 1
+// stdin:  2
+// stdin: end
+// stdin: 3
+// stdin: four
+// stdin: after the error
+// stdin: last line
+
+// expect:
+// Some("hello, world")
+// "héllo ✓" 10 bytes, 7 chars
+// Some("")
+// "padded"
+// Ok(3)
+// Err("invalid digit found in string")
+// ["after the error", "last line"]
+// None true

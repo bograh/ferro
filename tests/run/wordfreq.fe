@@ -1,0 +1,152 @@
+// Word frequencies: reads text from standard input with `read_line`,
+// counts each word in a `Vec[(String, int)]` found by linear search,
+// sorts the counts by hand and prints the most common words.
+//
+// Exercises `while let` over `read_line`, `split_whitespace`, `to_lower`
+// and `chars`, `for` over ranges, over `&v` and over a `&mut Vec`
+// parameter, tuple patterns in `for`, indexing, `&mut` updates of tuple
+// fields through a loop variable and through `v[i]`, `swap`, `Option`,
+// `std.mem.take`, and the drops of every line, word and count (checked by
+// the sanitizers).
+
+// The letters, digits and apostrophes of `word`, in lower case: "THE," is
+// "the" and "don't" stays "don't".
+fn normalize(word: &String) -> String {
+    var out = String.new()
+    for c in &word.to_lower().chars() {
+        if (*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '\'' {
+            out.push(*c)
+        }
+    }
+    out
+}
+
+// Counts one use of `word`: adds 1 to its entry, or adds an entry.
+fn count(counts: &mut Vec[(String, int)], word: String) {
+    for entry in counts {
+        if entry.0 == word {
+            entry.1 += 1
+            return
+        }
+    }
+    counts.push((word, 1))
+}
+
+// The position of `word` in `counts`, if it is there.
+fn find(counts: &Vec[(String, int)], word: &String) -> Option[int] {
+    for i in 0..counts.len() {
+        if counts[i].0 == *word {
+            return Some(i)
+        }
+    }
+    None
+}
+
+// Whether `a` sorts before `b` by characters (`String` has no `<`).
+fn less(a: &String, b: &String) -> bool {
+    let x = a.chars()
+    let y = b.chars()
+    var i = 0
+    while i < x.len() && i < y.len() {
+        if x[i] != y[i] {
+            return x[i] < y[i]
+        }
+        i += 1
+    }
+    x.len() < y.len()
+}
+
+// Whether entry `a` comes first: more uses first, then alphabetical.
+fn before(a: &(String, int), b: &(String, int)) -> bool {
+    if a.1 != b.1 {
+        return a.1 > b.1
+    }
+    less(&a.0, &b.0)
+}
+
+// Insertion sort, moving each entry down with `swap`.
+fn sort(counts: &mut Vec[(String, int)]) {
+    for i in 1..counts.len() {
+        var j = i
+        while j > 0 && before(&counts[j], &counts[j - 1]) {
+            counts.swap(j, j - 1)
+            j -= 1
+        }
+    }
+}
+
+fn bar(n: int) -> String {
+    var s = String.new()
+    for _ in 0..n {
+        s.push('*')
+    }
+    s
+}
+
+fn main() {
+    var counts: Vec[(String, int)] = Vec.new()
+    var lines = 0
+    var words = 0
+    while let Some(line) = read_line() {
+        lines += 1
+        for w in &line.split_whitespace() {
+            let word = normalize(w)
+            if !word.is_empty() {
+                words += 1
+                count(&mut counts, word)
+            }
+        }
+    }
+    sort(&mut counts)
+    println("{} lines, {} words, {} distinct", lines, words, counts.len())
+
+    let top = 5
+    for i in 0..top {
+        if i == counts.len() {
+            break
+        }
+        println("{}. {} {} {}", i + 1, counts[i].0, counts[i].1, bar(counts[i].1))
+    }
+
+    // Words used once, joined into one line.
+    var once = String.new()
+    for (word, n) in &counts {
+        if n == 1 {
+            if !once.is_empty() {
+                once += ", "
+            }
+            once.push_str(word)
+        }
+    }
+    println("once: {}", once)
+
+    for w in &vec["fox", "Fox", "cat"] {
+        match find(&counts, w) {
+            Some(i) => println("{:?} is number {} with {}", *w, i + 1, counts[i].1),
+            None => println("{:?} not found", *w),
+        }
+    }
+
+    // Upper-case the winner in place, then take the whole list out.
+    counts[0].0 = counts[0].0.to_upper()
+    let all = std.mem.take(&mut counts)
+    println("{:?} {}", all[0], counts.len())
+}
+
+// stdin: The quick brown fox jumps over the lazy dog.
+// stdin: The dog sleeps; the fox runs!
+// stdin:
+// stdin:   A fox, a dog -- and THE end. Don't stop!
+
+// expect:
+// 4 lines, 24 words, 15 distinct
+// 1. the 5 *****
+// 2. dog 3 ***
+// 3. fox 3 ***
+// 4. a 2 **
+// 5. and 1 *
+// once: and, brown, don't, end, jumps, lazy, over, quick, runs, sleeps, stop
+// "fox" is number 3 with 3
+// "Fox" not found
+// "cat" not found
+// ("THE", 5) 0

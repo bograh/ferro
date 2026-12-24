@@ -401,6 +401,34 @@ impl FnGen<'_> {
         let _ = writeln!(self.out, "    {line}");
     }
 
+    /// A call of `read_line()` or `read_file(path)`. The runtime stores
+    /// the line or the file's contents, or the error message, which is
+    /// wrapped in the `Option` or `Result`.
+    fn io_call(&mut self, callee: &Callee, args: &[Operand], dest: &Place) {
+        let c_ty = c_type(self.m, self.f.place_ty(&self.m.tcx, dest));
+        let dest = self.place(dest);
+        let line = match callee {
+            Callee::ReadLine => {
+                let (some, none) = (BuiltinEnum::SOME, BuiltinEnum::NONE);
+                format!(
+                    "{{ ferro_string ferro_v; \
+                     if (ferro_read_line(&ferro_v)) {dest} = (({c_ty}){{ .tag = {some}, .u.v{some} = {{ ferro_v }} }}); \
+                     else {dest} = (({c_ty}){{ .tag = {none} }}); }}"
+                )
+            }
+            _ => {
+                let path = self.operand(&args[0]);
+                let (ok, err) = (BuiltinEnum::OK, BuiltinEnum::ERR);
+                format!(
+                    "{{ ferro_string ferro_v; ferro_string ferro_e; \
+                     if (ferro_read_file({path}, &ferro_v, &ferro_e)) {dest} = (({c_ty}){{ .tag = {ok}, .u.v{ok} = {{ ferro_v }} }}); \
+                     else {dest} = (({c_ty}){{ .tag = {err}, .u.v{err} = {{ ferro_e }} }}); }}"
+                )
+            }
+        };
+        let _ = writeln!(self.out, "    {line}");
+    }
+
     /// A call of the `Vec` method `m`. The first argument is a pointer to
     /// the receiver; the rest of the methods are generated functions.
     fn vec_call(&mut self, m: VecMethod, args: &[Operand], dest: &Place) {
@@ -562,6 +590,7 @@ impl FnGen<'_> {
                     }
                     Callee::String(sm) => self.string_call(*sm, args, dest),
                     Callee::Vec(vm) => self.vec_call(*vm, args, dest),
+                    Callee::ReadLine | Callee::ReadFile => self.io_call(callee, args, dest),
                 }
                 if let Some(t) = target {
                     let _ = writeln!(self.out, "    goto bb{};", t.0);

@@ -153,7 +153,10 @@ impl Checker<'_> {
                         self.t.res.get(callee),
                         Some(Res::Fn(_))
                             | Some(Res::Builtin(
-                                Builtin::Print | Builtin::Println | Builtin::Eprintln
+                                Builtin::Print
+                                    | Builtin::Println
+                                    | Builtin::Eprintln
+                                    | Builtin::ReadFile
                             ))
                     );
                 self.escapes_in_all(args, is_call)
@@ -612,8 +615,10 @@ impl MoveCheck<'_, '_> {
                 }
             }
             ExprKind::Call(callee, args) => {
-                let prints = matches!(self.cx.t.res.get(callee), Some(Res::Builtin(_)))
-                    && !self.cx.t.variant.contains_key(&e);
+                let prints = matches!(
+                    self.cx.t.res.get(callee),
+                    Some(Res::Builtin(b)) if b.prints() || *b == Builtin::Panic
+                ) && !self.cx.t.variant.contains_key(&e);
                 for &a in args {
                     // `print` arguments are only borrowed.
                     if prints {

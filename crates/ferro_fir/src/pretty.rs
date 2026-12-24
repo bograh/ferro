@@ -150,6 +150,8 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
                     Callee::MemTake => "std.mem.take".to_string(),
                     Callee::String(sm) => format!("String.{}", sm.name()),
                     Callee::Vec(vm) => format!("Vec.{}", vm.name()),
+                    Callee::ReadLine => "read_line".to_string(),
+                    Callee::ReadFile => "read_file".to_string(),
                 };
                 let target = target.map(|t| format!(" -> bb{}", t.0)).unwrap_or_default();
                 format!("{} = {}({}){}", place(dest), name, args.join(", "), target)
@@ -934,6 +936,42 @@ fn f(_1: &String) -> () {
 }
 ";
         assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn input_and_files() {
+        // `read_line` and `read_file` are calls; the path is borrowed.
+        let got = pretty(
+            "fn f(p: String) -> Option[String] {\n  let _ = read_file(&p)\n  read_line()\n}\nfn main() {}",
+            0,
+        );
+        let expected = "\
+fn f(_1: String) -> Option[String] {
+    let _2: Result[String, String]
+    let _3: &String
+  bb0:
+    _3 = &_1
+    _2 = read_file(_3) -> bb1
+  bb1:
+    drop _2
+    _0 = read_line() -> bb2
+  bb2:
+    drop _1
+    return
+}
+";
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn borrow_of_never() {
+        // `&(return 7)` returns before anything is borrowed.
+        let got = pretty(
+            "fn g(x: &int) -> int { *x }\nfn f() -> int { g(&(return 7)) }\nfn main() {}",
+            1,
+        );
+        assert!(!got.contains("= &"), "{got}");
+        assert!(got.contains("_0 = 7\n"), "{got}");
     }
 
     #[test]

@@ -23,7 +23,7 @@ use ferro_syntax::Symbol;
 use ferro_syntax::ast::*;
 
 use crate::check::Checker;
-use crate::{Builtin, LocalId, MethodRes, Res, TyKind};
+use crate::{LocalId, MethodRes, Res, TyKind};
 
 /// One step from a place to a part of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -642,12 +642,7 @@ impl Checker<'_> {
     /// `println` or `eprintln`, whose arguments are only borrowed.
     fn prints(&self, e: ExprId, callee: ExprId) -> bool {
         !self.t.variant.contains_key(&e)
-            && matches!(
-                self.t.res.get(&callee),
-                Some(Res::Builtin(
-                    Builtin::Print | Builtin::Println | Builtin::Eprintln
-                ))
-            )
+            && matches!(self.t.res.get(&callee), Some(Res::Builtin(b)) if b.prints())
     }
 }
 

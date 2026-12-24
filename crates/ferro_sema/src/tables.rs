@@ -39,12 +39,27 @@ impl FnSource {
     }
 }
 
+/// A built-in function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Builtin {
     Print,
     Println,
     Eprintln,
     Panic,
+    /// `read_line() -> Option[String]`: the next line of standard input,
+    /// without its line ending, or `None` at the end of the input.
+    ReadLine,
+    /// `read_file(path: &String) -> Result[String, String]`: the whole
+    /// file, or an error message.
+    ReadFile,
+}
+
+impl Builtin {
+    /// Whether this is `print`, `println` or `eprintln`: a format string
+    /// literal, then arguments that are only borrowed.
+    pub fn prints(self) -> bool {
+        matches!(self, Builtin::Print | Builtin::Println | Builtin::Eprintln)
+    }
 }
 
 /// What a `Name` expression refers to.

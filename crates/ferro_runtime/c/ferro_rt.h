@@ -88,6 +88,18 @@ void ferro_string_chars(const ferro_string *s, uint32_t **ptr, size_t *len, size
 void ferro_string_split_whitespace(const ferro_string *s, ferro_string **ptr, size_t *len,
                                    size_t *cap);
 
+/* ----- input ----------------------------------------------------------------- */
+
+/* `read_line()`: reads the next line of stdin into a new string in `*out`,
+ * without its "\n" or "\r\n", and returns true; returns false at the end
+ * of the input. Flushes stdout first. Invalid UTF-8 becomes U+FFFD. */
+bool ferro_read_line(ferro_string *out);
+/* `read_file(path)`: stores the whole file in a new string in `*out` and
+ * returns true. Otherwise stores a new message in `*err`, the path and
+ * the reason (`notes.txt: No such file or directory (os error 2)`), and
+ * returns false. A file that isn't valid UTF-8 is an error. */
+bool ferro_read_file(const ferro_string *path, ferro_string *out, ferro_string *err);
+
 /* ----- vectors --------------------------------------------------------------
  * A `Vec[T]` is a generated struct `{ T *ptr; size_t len; size_t cap; }`
  * that owns the `cap` elements at `ptr` (NULL when `cap` is 0), of which

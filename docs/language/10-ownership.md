@@ -265,7 +265,7 @@ fn read_only(p: &Point, n: &mut int) {
 }
 ```
 
-The parameter `n` itself can't be reassigned, because parameters are never `var`, but what it points to can be changed.
+The parameter `n` itself can't be reassigned, because parameters are never `var`, but what it points to can be changed. For the same reason `&mut n` is E0302: `n` is already the `&mut` reference you want, so pass `n` itself. With `v: &mut Vec[int]`, likewise, loop with `for x in v`, not `for x in &mut v`.
 
 A `&mut` reference reached through a `&` reference only allows reading, however deep it is. Matching on `&n` binds `q` as a `&&mut int`, and through `q` the `int` can be read but not changed. The `&mut` can't be copied out to change it elsewhere either:
 

@@ -569,8 +569,11 @@ impl<'a> FnLowerer<'a> {
             }
             ExprKind::Ref(mutable, a) => {
                 let place = self.place_of(*a);
-                let span = self.place_span(&place, *a, span);
-                self.assign(dest, Rvalue::Ref(*mutable, place), span);
+                // `&(return 1)` never makes a reference.
+                if self.t.ty(e) != Ty::NEVER {
+                    let span = self.place_span(&place, *a, span);
+                    self.assign(dest, Rvalue::Ref(*mutable, place), span);
+                }
             }
             ExprKind::VecLit(elems) => {
                 let ops = self.operands(elems);
@@ -920,6 +923,8 @@ impl<'a> FnLowerer<'a> {
                 });
                 return;
             }
+            Res::Builtin(Builtin::ReadLine) => (Callee::ReadLine, vec![]),
+            Res::Builtin(Builtin::ReadFile) => (Callee::ReadFile, self.operands(args)),
             Res::Builtin(b) => {
                 let pieces = self.t.fmt[&call].clone();
                 let callee = Callee::Print {

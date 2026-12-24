@@ -287,10 +287,13 @@ impl Validator<'_> {
             .collect::<Result<Vec<Ty>, String>>()?;
         let ref_to_string = |ty: Ty, mutable: bool| tcx.pointee(ty) == Some((Ty::STRING, mutable));
         let receiver_mut = m.receiver() == ReceiverKind::RefMut;
+        // A `!` argument (`s.push_str(&(return))`) is never passed.
         let args_ok = match (m, tys.as_slice()) {
-            (StringMethod::Push, [r, c]) => ref_to_string(*r, receiver_mut) && *c == Ty::CHAR,
+            (StringMethod::Push, [r, c]) => {
+                ref_to_string(*r, receiver_mut) && (*c == Ty::CHAR || *c == Ty::NEVER)
+            }
             (StringMethod::PushStr, [r, s]) => {
-                ref_to_string(*r, receiver_mut) && ref_to_string(*s, false)
+                ref_to_string(*r, receiver_mut) && (ref_to_string(*s, false) || *s == Ty::NEVER)
             }
             (StringMethod::Push | StringMethod::PushStr, _) => false,
             (_, [r]) => ref_to_string(*r, receiver_mut),
@@ -320,6 +323,49 @@ impl Validator<'_> {
             StringMethod::Chars => tcx.vec_elem(dest_ty) == Some(Ty::CHAR),
             StringMethod::SplitWhitespace => tcx.vec_elem(dest_ty) == Some(Ty::STRING),
         };
+        if !dest_ok {
+            return Err(format!(
+                "call to `{name}` returns into a `{}`",
+                self.ty_name(dest_ty)
+            ));
+        }
+        Ok(())
+    }
+
+    /// A call of `read_line()` or `read_file(path)`: no arguments or a
+    /// `&String`, and a destination of type `Option[String]` or
+    /// `Result[String, String]`.
+    fn io_call(&self, callee: &Callee, args: &[Operand], dest_ty: Ty) -> Result<(), String> {
+        let tcx = &self.m.tcx;
+        let tys = args
+            .iter()
+            .map(|a| self.operand_ty(a))
+            .collect::<Result<Vec<Ty>, String>>()?;
+        let payload = |vi: u32| tcx.builtin_payload(dest_ty, vi) == Some(Ty::STRING);
+        let (name, args_ok, dest_ok) = match callee {
+            Callee::ReadLine => (
+                "read_line",
+                tys.is_empty(),
+                tcx.builtin_enum_of(dest_ty) == Some(BuiltinEnum::Option)
+                    && payload(BuiltinEnum::SOME),
+            ),
+            _ => (
+                "read_file",
+                // `read_file(&(return 1))` is never called.
+                matches!(tys.as_slice(), [p] if *p == Ty::NEVER
+                    || tcx.pointee(*p) == Some((Ty::STRING, false))),
+                tcx.builtin_enum_of(dest_ty) == Some(BuiltinEnum::Result)
+                    && payload(BuiltinEnum::OK)
+                    && payload(BuiltinEnum::ERR),
+            ),
+        };
+        if !args_ok {
+            let tys: Vec<String> = tys.iter().map(|t| self.ty_name(*t)).collect();
+            return Err(format!(
+                "call to `{name}` with arguments ({})",
+                tys.join(", ")
+            ));
+        }
         if !dest_ok {
             return Err(format!(
                 "call to `{name}` returns into a `{}`",
@@ -561,6 +607,12 @@ impl Validator<'_> {
                             return Err(format!("call to `Vec.{}` has no return block", vm.name()));
                         }
                         self.vec_call(*vm, args, dest_ty)
+                    }
+                    Callee::ReadLine | Callee::ReadFile => {
+                        if target.is_none() {
+                            return Err("call to an I/O function has no return block".into());
+                        }
+                        self.io_call(callee, args, dest_ty)
                     }
                 }
             }
@@ -938,6 +990,64 @@ mod tests {
             with(&m, vec![], Some(take)),
             Err(
                 "invalid FIR in `main`: bb0: `std.mem.take` of `i64`, which has no empty value"
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn checks_input_and_files() {
+        // `_2: &String`, `_3: &mut String`, `_4: Option[String]`,
+        // `_5: Result[String, String]`, `_6: Option[i64]`.
+        let mut m = module(unit_fn(vec![], Terminator::Return));
+        let tys = [
+            m.tcx.intern(TyKind::Ref(false, Ty::STRING)),
+            m.tcx.intern(TyKind::Ref(true, Ty::STRING)),
+            m.tcx.option(Ty::STRING),
+            m.tcx.result(Ty::STRING, Ty::STRING),
+            m.tcx.option(Ty::I64),
+        ];
+        for ty in tys {
+            m.fns[0].locals.push(LocalDecl { ty, name: None });
+        }
+        m.fns[0].blocks.push(BasicBlock {
+            stmts: vec![assign(0, Rvalue::Use(Operand::unit()))],
+            term: Terminator::Return,
+        });
+        let with = |callee: Callee, args: Vec<u32>, dest: u32| {
+            let mut m = m.clone();
+            m.fns[0].blocks[0].term = Terminator::Call {
+                callee,
+                args: args
+                    .into_iter()
+                    .map(|l| Operand::Copy(Place::local(Local(l))))
+                    .collect(),
+                dest: Place::local(Local(dest)),
+                target: Some(BlockId(1)),
+                span: Span::new(0, 0),
+            };
+            validate(&m)
+        };
+        assert_eq!(with(Callee::ReadLine, vec![], 4), Ok(()));
+        assert_eq!(with(Callee::ReadFile, vec![2], 5), Ok(()));
+        assert_eq!(
+            with(Callee::ReadLine, vec![], 6),
+            Err(
+                "invalid FIR in `main`: bb0: call to `read_line` returns into a `Option[i64]`"
+                    .into()
+            )
+        );
+        assert_eq!(
+            with(Callee::ReadFile, vec![3], 5),
+            Err(
+                "invalid FIR in `main`: bb0: call to `read_file` with arguments (&mut String)"
+                    .into()
+            )
+        );
+        assert_eq!(
+            with(Callee::ReadFile, vec![2], 4),
+            Err(
+                "invalid FIR in `main`: bb0: call to `read_file` returns into a `Option[String]`"
                     .into()
             )
         );

@@ -192,6 +192,13 @@ pub enum Callee {
     /// or `&mut Vec[T]` as the method takes it; the method's arguments
     /// follow. A bad index panics at the call's location.
     Vec(VecMethod),
+    /// `read_line()`: the next line of standard input as an
+    /// `Option[String]`, without its line ending; `None` at the end of the
+    /// input.
+    ReadLine,
+    /// `read_file(path)`: the contents of the file at the `&String`
+    /// argument, as a `Result[String, String]` whose error is a message.
+    ReadFile,
 }
 
 #[derive(Clone, Debug)]

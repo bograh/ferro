@@ -41,7 +41,7 @@ $ ferro run fib.fe
 12. [Option and Result](12-option-and-result.md): `Option[T]`, `Result[T, E]`, `Some`/`None`/`Ok`/`Err`, type inference, the `?` operator, `unwrap` and the other methods
 13. [Strings](13-strings.md): `String`, literals as values, printing, `==`, `+`, the methods, `chars`/`split_whitespace`, `parse_int`/`parse_float`, ownership, `std.mem.take`
 14. [Vectors](14-vectors.md): `Vec[T]`, `vec[...]` literals, the methods, indexing and bounds checks, `for` loops over `&v` and `&mut v`, elements and ownership, the aliasing rules for elements and loops, recursive types through `Vec`
-15. Input and files (*planned*, Plan 4)
+15. [Input and files](15-input-and-files.md): `read_line`, `read_file`, their errors
 16. [The `ferro` tool](16-the-ferro-tool.md): `run`, `build`, `check`, and their flags
 17. [Error reference](17-errors.md): every compiler error code and what it means
 
@@ -69,7 +69,9 @@ $ ferro run fib.fe
 | `String`: literals, `==`, `+`, methods, `parse_int`/`parse_float`; `std.mem.take` | Implemented |
 | `Vec[T]`, `vec[...]`, indexing with bounds checks, `String.chars`/`split_whitespace` | Implemented |
 | `for` loops over integer ranges, `&v` and `&mut v`; loop-variable borrows | Implemented |
-| Input and files | Planned (Plan 4) |
+| `read_line`, `read_file` | Implemented |
+| The `ferro` tool: `run`, `build`, `check`, `--release`, `--emit=c`, `--timings`, `--cc` | Implemented |
+| Example programs in `examples/`, coloured diagnostics, compile-speed benchmark | Planned (Plan 5) |
 | Traits, generics, closures | Planned (v0.2) |
 | Packages, `ferro test`, `ferro fmt` | Planned (v0.3) |
 | Goroutines and channels | Planned (v0.4) |

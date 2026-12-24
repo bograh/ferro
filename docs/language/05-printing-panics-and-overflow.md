@@ -8,6 +8,8 @@
 | `println(fmt, args...)` | stdout | yes |
 | `eprintln(fmt, args...)` | stderr | yes |
 
+To read input, see [Input and files](15-input-and-files.md).
+
 The first argument must be a **string literal** containing a format string:
 
 - `{}` is replaced by the next argument, formatted for display;

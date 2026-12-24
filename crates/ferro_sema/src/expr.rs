@@ -775,6 +775,8 @@ impl Checker<'_> {
             "println" => Builtin::Println,
             "eprintln" => Builtin::Eprintln,
             "panic" => Builtin::Panic,
+            "read_line" => Builtin::ReadLine,
+            "read_file" => Builtin::ReadFile,
             _ => return None,
         }))
     }
@@ -1462,15 +1464,22 @@ impl Checker<'_> {
         match self.place_mutability(recv) {
             PlaceMut::Local(l) if !self.t.local(l).mutable => {
                 let info = self.t.local(l).clone();
-                let msg = format!(
-                    "cannot borrow `{}` as mutable, as it is not declared as mutable",
-                    self.place_text(recv)
-                );
+                let text = self.place_text(recv);
+                let msg =
+                    format!("cannot borrow `{text}` as mutable, as it is not declared as mutable");
+                // `&mut r` with `r: &mut T`: `r` itself is what's wanted.
+                let hint = if self.t.tcx.pointee(recv_ty).is_some_and(|(_, m)| m) {
+                    format!(
+                        "`{text}` is already a `&mut` reference; use `{text}` itself instead of `&mut {text}`"
+                    )
+                } else {
+                    self.immutable_hint(l)
+                };
                 self.err(
                     Diagnostic::error("E0302", msg)
                         .primary(span, "cannot borrow as mutable")
                         .secondary(info.span, "declared here")
-                        .hint(self.immutable_hint(l)),
+                        .hint(hint),
                 );
             }
             PlaceMut::BehindRef(false) => {
@@ -1504,6 +1513,9 @@ impl Checker<'_> {
     }
 
     fn builtin_call(&mut self, call: ExprId, b: Builtin, sym: Symbol, args: &[ExprId]) -> Ty {
+        if matches!(b, Builtin::ReadLine | Builtin::ReadFile) {
+            return self.io_call(call, b, args);
+        }
         let call_span = self.span(call);
         let fname = self.name(sym).to_string();
         let lit = args.first().and_then(|a| match &self.m.expr(*a).kind {
@@ -1591,6 +1603,22 @@ impl Checker<'_> {
         }
         self.t.fmt.insert(call, pieces);
         Ty::UNIT
+    }
+
+    /// `read_line()` or `read_file(path)`, which are called like
+    /// functions declared as `fn read_line() -> Option[String]` and
+    /// `fn read_file(path: &String) -> Result[String, String]`.
+    fn io_call(&mut self, call: ExprId, b: Builtin, args: &[ExprId]) -> Ty {
+        let (what, params, ret) = match b {
+            Builtin::ReadLine => ("read_line", vec![], self.t.tcx.option(Ty::STRING)),
+            _ => {
+                let path = self.t.tcx.intern(TyKind::Ref(false, Ty::STRING));
+                let ret = self.t.tcx.result(Ty::STRING, Ty::STRING);
+                ("read_file", vec![path], ret)
+            }
+        };
+        self.check_call_args(call, &format!("function `{what}`"), &params, args);
+        ret
     }
 
     /// Types that `{}` can print: numbers, `bool`, `char` and `String`,

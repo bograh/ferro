@@ -1,5 +1,6 @@
 #include "ferro_rt.h"
 
+#include <errno.h>
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
@@ -249,6 +250,47 @@ static uint32_t utf8_decode(const char *p, size_t *n) {
            ((uint32_t)(u[2] & 0x3F) << 6) | (u[3] & 0x3F);
 }
 
+/* Checks the `n` (> 0) bytes at `u`. Returns the length of the char they
+ * start with if that is well-formed UTF-8. Otherwise returns 0 and stores
+ * in `*bad` the length of the invalid part: the longest start of a
+ * well-formed sequence, or else 1. (Unicode's "maximal subpart", which
+ * Rust's lossy decoding replaces with one U+FFFD.) */
+static size_t utf8_check(const unsigned char *u, size_t n, size_t *bad) {
+    size_t len;
+    unsigned char lo = 0x80, hi = 0xBF;
+    *bad = 1;
+    if (u[0] < 0x80) return 1;
+    if (u[0] >= 0xC2 && u[0] <= 0xDF) {
+        len = 2;
+    } else if (u[0] >= 0xE0 && u[0] <= 0xEF) {
+        len = 3;
+        if (u[0] == 0xE0) lo = 0xA0; /* no overlong encodings */
+        if (u[0] == 0xED) hi = 0x9F; /* no surrogates */
+    } else if (u[0] >= 0xF0 && u[0] <= 0xF4) {
+        len = 4;
+        if (u[0] == 0xF0) lo = 0x90; /* no overlong encodings */
+        if (u[0] == 0xF4) hi = 0x8F; /* nothing above U+10FFFF */
+    } else {
+        return 0;
+    }
+    for (size_t i = 1; i < len; i++) {
+        if (i >= n || u[i] < lo || u[i] > hi) return 0;
+        *bad = i + 1;
+        lo = 0x80;
+        hi = 0xBF;
+    }
+    return len;
+}
+
+/* The length of the longest start of the `n` bytes at `p` that is
+ * well-formed UTF-8. */
+static size_t utf8_valid_prefix(const char *p, size_t n) {
+    const unsigned char *u = (const unsigned char *)p;
+    size_t i = 0, len, bad;
+    while (i < n && (len = utf8_check(u + i, n - i, &bad)) > 0) i += len;
+    return i;
+}
+
 void ferro_string_push(ferro_string *s, uint32_t c) {
     char buf[4];
     string_append(s, buf, utf8_encode(c, buf));
@@ -445,6 +487,96 @@ void ferro_string_split_whitespace(const ferro_string *s, ferro_string **ptr, si
     *ptr = words;
     *len = count;
     *cap = room;
+}
+
+/* ----- input ---------------------------------------------------------------- */
+
+/* `s` with each invalid part of its UTF-8 (see `utf8_check`) replaced by
+ * U+FFFD, as Rust's `String::from_utf8_lossy` does. Takes `s` over. */
+static ferro_string utf8_lossy(ferro_string s) {
+    size_t i = utf8_valid_prefix(s.ptr, s.len);
+    if (i == s.len) return s;
+    ferro_string r = ferro_string_from(s.ptr, i);
+    while (i < s.len) {
+        size_t bad, len = utf8_check((const unsigned char *)s.ptr + i, s.len - i, &bad);
+        if (len > 0) {
+            string_append(&r, s.ptr + i, len);
+            i += len;
+        } else {
+            string_append(&r, "\xEF\xBF\xBD", 3);
+            i += bad;
+        }
+    }
+    ferro_string_drop(&s);
+    return r;
+}
+
+bool ferro_read_line(ferro_string *out) {
+    /* A prompt written with `print` shows before the program waits. */
+    fflush(stdout);
+    ferro_string line = ferro_string_new();
+    int c = EOF;
+    bool any = false;
+    while ((c = getchar()) != EOF) {
+        any = true;
+        if (c == '\n') break;
+        char byte = (char)c;
+        string_append(&line, &byte, 1);
+    }
+    if (!any) return false;
+    if (c == '\n' && line.len > 0 && line.ptr[line.len - 1] == '\r') line.len--;
+    *out = utf8_lossy(line);
+    return true;
+}
+
+/* The error `<path>: <msg>`, or `<path>: <msg> (os error <code>)` when
+ * `code` isn't 0, as a new string in `*err`. Returns false. */
+static bool file_error(ferro_string *err, const ferro_string *path, const char *msg, int code) {
+    ferro_string e = ferro_string_clone(path);
+    string_append(&e, ": ", 2);
+    string_append(&e, msg, strlen(msg));
+    if (code != 0) {
+        char num[32];
+        int n = snprintf(num, sizeof num, " (os error %d)", code);
+        string_append(&e, num, (size_t)n);
+    }
+    *err = e;
+    return false;
+}
+
+bool ferro_read_file(const ferro_string *path, ferro_string *out, ferro_string *err) {
+    /* A C file name ends at its first NUL. */
+    if (path->len > 0 && memchr(path->ptr, '\0', path->len) != NULL) {
+        return file_error(err, path, "file name contained an unexpected NUL byte", 0);
+    }
+    char *name = ferro_alloc(path->len + 1);
+    if (path->len > 0) memcpy(name, path->ptr, path->len);
+    name[path->len] = '\0';
+    errno = 0;
+    FILE *f = fopen(name, "rb");
+    ferro_free(name);
+    if (f == NULL) {
+        int code = errno != 0 ? errno : EIO;
+        return file_error(err, path, strerror(code), code);
+    }
+    ferro_string text = ferro_string_new();
+    errno = 0;
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) string_append(&text, buf, n);
+    /* Reading a directory fails here, with EISDIR. */
+    int code = ferror(f) ? (errno != 0 ? errno : EIO) : 0;
+    fclose(f);
+    if (code != 0) {
+        ferro_string_drop(&text);
+        return file_error(err, path, strerror(code), code);
+    }
+    if (utf8_valid_prefix(text.ptr, text.len) != text.len) {
+        ferro_string_drop(&text);
+        return file_error(err, path, "stream did not contain valid UTF-8", 0);
+    }
+    *out = text;
+    return true;
 }
 
 /* ----- vectors ------------------------------------------------------------- */

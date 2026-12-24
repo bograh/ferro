@@ -1,0 +1,64 @@
+// `read_file`: the harness runs programs in the repository root, so this
+// file reads itself by its path from there. Errors carry the path and the
+// reason. With no `// stdin:` lines, standard input is empty.
+
+// The first line of a file, passing errors on with `?`.
+fn first_line(path: &String) -> Result[String, String] {
+    let text = read_file(path)?
+    var line = String.new()
+    for c in &text.chars() {
+        if *c == '\n' {
+            break
+        }
+        line.push(*c)
+    }
+    Ok(line)
+}
+
+fn count_lines(text: &String) -> int {
+    var n = 0
+    for c in &text.chars() {
+        if *c == '\n' {
+            n += 1
+        }
+    }
+    n
+}
+
+fn main() {
+    let path = "tests/run/read_file.fe"
+    match read_file(&path) {
+        Ok(text) => {
+            println("{} lines", count_lines(&text))
+            println("ends with a newline: {}", text.chars()[text.chars().len() - 1] == '\n')
+        }
+        Err(e) => println("error: {}", e),
+    }
+    println("{:?}", first_line(&path))
+
+    // A `&mut String` and a boxed path work too.
+    var name = "tests/run/"
+    name.push_str(&"no_such_file.txt")
+    println("{:?}", first_line(&name))
+    let boxed = Box.new("tests/run")
+    println("{:?}", read_file(&boxed))
+    println("{:?}", read_file(&"").is_err())
+
+    // The message is an ordinary string.
+    let e = read_file(&"missing.txt").err().unwrap()
+    println("{} bytes: {}", e.len(), e)
+
+    println("{:?}", read_line())
+    println("{:?}", read_line())
+}
+
+// expect:
+// 64 lines
+// ends with a newline: true
+// Ok("// `read_file`: the harness runs programs in the repository root, so this")
+// Err("tests/run/no_such_file.txt: No such file or directory (os error 2)")
+// Err("tests/run: Is a directory (os error 21)")
+// true
+// 51 bytes: missing.txt: No such file or directory (os error 2)
+// None
+// None

@@ -12,6 +12,8 @@ ferro <command> <file.fe> [options]
 
 All three commands print warnings to stderr. Warnings don't change the exit status.
 
+`ferro run` runs the program in the current directory, with the same standard input, output and error, so `printf '1\n2\n' | ferro run sum.fe` feeds it two lines for [`read_line`](15-input-and-files.md#read_line), and [`read_file`](15-input-and-files.md#read_file) finds relative paths from where you ran `ferro`.
+
 | Option | Meaning |
 |---|---|
 | `--release` | Optimize (`-O2`) and let integer overflow wrap ([chapter 5](05-printing-panics-and-overflow.md#runtime-checks)). |

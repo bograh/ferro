@@ -1,0 +1,16 @@
+// `read_line()` and `read_file(path: &String)` are called like functions
+// with those signatures; they return `Option[String]` and
+// `Result[String, String]`.
+fn main() {
+    let f = read_line // error: E0207 @ 5
+    let a = read_line(1) // error: E0203 @ 6
+    let b = read_file() // error: E0203 @ 7
+    let path = "notes.txt"
+    let c = read_file(path) // error: E0202 @ 9
+    let d = read_file(&1) // error: E0202 @ 10
+    let e: Option[int] = read_line() // error: E0202 @ 11
+    let g: String = read_file(&path) // error: E0202 @ 12
+    let h = read_line()? // error: E0238 @ 13
+    // The path is only borrowed, so it is still usable.
+    println("{}", path)
+}

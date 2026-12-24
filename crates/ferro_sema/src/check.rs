@@ -1931,6 +1931,33 @@ fn main() {}");
     }
 
     #[test]
+    fn input_and_files() {
+        ok(
+            "fn first(path: &mut String, b: Box[String]) -> Result[String, String] {
+ let text: String = read_file(path)?
+ let _ = read_file(&b)
+ let _ = read_file(&(text + \"x\"))
+ let line: Option[String] = read_line()
+ while let Some(l) = read_line() { println(\"{}\", l) }
+ Ok(line.unwrap_or(text))
+}
+fn main() {}",
+        );
+        assert_eq!(body_codes("let _ = read_line(1)"), ["E0203"]);
+        assert_eq!(body_codes("let _ = read_file()"), ["E0203"]);
+        assert_eq!(body_codes("let _ = read_file(\"a\")"), ["E0202"]);
+        assert_eq!(body_codes("let _: Option[int] = read_line()"), ["E0202"]);
+        assert_eq!(body_codes("let f = read_file"), ["E0207"]);
+        // The path is borrowed, not moved.
+        assert_eq!(
+            body_codes("let p = \"a\"\n let _ = read_file(&p)\n let _ = p"),
+            Vec::<&str>::new()
+        );
+        // A function of the program with the same name wins.
+        ok("fn read_line() -> int { 1 }\nfn main() { let _: int = read_line() }");
+    }
+
+    #[test]
     fn impl_errors() {
         assert_eq!(codes("impl Nope {}\nfn main() {}"), ["E0204"]);
         assert_eq!(codes("impl int {}\nfn main() {}"), ["E0230"]);
@@ -1986,6 +2013,13 @@ fn main() {}");
         assert_eq!(
             h,
             ["`self` can't be declared with `var`; copy it into one first: `var s = self`"]
+        );
+        // `&mut` of a `&mut` parameter: the parameter itself is the
+        // reference that's wanted.
+        let h = hints("fn f(v: &mut Vec[int]) { for x in &mut v { *x += 1 } }\nfn main() {}");
+        assert_eq!(
+            h,
+            ["`v` is already a `&mut` reference; use `v` itself instead of `&mut v`"]
         );
     }
 
