@@ -1,0 +1,62 @@
+// Type arguments: written, found from the arguments, and found from the
+// expected type.
+type Pair[A, B] struct { a: A, b: B }
+type Opt[T] enum { No, Yes(x: T) }
+
+fn id[T](x: T) -> T { x }
+fn none[T]() -> Option[T] { None }
+fn both[A, B](a: A, b: B) -> Pair[A, B] { Pair { a, b } }
+fn list[T](a: T, b: T, c: T) -> Vec[T] { vec[a, b, c] }
+fn or[T](o: Option[T], other: T) -> T { o.unwrap_or(other) }
+fn show[T](x: &T) { println("{:?}", x) }
+
+// A variable wins over a function: `v[i]` is an element.
+fn pick(id: Vec[int]) -> int { id[1] }
+
+fn main() {
+    println("{} {}", id[u8](200), id[String]("s"))
+    println("{:?}", both[int, Option[bool]](1, None))
+    println("{:?}", both[f32, (int, char)](1.5, (2, 'c')))
+    println("{:?} {:?}", none[int](), Opt[Vec[int]].No)
+    println("{:?}", Pair[u8, Box[i16]] { a: 255, b: Box.new(-1) })
+    println("{:?} {:?}", Vec[Vec[int]].new(), Box[u8].new(3))
+
+    // Literals and `None` take their type from the others.
+    let x: u16 = 7
+    println("{:?} {:?}", list(1, 2, x), list(None, Some(1), None))
+    println("{:?}", list(vec[], vec["a"], Vec.new()))
+    println("{} {}", or(None, 3), or(Some("a"), "b"))
+    println("{:?}", list(1.5, 2.0, 0.5))
+
+    // The expected type.
+    let a: Option[char] = none()
+    let b: Pair[u8, Vec[i8]] = both(1, vec[2, 3])
+    let c: Opt[f32] = Opt.Yes(0.5)
+    let d: Opt[int] = No
+    println("{:?} {:?} {:?} {:?}", a, b, c, d)
+    let e: Vec[Option[u8]] = list(none(), Some(1), id(None))
+    println("{:?}", e)
+
+    // `&mut T` passes as `&T`, and a box isn't looked into for a bare `T`.
+    var s = "text"
+    show(&mut s)
+    show(&Box.new(4))
+    println("{}", pick(vec[1, 2, 3]))
+}
+
+// expect:
+// 200 s
+// Pair { a: 1, b: None }
+// Pair { a: 1.5, b: (2, 'c') }
+// None No
+// Pair { a: 255, b: -1 }
+// [] 3
+// [1, 2, 7] [None, Some(1), None]
+// [[], ["a"], []]
+// 3 a
+// [1.5, 2.0, 0.5]
+// None Pair { a: 1, b: [2, 3] } Yes(0.5) No
+// [None, Some(1), None]
+// "text"
+// 4
+// 2

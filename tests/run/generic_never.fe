@@ -1,0 +1,8 @@
+fn id[T](x: T) -> T { x }
+fn two[A, B](a: A, b: B) -> A { a }
+fn f(b: bool) -> int { if b { return two(return 3, "s") }
+ two(1, id(return 4)) }
+fn main() { println("{} {}", f(true), f(false)) }
+
+// expect:
+// 3 4

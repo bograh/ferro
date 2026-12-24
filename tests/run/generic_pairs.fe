@@ -1,0 +1,126 @@
+// Generic structs and tuples with one and two parameters, taken apart by
+// patterns, and moves that happen on one path only.
+type Pair[T] struct { a: T, b: T }
+type Two[A, B] struct { left: A, right: B }
+
+impl[T] Pair[T] {
+    fn swap(&mut self) {
+        std.mem.swap(&mut self.a, &mut self.b)
+    }
+
+    fn flip(self) -> Self {
+        let Pair { a, b } = self
+        Self { a: b, b: a }
+    }
+}
+
+impl[A, B] Two[A, B] {
+    fn turn(self) -> Two[B, A] {
+        let Two { left, right } = self
+        Two { left: right, right: left }
+    }
+}
+
+fn pair[A, B: Clone](a: A, b: &B) -> (A, B) {
+    (a, b.clone())
+}
+
+// The old value is dropped exactly once.
+fn set[T](r: &mut T, v: T) {
+    *r = v
+}
+
+// `b` is dropped, `a` isn't.
+fn fst[T](p: Pair[T]) -> T {
+    match p {
+        Pair { a, .. } => a,
+    }
+}
+
+fn eat[T](x: T) {
+    println("ate {:?}", x)
+}
+
+// `a` is dropped here on one path only.
+fn maybe[T](c: bool, a: T) {
+    if c {
+        eat(a)
+    }
+}
+
+// `T = Box[int]` must copy the box, not the number in it.
+fn copy[T: Clone](r: &T) -> T {
+    r.clone()
+}
+
+fn all[T: Clone](x: T, y: T) {
+    var p = Pair { a: copy(&x), b: copy(&y) }
+    p.swap()
+    println("{:?}", p)
+    set(&mut p.a, copy(&x))
+    println("{:?}", p)
+    let q = p.clone().flip()
+    println("{:?} {:?}", fst(p), q)
+    maybe(true, copy(&x))
+    maybe(false, x)
+    let (n, z) = pair(1, &y)
+    println("{:?}", Two { left: n, right: z }.turn())
+    eat(y)
+}
+
+type S struct { v: Vec[int] }
+type E enum { On(n: Box[int]), Off }
+
+fn main() {
+    all(1, 2)
+    all((), ())
+    all("x", "y")
+    all(Box.new(1), Box.new(2))
+    all(vec["x"], vec["y", "z"])
+    all(S { v: vec[1] }, S { v: vec[] })
+    all(E.On(Box.new(1)), Off)
+}
+
+// expect:
+// Pair { a: 2, b: 1 }
+// Pair { a: 1, b: 1 }
+// 1 Pair { a: 1, b: 1 }
+// ate 1
+// Two { left: 2, right: 1 }
+// ate 2
+// Pair { a: (), b: () }
+// Pair { a: (), b: () }
+// () Pair { a: (), b: () }
+// ate ()
+// Two { left: (), right: 1 }
+// ate ()
+// Pair { a: "y", b: "x" }
+// Pair { a: "x", b: "x" }
+// "x" Pair { a: "x", b: "x" }
+// ate "x"
+// Two { left: "y", right: 1 }
+// ate "y"
+// Pair { a: 2, b: 1 }
+// Pair { a: 1, b: 1 }
+// 1 Pair { a: 1, b: 1 }
+// ate 1
+// Two { left: 2, right: 1 }
+// ate 2
+// Pair { a: ["y", "z"], b: ["x"] }
+// Pair { a: ["x"], b: ["x"] }
+// ["x"] Pair { a: ["x"], b: ["x"] }
+// ate ["x"]
+// Two { left: ["y", "z"], right: 1 }
+// ate ["y", "z"]
+// Pair { a: S { v: [] }, b: S { v: [1] } }
+// Pair { a: S { v: [1] }, b: S { v: [1] } }
+// S { v: [1] } Pair { a: S { v: [1] }, b: S { v: [1] } }
+// ate S { v: [1] }
+// Two { left: S { v: [] }, right: 1 }
+// ate S { v: [] }
+// Pair { a: Off, b: On(1) }
+// Pair { a: On(1), b: On(1) }
+// On(1) Pair { a: On(1), b: On(1) }
+// ate On(1)
+// Two { left: Off, right: 1 }
+// ate Off

@@ -1,0 +1,111 @@
+type P[T] struct { a: T, b: Box[T], t: (T, int) }
+type Id[T] struct { n: int }
+type E[T] enum { A(x: T, y: T), B(b: Box[E[T]]), C }
+type Never2[T] enum { Only(x: Option[P[T]]) }
+fn log[T](x: T, s: &String) -> T { println("log {}", s)
+ x }
+fn ops[T: Eq + Clone](p: P[T], v: &Vec[T], o: Option[T]) -> int {
+    var n = 0
+    if p.a == *p.b { n += 1 }
+    if p.t.0 != v[0] { n += 2 }
+    if log(p.a.clone(), &"l") == log(p.a.clone(), &"r") { n += 4 }
+    if v[v.len() - 1] == p.t.0 && p.a != v[0] { n += 8 }
+    match &o { Some(x) if *x == p.a || v.contains(x) => { n += 16 }
+     Some(_) | None => {} }
+    let e = o.unwrap_or(p.a.clone())
+    if (if n > 3 { e } else { p.a.clone() }) == p.a { n += 32 }
+    let q = p
+    if *q.b.clone() == *q.b.clone() { n += 64 }
+    n
+}
+fn bx[T: Eq](a: &Box[T], b: &mut Box[T]) -> bool { **a == **b }
+fn swp[T](a: &mut T, b: &mut Box[T], v: &mut Vec[T]) {
+    std.mem.swap(a, &mut *b)
+    std.mem.swap(a, &mut v[0])
+    let old = std.mem.replace(&mut **b, v.remove(0))
+    v.push(old)
+}
+fn ord[T: Ord + Copy](v: &Vec[T], x: T) -> (T, int) {
+    var m = x
+    var i = 0
+    while i < v.len() { if v[i] > m { m = v[i] }
+     let (y, _) = (v[i], 1)
+     if y <= x { i += 1
+      continue }
+     i += 1 }
+    (m, i)
+}
+fn guard[T: Eq](e: E[T], w: &T) -> Option[T] {
+    match e { A(x, _) | A(_, x) if x == *w => Some(x)
+     A(_, y) => Some(y)
+     B(b) => guard(Box.into_inner(b), w)
+     C => None }
+}
+fn chain[T: Clone](v: &Vec[T], i: int) -> Result[T, String] {
+    let x = nth(v, i)?
+    let y = nth(v, i + 1)?
+    if i > 0 { Ok(x) } else { Ok(y) }
+}
+fn nth[T: Clone](v: &Vec[T], i: int) -> Result[T, String] { if i < v.len() { Ok(v[i].clone()) } else { Err("no") } }
+fn unusedf[T](x: Never2[T], y: Id[(T, String)], z: Option[Vec[P[u8]]]) -> E[P[T]] { E[P[T]].C }
+fn cond[T](c: bool, x: T, y: T) -> T { var z = x
+ if c { z = y }
+ let mut2 = z
+ mut2 }
+fn drops[T](xs: Vec[T]) { var v = xs
+ for i in 0..3 { let x = v.pop()
+  if i == 1 { break }
+  match x { None => {}
+   Some(y) => { let _z = y } } } }
+fn printf[T](printf: T) -> T { printf }
+fn main() {
+    println("{}", ops(P { a: 1, b: Box.new(1), t: (2, 0) }, &vec[2, 1, 2], Some(1)))
+    println("{}", ops(P { a: "a", b: Box.new("a"), t: ("b", 0) }, &vec["b", "a", "b"], Some("z")))
+    println("{}", ops(P { a: (), b: Box.new(()), t: ((), 0) }, &vec[(), ()], None))
+    println("{}", ops(P { a: 1.5, b: Box.new(1.5), t: (2.5, 0) }, &vec[2.5, 1.5], Some(3.5)))
+    println("{} {}", bx(&Box.new("a"), &mut Box.new("a")), bx(&Box.new(1), &mut Box.new(2)))
+    var a = "a"
+    var b = Box.new("b")
+    var v = vec["c", "d"]
+    swp(&mut a, &mut b, &mut v)
+    println("{} {} {:?}", a, b, v)
+    var a1 = ()
+    var b1 = Box.new(())
+    var v1 = vec[(), ()]
+    swp(&mut a1, &mut b1, &mut v1)
+    println("{:?} {:?} {:?}", a1, b1, v1)
+    println("{:?} {:?} {:?}", ord(&vec[3, 9, 1], 2), ord(&vec['c'], 'z'), ord(&vec[false, true], false))
+    println("{:?} {:?}", guard(E.A("p", "q"), &"q"), guard(E.B(Box.new(E.A("p", "q"))), &"zz"))
+    println("{:?} {:?}", guard(E.A(1, 2), &1), guard(E[int].C, &3))
+    println("{:?} {:?}", chain(&vec["a", "b"], 0), chain(&vec["a", "b"], 1))
+    println("{:?}", chain(&vec[1, 2, 3], 1))
+    println("{:?} {:?}", cond(true, "x", "y"), cond(false, vec["x"], vec["y"]))
+    drops(vec["a", "b", "c", "d"])
+    drops(vec[Box.new(1), Box.new(2), Box.new(3)])
+    drops(vec[1, 2])
+    println("{} {}", printf(3), printf("a"))
+}
+
+// expect:
+// log l
+// log r
+// 125
+// log l
+// log r
+// 77
+// log l
+// log r
+// 101
+// log l
+// log r
+// 69
+// true false
+// c b ["d", "a"]
+// () () [(), ()]
+// (9, 3) ('z', 1) (true, 2)
+// Some("q") Some("q")
+// Some(1) None
+// Ok("b") Err("no")
+// Ok(2)
+// "y" ["x"]
+// 3 a

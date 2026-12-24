@@ -1,0 +1,75 @@
+// Methods and associated functions with type parameters of their own, in
+// generic and ordinary `impl` blocks.
+type Cell[T] struct { value: T }
+type Log struct { lines: Vec[String] }
+
+impl[T] Cell[T] {
+    fn with[U](self, other: U) -> Cell[(T, U)] {
+        let Cell { value } = self
+        Cell { value: (value, other) }
+    }
+
+    fn from[U](value: T, unused: U) -> Self {
+        println("dropping {:?}", unused)
+        Cell { value }
+    }
+
+    fn put[U](&mut self, value: T, tag: U) -> (T, U) {
+        (std.mem.replace(&mut self.value, value), tag)
+    }
+
+    fn take(self) -> T {
+        let Cell { value } = self
+        value
+    }
+}
+
+impl Log {
+    fn add[T](&mut self, x: T) -> T {
+        self.lines.push("line")
+        println("{:?}", x)
+        x
+    }
+
+    fn same[T: Eq](&self, a: &T, b: &T) -> bool {
+        *a == *b
+    }
+
+    fn make[T](x: T) -> (Log, T) {
+        (Log { lines: vec[] }, x)
+    }
+}
+
+fn main() {
+    let c = Cell { value: 1 }.with("a").with(Box.new(2))
+    println("{:?}", c)
+    let ((n, s), b) = c.take()
+    println("{} {} {}", n, s, b)
+    var d = Cell.from("text", vec[1, 2])
+    println("{:?}", d.put("new", ()))
+    println("{:?}", d.put("newer", 'c'))
+    println("{}", d.take())
+
+    let (log, x) = Log.make(vec["v"])
+    var log = log
+    println("{:?} {}", log.add(x), log.lines.len())
+    println("{} {}", log.same(&1, &1), log.same(&"a", &"b"))
+    println("{}", mut_id(log.add(3)) + 1)
+}
+
+fn mut_id[T](x: T) -> T {
+    x
+}
+
+// expect:
+// Cell { value: ((1, "a"), 2) }
+// 1 a 2
+// dropping [1, 2]
+// ("text", ())
+// ("new", 'c')
+// newer
+// ["v"]
+// ["v"] 1
+// true false
+// 3
+// 4

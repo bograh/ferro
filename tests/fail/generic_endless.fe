@@ -1,0 +1,7 @@
+fn f[T](x: T) { f(vec[x]) }
+fn g[A, B](a: A, b: B) { g(b, Some(a)) }
+fn h[T](x: T, n: int) { if n > 0 { h(x, n - 1) } }
+fn main() {}
+
+// error: E0242 @ 1:17
+// error: E0242 @ 2:26

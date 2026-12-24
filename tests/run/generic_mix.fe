@@ -1,0 +1,99 @@
+type Stack[T] struct { items: Vec[T] }
+type Tree[T] enum { Leaf, Node(left: Box[Tree[T]], value: T, right: Box[Tree[T]]) }
+type Map[K, V] struct { keys: Vec[K], vals: Vec[V] }
+type Point struct { x: int, name: String }
+
+impl[T] Stack[T] {
+    fn new() -> Self { Self { items: Vec.new() } }
+    fn push(&mut self, x: T) { self.items.push(x) }
+    fn pop(&mut self) -> Option[T] { self.items.pop() }
+    fn len(&self) -> int { self.items.len() }
+    fn twice(&mut self, a: T, b: T) { self.push(a)
+        self.push(b) }
+    fn into(self) -> Vec[T] { match self { Stack { items } => items } }
+}
+impl[K: Eq, V: Clone] Map[K, V] {
+    fn new() -> Self { Self { keys: Vec.new(), vals: Vec.new() } }
+    fn put(&mut self, k: K, v: V) -> Option[V] {
+        for i in 0..self.keys.len() {
+            if self.keys[i] == k { return Some(std.mem.replace(&mut self.vals[i], v)) }
+        }
+        self.keys.push(k)
+        self.vals.push(v)
+        None
+    }
+    fn get(&self, k: &K) -> Option[V] {
+        for i in 0..self.keys.len() { if self.keys[i] == *k { return Some(self.vals[i].clone()) } }
+        None
+    }
+}
+fn depth[T](t: &Tree[T]) -> int { match t { Leaf => 0
+ Node(l, _, r) => { let a = depth(l)
+ let b = depth(r)
+ 1 + if a > b { a } else { b } } } }
+fn insert[T: Ord](t: Tree[T], x: T) -> Tree[T] {
+    match t {
+        Leaf => Tree.Node(Box.new(Tree.Leaf), x, Box.new(Tree.Leaf))
+        Node(l, v, r) => if x < v { Tree.Node(Box.new(insert(Box.into_inner(l), x)), v, r) } else { Tree.Node(l, v, Box.new(insert(Box.into_inner(r), x))) }
+    }
+}
+fn pair[A, B: Clone](a: A, b: &B) -> (A, B) { (a, b.clone()) }
+fn id[T](x: T) -> T { x }
+fn max[T: Ord](a: T, b: T) -> T { if a > b { a } else { b } }
+fn eq[T: Eq](a: T, b: T) -> bool { a == b }
+fn wrap[T](x: T) -> Option[Box[T]] { Some(Box.new(id(x))) }
+fn show[T](x: &T) { println("{:?}", x) }
+fn nested[T: Clone](x: &T) { show(&vec[x.clone(), x.clone()])
+    show(&(Some(x.clone()), 1)) }
+fn idx[T: Eq](v: &Vec[T], w: &Vec[T]) -> bool { v[0] == w[1] }
+fn main() {
+    var s = Stack[String].new()
+    s.push("a")
+    s.twice("b", "c")
+    println("{:?} {} {:?}", s.pop(), s.len(), s)
+    println("{:?}", s.into())
+    var n: Stack[Box[int]] = Stack.new()
+    n.push(Box.new(3))
+    println("{:?}", n)
+    var m: Map[String, Vec[int]] = Map.new()
+    println("{:?}", m.put("k", vec[1]))
+    println("{:?}", m.put("k", vec[2, 3]))
+    println("{:?} {:?}", m.get(&"k"), m.get(&"z"))
+    var u: Map[(), Point] = Map.new()
+    println("{:?}", u.put((), Point { x: 1, name: "p" }))
+    println("{:?} {:?}", u.put((), Point { x: 2, name: "q" }), u)
+    var t: Tree[f64] = Leaf
+    for i in 0..6 { t = insert(t, (i * 7 % 5).as_f64()) }
+    println("{} {:?}", depth(&t), t)
+    println("{:?} {:?}", pair(1, &"x"), pair("y", &Some(Box.new(2))))
+    println("{} {} {}", max(1, 2), max('a', 'b'), eq("a", "a"))
+    println("{:?} {:?}", wrap("s"), wrap(()))
+    nested(&"q")
+    nested(&Box.new(5))
+    nested(&5)
+    println("{}", idx(&vec["a"], &vec["b", "a"]))
+    println("{}", idx(&vec[1], &vec[1]))
+}
+
+// expect:
+// Some("c") 2 Stack { items: ["a", "b"] }
+// ["a", "b"]
+// Stack { items: [3] }
+// None
+// Some([1])
+// Some([2, 3]) None
+// None
+// Some(Point { x: 1, name: "p" }) Map { keys: [()], vals: [Point { x: 2, name: "q" }] }
+// 4 Node(Leaf, 0.0, Node(Node(Node(Leaf, 0.0, Leaf), 1.0, Leaf), 2.0, Node(Node(Leaf, 3.0, Leaf), 4.0, Leaf)))
+// (1, "x") ("y", Some(2))
+// 2 b true
+// Some("s") Some(())
+// ["q", "q"]
+// (Some("q"), 1)
+// [5, 5]
+// (Some(5), 1)
+// [5, 5]
+// (Some(5), 1)
+// true
+// expect-exit: 101
+// expect-stderr: panic at generic_mix.fe:48:57: index out of bounds: the len is 1 but the index is 1
