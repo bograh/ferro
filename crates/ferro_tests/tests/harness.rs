@@ -70,7 +70,39 @@ fn fe_files(dir: &str) -> Vec<PathBuf> {
 fn run_files() -> Vec<PathBuf> {
     let mut files = fe_files("tests/run");
     files.extend(fe_files("examples"));
+    assert_unique_stems(&files);
     files
+}
+
+/// The run passes name each executable and C file after its source's stem
+/// and write them to one directory.
+fn assert_unique_stems(files: &[PathBuf]) {
+    let mut seen = std::collections::HashSet::new();
+    for path in files {
+        assert!(
+            seen.insert(path.file_stem()),
+            "two run programs share a file stem: {}",
+            path.display()
+        );
+    }
+}
+
+/// Whether `src` has the line that starts an expected-output block.
+fn has_expect_block(src: &str) -> bool {
+    src.lines().any(|l| l.trim() == "// expect:")
+}
+
+#[test]
+fn an_expect_block_needs_its_own_line() {
+    assert!(has_expect_block("fn main() {}\n  // expect:  \n// hi\n"));
+    assert!(!has_expect_block("// expect: hi\n"));
+    assert!(!has_expect_block("// Ends with an `// expect:` block.\n"));
+}
+
+#[test]
+#[should_panic(expected = "share a file stem")]
+fn run_programs_must_not_share_a_stem() {
+    assert_unique_stems(&["tests/run/a.fe".into(), "examples/a.fe".into()]);
 }
 
 fn load(path: &Path) -> SourceFile {
@@ -204,7 +236,7 @@ fn run_one(path: &Path, out_dir: &Path, sanitize: bool, cc: &Option<String>) -> 
     let file = load(path);
     let mut expect = parse_expect(&file.text);
     let example = path.parent().is_some_and(|d| d.ends_with("examples"));
-    if example && !file.text.contains("// expect:") {
+    if example && !has_expect_block(&file.text) {
         return Err(format!(
             "{}: an example needs an `// expect:` block",
             file.name
