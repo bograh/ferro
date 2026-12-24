@@ -144,7 +144,10 @@ impl Checker<'_> {
                     Ty::ERROR
                 }
             },
-            &TypeExprKind::Named(sym) if let Some(g) = Generic::named(self.name(sym)) => {
+            &TypeExprKind::Named(sym) => {
+                let Some(g) = Generic::named(self.name(sym)) else {
+                    return self.resolve_type_name(sym, t.span);
+                };
                 let msg = format!(
                     "missing {} for `{}`",
                     plural(g.arity(), "type argument"),
@@ -157,10 +160,22 @@ impl Checker<'_> {
                 );
                 Ty::ERROR
             }
-            &TypeExprKind::Named(sym) => self.resolve_type_name(sym, t.span),
-            TypeExprKind::Generic(name, args)
-                if let Some(g) = Generic::named(self.name(name.sym)) =>
-            {
+            TypeExprKind::Generic(name, args) => {
+                let Some(g) = Generic::named(self.name(name.sym)) else {
+                    let ty = self.resolve_type_name(name.sym, name.span);
+                    for a in args {
+                        self.resolve_type(a);
+                    }
+                    if ty != Ty::ERROR {
+                        let msg = format!("type `{}` takes no type arguments", self.ty_name(ty));
+                        self.err(
+                            Diagnostic::error("E0236", msg)
+                                .primary(t.span, "unexpected type arguments")
+                                .hint(format!("write just `{}`", self.ty_name(ty))),
+                        );
+                    }
+                    return Ty::ERROR;
+                };
                 if args.len() != g.arity() {
                     let msg = format!(
                         "`{}` takes {} but {} were supplied",
@@ -185,21 +200,6 @@ impl Checker<'_> {
                     Generic::Option => self.t.tcx.option(args[0]),
                     Generic::Result => self.t.tcx.result(args[0], args[1]),
                 }
-            }
-            TypeExprKind::Generic(name, args) => {
-                let ty = self.resolve_type_name(name.sym, name.span);
-                for a in args {
-                    self.resolve_type(a);
-                }
-                if ty != Ty::ERROR {
-                    let msg = format!("type `{}` takes no type arguments", self.ty_name(ty));
-                    self.err(
-                        Diagnostic::error("E0236", msg)
-                            .primary(t.span, "unexpected type arguments")
-                            .hint(format!("write just `{}`", self.ty_name(ty))),
-                    );
-                }
-                Ty::ERROR
             }
         }
     }
