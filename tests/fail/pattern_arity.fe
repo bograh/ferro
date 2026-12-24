@@ -1,0 +1,27 @@
+// Patterns with the wrong number of parts, which once crashed the
+// exhaustiveness check.
+type S enum {
+    A(b: int, c: int)
+    B
+}
+
+fn mk() -> S {
+    S.B
+}
+
+fn main() {
+    let t = (1,)
+    let () = t // error: E0202 @ 14
+    match (1, 2) {
+        () => {} // error: E0202 @ 16
+    }
+    match &(1, 2) {
+        () => {} // error: E0202 @ 19
+    }
+    match mk() {
+        A => {} // error: E0405 @ 22
+        B => {}
+    }
+    if let S.A = mk() {} // error: E0405 @ 25
+    if let Some(()) = Some((1, 2)) {} // error: E0202 @ 26
+}

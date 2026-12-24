@@ -51,7 +51,9 @@ The first part of [#8](https://github.com/bograh/ferro/issues/8).
 
 - The 500-variable program of #8 checks in 0.15 s, down from about 19 s. The 50,000-line benchmark takes 341 ms against 355 ms for v0.1.0 (median of 15 runs each, whole process).
 - **One change in messages:** when several moves of a variable reach a use, E0301 now names the first one in the source. v0.1.0 named the one its search happened to reach first. No program is accepted or rejected differently because of it.
+- An independent review compared about 111,000 generated programs with v0.1.0 and found no other difference. It found three places where a new case could still be forgotten. Two are fixed here; the third, the catch-all cases in `contains_ref` and `needs_drop`, is fixed in plan 7, which rewrites them.
+- Two crashes that v0.1.0 also had are fixed: `let () = t` on a tuple, and `A => ..` for a variant with several fields. `()` now works as a pattern, so `Ok(()) => ..` compiles.
 
 ## For the closures plan
 
-- `CallRes::Expr` stands for a call to a value. Until closures exist, such calls are always rejected (E0214), and the callee isn't type-checked. Closures must give it `ArgUse::Params`, check its callee, and stop `AliasCheck::call` from returning early for it.
+- `CallRes::Expr` stands for a call to a value. Until closures exist, such calls are always rejected (E0214), and the callee isn't type-checked. Closures must give it `ArgUse::Params` and check its callee. Once callees have a type, `AliasCheck::call` and `escapes_in` check such calls without further changes.

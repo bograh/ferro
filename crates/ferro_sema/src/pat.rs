@@ -112,6 +112,8 @@ impl Checker<'_> {
             PatKind::Tuple(elems) => {
                 let elem_tys = match self.t.tcx.tuple_elems(ty) {
                     Some(tys) if tys.len() == elems.len() => tys.to_vec(),
+                    // `()` is the only value of its type.
+                    None if ty == Ty::UNIT && elems.is_empty() => vec![],
                     _ => {
                         self.pat_mismatch(
                             span,
@@ -611,7 +613,14 @@ impl Checker<'_> {
         Some(match &self.m.pat(p).kind {
             PatKind::Wild => DPat::wild(),
             PatKind::Binding(_) => match variant {
-                Some(v) => DPat::new(Ctor::Variant(v), vec![]),
+                Some(v) => {
+                    // `A` for a variant with fields (E0405).
+                    let (_, def) = self.t.tcx.adt_of(ty)?;
+                    if !def.variants()[v as usize].fields.is_empty() {
+                        return None;
+                    }
+                    DPat::new(Ctor::Variant(v), vec![])
+                }
                 None => DPat::wild(),
             },
             PatKind::Variant { args, .. } => {
@@ -625,6 +634,12 @@ impl Checker<'_> {
                 DPat::new(Ctor::Variant(v), fields)
             }
             PatKind::Tuple(elems) => {
+                // The wrong number of elements (E0202) shows only here if
+                // the pattern is `()`: it has no element of type `ERROR`.
+                let arity = self.t.tcx.tuple_elems(ty).map_or(0, |tys| tys.len());
+                if arity != elems.len() {
+                    return None;
+                }
                 let fields = elems.iter().map(|e| self.dpat(*e)).collect::<Option<_>>()?;
                 DPat::new(Ctor::Single, fields)
             }
