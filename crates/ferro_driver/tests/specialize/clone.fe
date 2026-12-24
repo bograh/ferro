@@ -1,0 +1,40 @@
+// What `T: Clone` adds.
+type Pair struct { a: T, b: Vec[T] }
+type Wrap enum { None2, Has(x: Box[T], y: Option[T]) }
+
+impl Pair {
+    fn copy(&self) -> Pair { Pair { a: self.a.clone(), b: self.b.clone() } }
+    fn at(&self, i: int) -> T { self.b[i].clone() }
+}
+
+// `T = Box[int]` clones the box, not the int in it.
+fn copy(r: &T) -> T { r.clone() }
+fn first(v: &Vec[T]) -> Option[T] {
+    if v.is_empty() { None } else { Some(v[0].clone()) }
+}
+fn eat(x: T) {}
+fn loops(x: &T, n: int) {
+    var a = x.clone()
+    var i = 0
+    while i < n {
+        if i % 2 == 0 { eat(a) } else { eat(a.clone()) }
+        a = copy(x)
+        i += 1
+    }
+}
+
+fn run(xs: Vec[T]) {
+    let v = xs
+    let p = Pair { a: v[0].clone(), b: v.clone() }
+    let q = p.copy()
+    println("{:?} {:?} {:?}", p, q.at(1), q)
+    println("{:?} {:?}", first(&v), first(&vec[]))
+    let w = Wrap.Has(Box.new(v[2].clone()), Some(copy(&v[1])))
+    println("{:?} {:?}", w.clone(), w)
+    let t = (v[0].clone(), 1, Wrap.None2)
+    println("{:?}", t.clone())
+    loops(&v[0], 5)
+    var all: Vec[T] = Vec.new()
+    for x in &v { all.push(x.clone()) }
+    println("{:?}", all)
+}

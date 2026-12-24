@@ -1,0 +1,164 @@
+// What a body can do with a `T` that has no bounds.
+type Pair struct { a: T, b: T, n: int }
+type Tree enum { Leaf, Node(l: Box[Tree], x: T, r: Box[Tree]) }
+type Stack struct { items: Vec[T], extra: Option[T] }
+type Slot enum { Empty, One(x: T), Two(x: T, y: T) }
+
+impl Stack {
+    fn new() -> Stack { Stack { items: Vec.new(), extra: None } }
+    fn push(&mut self, x: T) { self.items.push(x) }
+    fn pop(&mut self) -> Option[T] {
+        println("pop, {} left", self.size())
+        self.items.pop()
+    }
+    fn size(&self) -> int { self.items.len() }
+    fn pop_second(&mut self) -> Option[T] {
+        let a = self.pop()?
+        let b = self.pop()?
+        self.push(a)
+        Some(b)
+    }
+    fn keep(&mut self, x: T) {
+        self.extra = Some(x)
+    }
+    fn swap_kept(&mut self, x: T) -> Option[T] {
+        std.mem.replace(&mut self.extra, Some(x))
+    }
+    fn into_items(self) -> Vec[T] { match self { Stack { items, .. } => items } }
+}
+
+impl Tree {
+    fn insert(self, x: T, left: bool) -> Tree {
+        if left {
+            Node(Box.new(self), x, Box.new(Leaf))
+        } else {
+            Node(Box.new(Leaf), x, Box.new(self))
+        }
+    }
+    fn depth(&self) -> int {
+        match self {
+            Leaf => 0
+            Node(l, _, r) => {
+                let a = l.depth()
+                let b = r.depth()
+                1 + if a > b { a } else { b }
+            }
+        }
+    }
+}
+
+fn id(x: T) -> T { x }
+fn eat(x: T) {}
+fn set(r: &mut T, v: T) { *r = v }
+fn choose(c: bool, a: T, b: T) -> T { if c { a } else { b } }
+fn maybe(c: bool, a: T) { if c { eat(a) } }
+fn first_of(p: Pair) -> T { match p { Pair { a, .. } => a } }
+fn second_of(p: Pair) -> T {
+    let Pair { b, a: _, n } = p
+    println("n {}", n)
+    b
+}
+fn root(t: Tree) -> Option[T] {
+    match t {
+        Leaf => None
+        Node(_, x, _) => Some(x)
+    }
+}
+fn one_of(s: Slot, c: bool) -> Option[T] {
+    match s {
+        One(x) | Two(x, _) if c => Some(x)
+        Two(_, y) => Some(y)
+        _ => None
+    }
+}
+fn swapped(t: (T, T)) -> (T, T) {
+    var (a, b) = t
+    std.mem.swap(&mut a, &mut b)
+    (a, b)
+}
+fn drain(xs: Vec[T]) -> int {
+    var v = xs
+    var n = 0
+    while let Some(x) = v.pop() {
+        n += 1
+        if n == 2 { continue }
+        if n == 4 { break }
+        eat(x)
+    }
+    n
+}
+fn unbox(b: Box[T]) -> T { Box.into_inner(b) }
+fn boxed(x: T) -> Box[T] { Box.new(x) }
+fn unwrap(r: Result[T, T]) -> T {
+    match r {
+        Ok(x) => x
+        Err(e) => e
+    }
+}
+fn either(r: Result[T, T]) -> Result[int, T] {
+    let _x = r?
+    Ok(1)
+}
+fn early(x: T, y: T, c: bool) -> T {
+    let z = y
+    if c { return x }
+    z
+}
+
+fn run(xs: Vec[T]) {
+    var v = xs
+    for x in &v { println("{:?}", x) }
+    for x in &mut v { println("{:?}", x) }
+    var s = Stack.new()
+    s.push(v.remove(0))
+    s.push(v.remove(0))
+    s.push(v.remove(0))
+    println("{:?} {}", s, s.size())
+    println("{:?}", s.pop_second())
+    println("{:?}", s.pop())
+    println("{:?}", s.pop_second())
+    println("{:?}", s.swap_kept(v.remove(0)))
+    println("{:?}", s.swap_kept(v.remove(0)))
+    s.keep(v.remove(0))
+    s.push(v.remove(0))
+    println("{:?} {:?}", s.extra, s.items)
+    println("{:?}", std.mem.take(&mut s.extra))
+    println("{:?}", s.into_items())
+
+    var x = id(v.remove(0))
+    set(&mut x, v.remove(0))
+    println("{:?}", x)
+    x = v.remove(0)
+    println("{:?}", std.mem.replace(&mut x, v.remove(0)))
+    println("{:?}", choose(false, x, v.remove(0)))
+    maybe(true, v.remove(0))
+    maybe(false, v.remove(0))
+    println("{:?}", first_of(Pair { a: v.remove(0), b: v.remove(0), n: 1 }))
+    println("{:?}", second_of(Pair { b: v.remove(0), a: v.remove(0), n: 2 }))
+
+    let t = Tree.Leaf.insert(v.remove(0), true).insert(v.remove(0), false)
+    println("{} {:?}", t.depth(), t)
+    println("{:?} {:?}", root(t), root(Tree.Leaf))
+    println("{:?}", one_of(One(v.remove(0)), true))
+    println("{:?}", one_of(Two(v.remove(0), v.remove(0)), true))
+    println("{:?}", one_of(Two(v.remove(0), v.remove(0)), false))
+    println("{:?}", one_of(One(v.remove(0)), false))
+    println("{:?}", one_of(Empty, true))
+    println("{:?}", swapped((v.remove(0), v.remove(0))))
+    println("{:?}", unbox(boxed(v.remove(0))))
+    println("{:?}", unwrap(Ok(v.remove(0))))
+    println("{:?}", unwrap(Err(v.remove(0))))
+    println("{:?}", either(Ok(v.remove(0))))
+    println("{:?}", either(Err(v.remove(0))))
+    println("{:?}", early(v.remove(0), v.remove(0), true))
+    println("{:?}", early(v.remove(0), v.remove(0), false))
+    println("{:?}", Some(v.remove(0)).unwrap_or(v.remove(0)))
+    let r: Result[T, T] = Err(v.remove(0))
+    println("{:?}", r.err())
+    let w = vec[v.remove(0), v.remove(0)]
+    let last = v.remove(0)
+    v.insert(1, last)
+    v.swap(0, 1)
+    println("{:?} {:?} {}", v, w, v.is_empty())
+    println("{}", drain(v))
+}

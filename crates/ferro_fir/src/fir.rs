@@ -1,4 +1,5 @@
 use ferro_diag::Span;
+pub use ferro_sema::Bound;
 pub use ferro_sema::{
     AdtDef, FloatTy, FmtPiece, IntTy, ParamId, StringMethod, Ty, TyCtx, TyKind, VecMethod,
 };
@@ -103,8 +104,10 @@ pub enum Rvalue {
     Use(Operand),
     /// Never `And`/`Or`: those are lowered to branches. Both operands have
     /// the same type, except that a shift amount may be any integer type.
-    /// On `String`s (only `==`, `!=` and `+`), both operands are places
-    /// that are read without being moved.
+    /// Operands that aren't Copy (`String`s, with `==`, `!=` and `+`, and
+    /// values of a type parameter, with comparisons) are places that are
+    /// read without being moved. In an instance of a generic function,
+    /// operands of any type can be such places.
     Binary(BinOp, Operand, Operand),
     Unary(UnOp, Operand),
     /// A primitive conversion (`x.as_T()`) to the given type.
@@ -163,8 +166,8 @@ pub enum StatementKind {
 
 #[derive(Clone, Debug)]
 pub enum Callee {
-    /// Index into `FirModule::fns` (equal to the callee's `FnId`), and
-    /// the type arguments, in the order of `FirFn::generics`.
+    /// Index into `FirModule::fns`, and the type arguments, in the order
+    /// of `FirFn::generics`.
     Fn(usize, Vec<Ty>),
     Print {
         pieces: Vec<FmtPiece>,
@@ -200,6 +203,41 @@ pub enum Callee {
     /// `read_file(path)`: the contents of the file at the `&String`
     /// argument, as a `Result[String, String]` whose error is a message.
     ReadFile,
+}
+
+impl Callee {
+    /// The function of the program that is called and its type arguments,
+    /// or `None` for a built-in one.
+    pub fn function(&self) -> Option<(usize, &[Ty])> {
+        match self {
+            Callee::Fn(i, type_args) => Some((*i, type_args)),
+            Callee::Print { .. }
+            | Callee::Panic { .. }
+            | Callee::MemSwap
+            | Callee::MemReplace
+            | Callee::MemTake
+            | Callee::String(_)
+            | Callee::Vec(_)
+            | Callee::ReadLine
+            | Callee::ReadFile => None,
+        }
+    }
+
+    /// `function`, to change it.
+    pub fn function_mut(&mut self) -> Option<(&mut usize, &mut Vec<Ty>)> {
+        match self {
+            Callee::Fn(i, type_args) => Some((i, type_args)),
+            Callee::Print { .. }
+            | Callee::Panic { .. }
+            | Callee::MemSwap
+            | Callee::MemReplace
+            | Callee::MemTake
+            | Callee::String(_)
+            | Callee::Vec(_)
+            | Callee::ReadLine
+            | Callee::ReadFile => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -255,10 +293,15 @@ pub struct FirFn {
     pub name: String,
     /// A name for the function that is unique in the program and a valid C
     /// identifier: `f_area` for a free function, `m0_area` for a method of
-    /// the first user-defined type.
+    /// the first user-defined type, `g0_first` for the first instance of a
+    /// generic function.
     pub symbol: String,
-    /// The type parameters that the types below may mention.
+    /// The type parameters that the types below may mention. None are
+    /// left after `mono::specialize`.
     pub generics: Vec<ParamId>,
+    /// The type arguments of an instance of a generic function, made by
+    /// `mono::specialize`.
+    pub type_args: Vec<Ty>,
     pub param_count: usize,
     pub ret_ty: Ty,
     pub locals: Vec<LocalDecl>,
@@ -276,6 +319,15 @@ impl FirFn {
         place.proj.iter().fold(self.local_ty(place.local), |ty, p| {
             project_ty(tcx, ty, *p).expect("invalid projection")
         })
+    }
+
+    /// The name with the type arguments of an instance: `first[String]`.
+    pub fn full_name(&self, tcx: &TyCtx) -> String {
+        if self.type_args.is_empty() {
+            return self.name.clone();
+        }
+        let args: Vec<String> = self.type_args.iter().map(|t| tcx.display(*t)).collect();
+        format!("{}[{}]", self.name, args.join(", "))
     }
 
     pub fn operand_ty(&self, tcx: &TyCtx, op: &Operand) -> Ty {
@@ -323,10 +375,18 @@ pub fn variant_field_tys(tcx: &TyCtx, ty: Ty, variant: u32) -> Option<Vec<Ty>> {
 
 #[derive(Clone, Debug)]
 pub struct FirModule {
-    /// Indexed by `FnId`.
+    /// Indexed by `FnId`, until `mono::specialize` replaces the generic
+    /// functions by their instances.
     pub fns: Vec<FirFn>,
     /// Index of `main` in `fns`.
     pub main: usize,
     /// Every type the program uses; `Ty` ids in the FIR index into it.
     pub tcx: TyCtx,
+}
+
+impl FirModule {
+    /// Whether any function has type parameters.
+    pub fn has_generics(&self) -> bool {
+        self.fns.iter().any(|f| !f.generics.is_empty())
+    }
 }

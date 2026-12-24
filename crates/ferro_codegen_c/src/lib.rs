@@ -155,6 +155,11 @@ pub fn c_string(s: &str) -> String {
     out
 }
 
+/// `s` as it can stand in a C comment: without the start or end of one.
+fn comment_text(s: &str) -> String {
+    s.replace("*/", "* /").replace("/*", "/ *")
+}
+
 struct FnGen<'a> {
     m: &'a FirModule,
     f: &'a FirFn,
@@ -172,6 +177,11 @@ struct FnGen<'a> {
 
 impl FnGen<'_> {
     fn emit(&mut self) {
+        // `g3_first` doesn't say which instance it is.
+        if !self.f.type_args.is_empty() {
+            let name = comment_text(&self.f.full_name(&self.m.tcx));
+            let _ = writeln!(self.out, "/* {name} */");
+        }
         let _ = writeln!(self.out, "{} {{", signature(self.m, self.f));
         for (i, l) in self.f.locals.iter().enumerate() {
             if i >= 1 && i <= self.f.param_count {
@@ -879,5 +889,14 @@ fn main() {
         assert_eq!(c_string("a\"b\\c\n"), "\"a\\042b\\134c\\012\"");
         assert_eq!(c_string("??="), "\"\\077\\077=\"");
         assert_eq!(c_string("é"), "\"\\303\\251\"");
+    }
+
+    #[test]
+    fn comments_stay_closed() {
+        for s in ["a */ b", "a /* b", "/*/", "*/*/", "**//", "/**/", "a\n*/"] {
+            let text = comment_text(s);
+            assert!(!text.contains("*/") && !text.contains("/*"), "{text}");
+        }
+        assert_eq!(comment_text("first[Vec[&mut T]]"), "first[Vec[&mut T]]");
     }
 }

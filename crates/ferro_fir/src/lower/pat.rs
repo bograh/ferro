@@ -233,7 +233,7 @@ impl<'a> FnLowerer<'a> {
             .proj
             .iter()
             .fold(self.locals[place.local.0 as usize].ty, |ty, p| {
-                project_ty(&self.t.tcx, ty, *p).expect("pattern place checked by sema")
+                project_ty(self.tcx, ty, *p).expect("pattern place checked by sema")
             })
     }
 
@@ -334,14 +334,13 @@ impl<'a> FnLowerer<'a> {
     fn residue(&self, pat: PatId, place: &Place, out: &mut Vec<Place>) {
         let ty = self.place_ty(place);
         match &self.m.pat(pat).kind {
-            PatKind::Wild if self.t.tcx.needs_drop(ty) => out.push(place.clone()),
+            PatKind::Wild if self.tcx.needs_drop(ty) => out.push(place.clone()),
             PatKind::Struct {
                 fields, rest: true, ..
             } => {
-                let (_, def) = self.t.tcx.adt_of(ty).expect("struct pattern on a struct");
+                let (_, def) = self.tcx.adt_of(ty).expect("struct pattern on a struct");
                 for (i, fd) in def.fields().iter().enumerate() {
-                    if self.t.tcx.needs_drop(fd.ty) && !fields.iter().any(|f| f.name.sym == fd.sym)
-                    {
+                    if self.tcx.needs_drop(fd.ty) && !fields.iter().any(|f| f.name.sym == fd.sym) {
                         out.push(place.project(Proj::Field(i as u32)));
                     }
                 }
@@ -357,7 +356,7 @@ impl<'a> FnLowerer<'a> {
         let variant = self.t.pat_variant.contains_key(&pat);
         let structural = !matches!(kind, PatKind::Wild | PatKind::Binding(_)) || variant;
         if structural {
-            while self.t.tcx.pointee(self.place_ty(&place)).is_some() {
+            while self.tcx.pointee(self.place_ty(&place)).is_some() {
                 place = place.project(Proj::Deref);
             }
         }
@@ -381,10 +380,10 @@ impl<'a> FnLowerer<'a> {
             PatKind::Binding(_) if variant.is_none() => {
                 let local = self.local_for(self.t.pat_local[&pat]);
                 let local_ty = self.place_ty(&local);
-                let rvalue = match self.t.tcx.pointee(local_ty) {
+                let rvalue = match self.tcx.pointee(local_ty) {
                     // A binding that borrows a non-Copy value it reached
                     // through a reference.
-                    Some((_, is_mut)) if self.t.tcx.pointee(self.place_ty(&place)).is_none() => {
+                    Some((_, is_mut)) if self.tcx.pointee(self.place_ty(&place)).is_none() => {
                         Rvalue::Ref(is_mut, place)
                     }
                     _ => Rvalue::Use(Operand::Copy(place)),
