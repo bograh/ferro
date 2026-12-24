@@ -16,7 +16,7 @@ use ferro_syntax::ast::*;
 
 use crate::check::{Checker, Generic};
 use crate::expr::PlaceMut;
-use crate::{Builtin, BuiltinEnum, LocalId, MethodRes, Res, Ty, TyKind};
+use crate::{ArgUse, BuiltinEnum, LocalId, Res, Ty, TyKind};
 
 /// Where a type is written, for the E0310 checks.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -148,36 +148,16 @@ impl Checker<'_> {
                 self.escapes_in_payload(e, args)
             }
             ExprKind::Call(callee, args) => {
-                let is_call = !self.t.variant.contains_key(&e)
-                    && matches!(
-                        self.t.res.get(callee),
-                        Some(Res::Fn(_))
-                            | Some(Res::Builtin(
-                                Builtin::Print
-                                    | Builtin::Println
-                                    | Builtin::Eprintln
-                                    | Builtin::ReadFile
-                            ))
-                    );
-                self.escapes_in_all(args, is_call)
+                let res = self.t.call_res(self.m, e, *callee);
+                // A callee without a type wasn't checked: the call is
+                // reported already, and a `&` in it isn't reported too.
+                let callee = res.operand().filter(|&f| self.t.ty(f) != Ty::ERROR);
+                self.escapes_in_all(args, res.args().allows_refs())
+                    | callee.is_some_and(|f| self.escapes_in(f, false))
             }
             ExprKind::MethodCall(recv, _, args) => {
-                // A call that didn't resolve (`std.mem.forget`) is reported
-                // already; its `&` arguments aren't reported again.
-                let is_call = !self.t.variant.contains_key(&e)
-                    && matches!(
-                        self.t.method.get(&e),
-                        None | Some(
-                            MethodRes::Method(_)
-                                | MethodRes::Assoc(_)
-                                | MethodRes::MemSwap
-                                | MethodRes::MemReplace
-                                | MethodRes::MemTake
-                                | MethodRes::String(_)
-                                | MethodRes::Vec(_)
-                        )
-                    );
-                self.escapes_in(*recv, false) | self.escapes_in_all(args, is_call)
+                let how = self.method_args(e);
+                self.escapes_in(*recv, false) | self.escapes_in_all(args, how.allows_refs())
             }
             ExprKind::Tuple(elems) => {
                 self.escapes_in_elems(elems, "a tuple can't hold a reference")
@@ -227,6 +207,19 @@ impl Checker<'_> {
             ExprKind::Break(v) | ExprKind::Return(v) => {
                 v.is_some_and(|v| self.escapes_in(v, false))
             }
+        }
+    }
+
+    /// How the method call `e` takes its arguments.
+    fn method_args(&self, e: ExprId) -> ArgUse {
+        if self.t.variant.contains_key(&e) {
+            return ArgUse::Owned;
+        }
+        match self.t.method.get(&e) {
+            Some(res) => res.args(),
+            // A call that didn't resolve (`std.mem.forget`) is reported
+            // already; its `&` arguments aren't reported again.
+            None => ArgUse::Params,
         }
     }
 
@@ -439,7 +432,7 @@ impl MoveCheck<'_, '_> {
                         .note("if the guard fails, the value is still needed by the arms after it")
                         .hint(format!("borrow it instead: pass `&{text}`"))
                 }
-                _ => return,
+                Some(Res::Local(_) | Res::Fn(_) | Res::Builtin(_)) | None => return,
             },
             ExprKind::Index(base, index) => {
                 let can_change = !matches!(self.cx.place_mutability(e), PlaceMut::BehindRef(false));
@@ -614,34 +607,21 @@ impl MoveCheck<'_, '_> {
                 }
             }
             ExprKind::Call(callee, args) => {
-                let prints = matches!(
-                    self.cx.t.res.get(callee),
-                    Some(Res::Builtin(b)) if b.prints() || *b == Builtin::Panic
-                ) && !self.cx.t.variant.contains_key(&e);
-                for &a in args {
-                    // `print` arguments are only borrowed.
-                    if prints {
-                        self.visit(a)
-                    } else {
-                        self.consumed(a)
-                    }
+                let res = self.cx.t.call_res(self.cx.m, e, *callee);
+                self.args(args, res.args());
+                if let Some(callee) = res.operand() {
+                    self.visit(callee);
                 }
             }
             ExprKind::MethodCall(recv, name, args) => {
-                match self.cx.t.method.get(&e).copied() {
-                    Some(MethodRes::Method(id))
-                        if self.cx.t.fn_info(id).receiver == Some(ReceiverKind::Value) =>
-                    {
-                        self.by_value_receiver(*recv, *name);
-                    }
-                    Some(
-                        MethodRes::Unwrap | MethodRes::UnwrapOr | MethodRes::VariantToOption(_),
-                    ) => self.by_value_receiver(*recv, *name),
-                    _ => self.visit(*recv),
+                let res = self.cx.t.method.get(&e);
+                match res.and_then(|res| res.receiver(&self.cx.t)) {
+                    Some(ReceiverKind::Value) => self.by_value_receiver(*recv, *name),
+                    // Borrowed, not a value (`E` in `E.V(x)`), or of a
+                    // call that didn't resolve.
+                    Some(ReceiverKind::Ref | ReceiverKind::RefMut) | None => self.visit(*recv),
                 }
-                for &a in args {
-                    self.consumed(a);
-                }
+                self.args(args, self.cx.method_args(e));
             }
             ExprKind::Tuple(elems) | ExprKind::VecLit(elems) => {
                 for &el in elems {
@@ -705,6 +685,16 @@ impl MoveCheck<'_, '_> {
                 if let Some(v) = v {
                     self.consumed(*v);
                 }
+            }
+        }
+    }
+
+    /// The arguments of a call that takes them as `how` says.
+    fn args(&mut self, args: &[ExprId], how: ArgUse) {
+        for &a in args {
+            match how {
+                ArgUse::Borrowed | ArgUse::Literal => self.visit(a),
+                ArgUse::None | ArgUse::Owned | ArgUse::Params => self.consumed(a),
             }
         }
     }

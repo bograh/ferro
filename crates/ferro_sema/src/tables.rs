@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use ferro_diag::Span;
 use ferro_syntax::Symbol;
-use ferro_syntax::ast::{ExprId, FnDecl, Item, Module, PatId, PatKind, ReceiverKind};
+use ferro_syntax::ast::{ExprId, ExprKind, FnDecl, Item, Module, PatId, PatKind, ReceiverKind};
 
 use crate::{FmtPiece, Ty, TyCtx};
 
@@ -55,10 +55,43 @@ pub enum Builtin {
 }
 
 impl Builtin {
-    /// Whether this is `print`, `println` or `eprintln`: a format string
-    /// literal, then arguments that are only borrowed.
-    pub fn prints(self) -> bool {
-        matches!(self, Builtin::Print | Builtin::Println | Builtin::Eprintln)
+    pub fn args(self) -> ArgUse {
+        match self {
+            Builtin::Print | Builtin::Println | Builtin::Eprintln => ArgUse::Borrowed,
+            Builtin::Panic => ArgUse::Literal,
+            Builtin::ReadLine => ArgUse::None,
+            Builtin::ReadFile => ArgUse::Params,
+        }
+    }
+}
+
+/// How a call takes the arguments in its parentheses. Every ownership
+/// check goes by this, so a new kind of call can't be left out of one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArgUse {
+    /// There are none. Any that are written are reported already
+    /// (E0203).
+    None,
+    /// One string literal. Anything else is reported already (E0215,
+    /// E0217).
+    Literal,
+    /// Moved or copied in. The call keeps the value or returns it, so it
+    /// can't be a reference.
+    Owned,
+    /// Borrowed where they are, without a `&`.
+    Borrowed,
+    /// As the parameter types say: references are borrows that last until
+    /// the call returns, and other values are moved or copied in.
+    Params,
+}
+
+impl ArgUse {
+    /// Whether an argument may be written `&x` or `&mut x` (E0310).
+    pub fn allows_refs(self) -> bool {
+        match self {
+            ArgUse::Borrowed | ArgUse::Params => true,
+            ArgUse::None | ArgUse::Literal | ArgUse::Owned => false,
+        }
     }
 }
 
@@ -68,6 +101,42 @@ pub enum Res {
     Local(LocalId),
     Fn(FnId),
     Builtin(Builtin),
+}
+
+/// What a `callee(args)` expression calls (see `Tables::call_res`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallRes {
+    /// `V(args)`: builds variant `n` of the enum type.
+    Variant(Ty, u32),
+    Fn(FnId),
+    Builtin(Builtin),
+    /// A name that can't be called, which is reported already.
+    Unresolved,
+    /// Any other expression: the call would be to its value. Nothing has
+    /// a value that can be called yet, so the type checker rejects these
+    /// (E0214) without checking the callee.
+    Expr(ExprId),
+}
+
+impl CallRes {
+    pub fn args(self) -> ArgUse {
+        match self {
+            CallRes::Fn(_) => ArgUse::Params,
+            CallRes::Builtin(b) => b.args(),
+            CallRes::Variant(..) | CallRes::Unresolved | CallRes::Expr(_) => ArgUse::Owned,
+        }
+    }
+
+    /// The callee, if it is an operand of the call: one that is read,
+    /// after the arguments, rather than a name for what is called.
+    pub fn operand(self) -> Option<ExprId> {
+        match self {
+            CallRes::Expr(callee) => Some(callee),
+            CallRes::Variant(..) | CallRes::Fn(_) | CallRes::Builtin(_) | CallRes::Unresolved => {
+                None
+            }
+        }
+    }
 }
 
 /// What a `receiver.name(args)` expression does.
@@ -120,6 +189,51 @@ pub enum MethodRes {
     /// receiver (which is moved) holds, or else `None`, dropping what the
     /// other variant holds.
     VariantToOption(u32),
+}
+
+impl MethodRes {
+    /// How the call takes what is written before the `.`, or `None` if
+    /// that isn't a value but the name of a type or `std.mem`.
+    pub fn receiver(self, t: &Tables) -> Option<ReceiverKind> {
+        match self {
+            MethodRes::Method(id) => t.fn_info(id).receiver,
+            MethodRes::String(m) => Some(m.receiver()),
+            MethodRes::Vec(m) => Some(m.receiver()),
+            MethodRes::Clone | MethodRes::IsVariant(_) => Some(ReceiverKind::Ref),
+            MethodRes::Cast(_)
+            | MethodRes::Unwrap
+            | MethodRes::UnwrapOr
+            | MethodRes::VariantToOption(_) => Some(ReceiverKind::Value),
+            MethodRes::Assoc(_)
+            | MethodRes::BoxNew
+            | MethodRes::BoxInner
+            | MethodRes::MemSwap
+            | MethodRes::MemReplace
+            | MethodRes::MemTake
+            | MethodRes::StringNew
+            | MethodRes::VecNew => None,
+        }
+    }
+
+    pub fn args(self) -> ArgUse {
+        match self {
+            MethodRes::Method(_)
+            | MethodRes::Assoc(_)
+            | MethodRes::MemSwap
+            | MethodRes::MemReplace
+            | MethodRes::MemTake
+            | MethodRes::String(_)
+            | MethodRes::Vec(_) => ArgUse::Params,
+            MethodRes::BoxNew | MethodRes::BoxInner | MethodRes::UnwrapOr => ArgUse::Owned,
+            MethodRes::Cast(_)
+            | MethodRes::Clone
+            | MethodRes::StringNew
+            | MethodRes::VecNew
+            | MethodRes::IsVariant(_)
+            | MethodRes::Unwrap
+            | MethodRes::VariantToOption(_) => ArgUse::None,
+        }
+    }
 }
 
 /// The methods of `String`, which the runtime implements. Each borrows
@@ -191,7 +305,15 @@ impl StringMethod {
     pub fn receiver(self) -> ReceiverKind {
         match self {
             StringMethod::Push | StringMethod::PushStr => ReceiverKind::RefMut,
-            _ => ReceiverKind::Ref,
+            StringMethod::Len
+            | StringMethod::IsEmpty
+            | StringMethod::Trim
+            | StringMethod::ToUpper
+            | StringMethod::ToLower
+            | StringMethod::ParseInt
+            | StringMethod::ParseFloat
+            | StringMethod::Chars
+            | StringMethod::SplitWhitespace => ReceiverKind::Ref,
         }
     }
 }
@@ -259,7 +381,12 @@ impl VecMethod {
     pub fn receiver(self) -> ReceiverKind {
         match self {
             VecMethod::Len | VecMethod::IsEmpty | VecMethod::Contains => ReceiverKind::Ref,
-            _ => ReceiverKind::RefMut,
+            VecMethod::Push
+            | VecMethod::Pop
+            | VecMethod::Insert
+            | VecMethod::Remove
+            | VecMethod::Swap
+            | VecMethod::Clear => ReceiverKind::RefMut,
         }
     }
 }
@@ -350,6 +477,24 @@ impl Tables {
 
     pub fn fn_info(&self, id: FnId) -> &FnInfo {
         &self.fns[id.0 as usize]
+    }
+
+    /// What the `Call` expression `call`, whose callee is `callee`, calls.
+    pub fn call_res(&self, m: &Module, call: ExprId, callee: ExprId) -> CallRes {
+        if let Some(&(ty, vi)) = self.variant.get(&call) {
+            return CallRes::Variant(ty, vi);
+        }
+        if !matches!(m.expr(callee).kind, ExprKind::Name(_)) {
+            return CallRes::Expr(callee);
+        }
+        match self.res.get(&callee) {
+            Some(&Res::Fn(id)) => CallRes::Fn(id),
+            Some(&Res::Builtin(b)) => CallRes::Builtin(b),
+            // Not reached yet: calling a variable is E0214, and the type
+            // checker doesn't record what the name is.
+            Some(Res::Local(_)) => CallRes::Expr(callee),
+            None => CallRes::Unresolved,
+        }
     }
 
     /// The first binding in `pat` that takes a value that isn't Copy by

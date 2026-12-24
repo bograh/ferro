@@ -7,6 +7,7 @@ mod expr;
 mod for_loop;
 pub mod format;
 mod hints;
+mod method;
 mod option;
 mod own;
 mod pat;
@@ -18,8 +19,8 @@ mod vec;
 pub use check::{check, check_with};
 pub use format::FmtPiece;
 pub use tables::{
-    Builtin, Coercion, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, MethodRes, Res,
-    StringMethod, Tables, VecMethod,
+    ArgUse, Builtin, CallRes, Coercion, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo,
+    MethodRes, Res, StringMethod, Tables, VecMethod,
 };
 pub use ty::{
     AdtDef, AdtId, AdtKind, BuiltinEnum, FieldDef, FloatTy, IntTy, Ty, TyCtx, TyKind, VariantDef,
