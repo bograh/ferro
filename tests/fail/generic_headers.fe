@@ -1,0 +1,92 @@
+// Type parameters, and the headers of `impl` blocks.
+fn id[T](x: T) -> T { x }
+type Pair[A, B] struct { a: A, b: B }
+type Pt struct { x: int }
+type Cell[T] struct { v: T }
+impl[T] Cell[T] {
+    fn new(v: T) -> Self { Self { v } }
+}
+
+// An unknown type argument: one error.
+fn f() { let x = id[Nope](1); x.foo() } // error: E0204 @ 11
+
+// The same in a type.
+fn f2() { let x = Cell[Nope].new(1); x.foo() } // error: E0204 @ 14
+
+// Typo in struct literal.
+fn f3() { Cel[int] { v: 1 }; } // error: E0204 @ 17
+
+// The same name twice.
+fn f4[T, T](x: T) {} // error: E0212 @ 20
+
+// Named like a built-in type.
+fn f5[int](x: int) -> int { x } // error: E0212 @ 23
+fn g() { f5(1); f5[bool](1); }
+
+// Named like a type.
+fn f6[Zed](x: int) {} // error: E0212 @ 27
+type Zed struct {}
+
+// A method repeats a name of its `impl`.
+type S[T] struct { x: T }
+impl[T] S[T] { fn a[T](&self, x: T) {} } // error: E0212 @ 32
+
+// The same name twice in a type.
+type S2[T, T] struct { x: T } // error: E0212 @ 35
+fn f7(s: S2[int, int]) { S2 { x: 1 }; }
+
+// Two blocks define one method.
+type S3[T] struct { x: T }
+impl[T: Eq] S3[T] { fn a(&self) {} }
+impl[T: Ord] S3[T] { fn a(&self) {} } // error: E0212 @ 41
+
+// Unknown bound.
+fn f8[T: Show](x: T) {} // error: E0204 @ 44
+
+// Type as bound.
+fn f9[T: Pt](x: T) {} // error: E0204 @ 47
+
+// An `impl` for one instance.
+impl Cell[int] { fn q(&self) {} } // error: E0243 @ 50
+
+// An `impl` without the parameters.
+impl Cell { fn q2(&self) -> T { panic("") } } // error: E0243 @ 53
+
+// The parameters in another order.
+impl[A, B] Pair[B, A] { fn q3(&self) {} } // error: E0243 @ 56
+
+// A parameter the type doesn't have.
+impl[T, U] Cell[T] { fn q4(&self) {} } // error: E0243 @ 59
+
+// An `impl` for some instances.
+impl[T] Cell[Vec[T]] { fn q5(&self) {} } // error: E0243 @ 62
+
+// Parameters for a type that has none.
+impl[T] Pt { fn q6(&self) {} } // error: E0243 @ 65
+
+// Arguments for a type that has none.
+impl Pt[int] { fn q7(&self) {} } // error: E0243 @ 68
+
+// An `impl` for every type.
+impl[T] T { fn q8(&self) {} } // error: E0243 @ 71
+
+// An `impl` for a built-in type.
+impl[T] Vec[T] { fn q9(&self) {} } // error: E0230 @ 74
+
+// An `impl` for `Option`.
+impl[T] Option[T] { fn q10(&self) {} } // error: E0230 @ 77
+
+// Parameter out of scope.
+fn f10[T](x: T) {}
+fn g2(x: T) {} // error: E0204 @ 81
+
+// Method parameter out of scope.
+type S4[T] struct { x: T }
+impl[T] S4[T] { fn a[U](u: U) {}
+    fn b(u: U) {} } // error: E0204 @ 86
+
+// Parameter of the type in an impl.
+type S5[X] struct { x: X }
+impl[T] S5[T] { fn a(x: X) {} } // error: E0204 @ 90
+
+fn main() {}

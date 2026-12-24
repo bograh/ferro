@@ -1,0 +1,59 @@
+// Type arguments that don't have what a bound asks for.
+fn none[T]() -> Option[T] { None }
+fn dup[T: Copy](x: T) -> (T, T) { (x, x) }
+fn cl[T: Clone](x: &T) -> T { x.clone() }
+type Sorted[T: Ord] struct { items: Vec[T] }
+type Pt struct { x: int }
+type Cell[T] struct { v: T }
+impl[T: Ord] Cell[T] {
+    fn less(&self, o: &T) -> bool { self.v < *o }
+}
+
+// A `String` isn't `Copy`.
+fn bad() { dup("s"); } // error: E0241 @ 13
+
+// The type's bound is missing in the `impl`.
+impl[T] Sorted[T] { fn q(&self) {} } // error: E0241 @ 16
+
+// The type's bound, in a signature.
+fn f(s: Sorted[String]) { s.foo() } // error: E0241 @ 19
+
+// The type's bound, in a field.
+type S[T] struct { s: Sorted[T] } // error: E0241 @ 22
+
+// The type's bound, in a literal.
+fn f2() { let s = Sorted { items: vec["a"] }; s.foo() } // error: E0241 @ 25
+
+// The type's bound, written out.
+fn f3() { let s = Sorted[String] { items: vec["a"] } } // error: E0241 @ 28
+
+// The type's bound, inside a type argument.
+fn f4() { none[Sorted[String]](); } // error: E0241 @ 31
+
+// Method of a bounded impl.
+fn f5(c: Cell[String]) { c.less(&"a"); } // error: E0241 @ 34
+
+// Method of a bounded impl, generic.
+fn f6[T](c: Cell[T], t: T) { c.less(&t); } // error: E0241 @ 37
+
+// Inferred from the expected type.
+fn mk[T: Copy]() -> Option[T] { None }
+fn f7() { let x: Option[String] = mk() } // error: E0241 @ 41
+
+// Two bounds.
+fn g[A: Copy, B: Eq](a: A, b: B) {}
+fn f8() { g("a", Pt { x: 1 }) } // error: E0241 @ 45
+
+// A struct isn't `Copy`.
+fn f9() { dup(Pt { x: 1 }); } // error: E0241 @ 48
+
+// A tuple with a `T` in it.
+fn f10[T](x: T) { dup((1, x)); } // error: E0241 @ 51
+
+// A vector of `T`s is `Clone` only if `T` is.
+fn f11[T](x: &Vec[T]) { cl(x); } // error: E0241 @ 54
+
+fn main() {}
+
+// Second errors on a line.
+// error: E0241 @ 45

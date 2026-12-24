@@ -1,0 +1,80 @@
+// A `T` may be a type that has to be moved or dropped.
+fn takes[T](x: &T) {}
+type Opt[T] enum { No, Yes(x: T) }
+type Cell[T] struct { v: T }
+
+// An element of a vector stays there.
+fn first[T](v: &Vec[T]) -> T { v[0] } // error: E0306 @ 7
+
+// A `T` can't be moved out of a reference.
+fn steal[T](r: &T) -> T { *r } // error: E0305 @ 10
+
+// Two mutable borrows of one variable.
+fn swap2[T](a: &mut T, b: &mut T) { std.mem.swap(a, b) }
+fn bad() { var x = "a"; swap2(&mut x, &mut x) } // error: E0303 @ 14
+
+// Two mutable borrows of elements.
+fn swap22[T](a: &mut T, b: &mut T) { std.mem.swap(a, b) }
+fn bad2() { var v = vec["a", "b"]; swap22(&mut v[0], &mut v[1]) } // error: E0303 @ 18
+
+// A vector that grows while it is read.
+fn grow[T: Clone](v: &mut Vec[T]) { for x in &*v { v.push(x.clone()) } } // error: E0304 @ 21
+
+// There is no empty `T` to leave behind.
+fn t[T](r: &mut T) -> T { std.mem.take(r) } // error: E0240 @ 24
+
+// A missing variant of a generic enum.
+type Tree[T] enum { Leaf, Node(l: Box[Tree[T]], v: T, r: Box[Tree[T]]) }
+fn g[T](t: Tree[T]) -> T { match t { Node(_, x, _) => x } } // error: E0401 @ 28
+
+// A missing variant of another generic enum.
+fn f[T](a: Opt[T]) { match a { Yes(_) => {} } } // error: E0401 @ 31
+
+// The same with the result thrown away.
+fn f2[T](a: &mut T) { std.mem.take(a); } // error: E0240 @ 34
+
+// Moved out of a field.
+fn f3[T](a: &Cell[T]) {}
+impl[T] Cell[T] { fn bad3(self) -> T { self.v } } // error: E0306 @ 38
+
+// Moved out of `&self`.
+impl[T] Cell[T] { fn bad4(&self) -> T { self.v } } // error: E0305 @ 41
+
+// `Clone` isn't `Copy`.
+fn f4[T: Clone](a: &T) -> T { *a } // error: E0305 @ 44
+
+// Assigned through a `&`.
+fn f5[T](a: &T, b: T) { *a = b } // error: E0302 @ 47
+
+// Swapped through a `&`.
+fn f6[T](a: &T, b: &mut T) { std.mem.swap(&mut *a, b) } // error: E0302 @ 50
+
+// Assigned to a parameter.
+fn f7[T](a: T, b: T) { a = b } // error: E0208 @ 53
+
+// One place borrowed twice.
+fn sw[T](a: &mut T, b: &mut T) { std.mem.swap(a, b) }
+fn f8[T](a: &mut T) { sw(a, a) } // error: E0303 @ 57
+
+// A vector and its element.
+fn g2[T](a: &mut Vec[T], b: &T) {}
+fn f9[T](v: &mut Vec[T]) { g2(v, &v[0]) } // error: E0303 @ 61
+
+// Borrowed and moved in one call.
+fn g3[T](a: &T, b: T) {}
+fn f10[T](x: T) { g3(&x, x) } // error: E0303 @ 65
+
+// Assigned while compared.
+fn f11[T: Eq](x: T, y: T, z: T) { var x = x; x == { x = y; z }; } // error: E0303 @ 68
+
+// Assigned while matched on.
+fn f12[T](o: &mut Opt[T], z: T) { match o { Yes(x) => { *o = Opt.No; takes(x) }, No => {} } } // error: E0304 @ 71
+
+// Assigned while looped over.
+fn f13[T](v: Vec[T]) { var v = v; for x in &v { v = vec[]; takes(x) } } // error: E0304 @ 74
+
+// Moved in a guard.
+fn g4[T](x: T) -> bool { true }
+fn f14[T](o: Opt[T]) { match o { Yes(x) if g4(x) => {}, _ => {} } } // error: E0307 @ 78
+
+fn main() {}

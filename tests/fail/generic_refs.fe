@@ -1,0 +1,258 @@
+// Every way to make a type parameter stand for a reference.
+fn id[T](x: T) -> T { x }
+fn none[T]() -> Option[T] { None }
+fn pick[T](a: T, b: T) -> T { a }
+fn takes[T](x: &T) {}
+fn two[A, B](a: A, b: B) -> (A, B) { (a, b) }
+fn dup[T: Copy](x: T) -> (T, T) { (x, x) }
+fn cl[T: Clone](x: &T) -> T { x.clone() }
+fn eq[T: Eq](a: &T, b: &T) -> bool { *a == *b }
+type Pair[A, B] struct { a: A, b: B }
+type Opt[T] enum { No, Yes(x: T) }
+fn gstr(r: &String) {}
+fn rint(r: &int) {}
+type Cell[T] struct { v: T }
+impl[T] Cell[T] {
+    fn new(v: T) -> Self { Self { v } }
+    fn map[U](self, u: U) -> Cell[U] { Cell { v: u } }
+    fn with[U](&self, u: U) {}
+}
+
+// A reference stored in a vector behind the caller's back.
+fn keep[T](v: &mut Vec[T], x: T) { v.push(x) }
+fn hold[T](x: T) { var v = Vec[T].new(); keep(&mut v, x) }
+fn bad(r: &String) { hold(r) } // error: E0310 @ 24
+
+// A method of the result doesn't hide the type argument.
+fn bad2(r: &String) -> int { id(r).len() } // error: E0310 @ 27
+
+// The same with the argument written out.
+fn bad3(r: &String) -> int { id[&String](r).len() } // error: E0310 @ 30
+
+// Reported once, not again for the option around it.
+fn bad4(r: &String) { id(Some(r)); } // error: E0310 @ 33
+
+// The fields of a struct: one error for `A` and `B` alike.
+type Both[T] struct { a: T, b: T }
+fn bad5(r: &String) { let p = Both { a: r, b: r } } // error: E0310 @ 37
+
+// A method that returns a reference into its receiver.
+type Stack[T] struct { items: Vec[T] }
+impl[T] Stack[T] { fn peek(&self) -> &T { &self.items[0] } } // error: E0310 @ 41
+
+// A parameter that is a reference.
+fn f(r: &String) { id(r); } // error: E0310 @ 44
+
+// A mutable reference.
+fn f2(r: &mut String) { id(r); } // error: E0310 @ 47
+
+// A borrow written in the call.
+fn f3(s: String) { id(&s); } // error: E0310 @ 50
+
+// The value of a block.
+fn f4(r: &String) { id({ r }); } // error: E0310 @ 53
+
+// The value of an `if`.
+fn f5(r: &String, c: bool) { id(if c { r } else { r }); } // error: E0310 @ 56
+
+// The value of a loop.
+fn f6(r: &String) { id(loop { break r }); } // error: E0310 @ 59
+
+// The value of a match arm.
+fn f7(r: &String) { id(match r { x => x }); } // error: E0310 @ 62
+
+// A binding of a match on a reference.
+fn f8(p: &Pair[String, int]) { match p { Pair { a, .. } => { id(a); } } } // error: E0310 @ 65
+
+// A binding of `if let`.
+fn f9(p: &Opt[String]) { if let Yes(x) = p { id(x); } } // error: E0310 @ 68
+
+// The variable of a loop.
+fn f10(v: &Vec[String]) { for x in v { id(x); } } // error: E0310 @ 71
+
+// The same with a `Copy` element.
+fn f11(v: &Vec[int]) { for x in v { id(x); } } // error: E0310 @ 74
+
+// The same over a mutable borrow.
+fn f12(v: &mut Vec[int]) { for x in v { id(x); } } // error: E0310 @ 77
+
+// References are `Copy`, and still not allowed.
+fn f13(r: &String) { dup(r); } // error: E0310 @ 80
+
+// The parameter it is passed to wants a reference too.
+fn f14(r: &String) { gstr(id(r)) } // error: E0310 @ 83
+
+// Written out.
+fn f15(r: &String) { id[&String](r); } // error: E0310 @ 86
+
+// Written out, mutable.
+fn f16(r: &mut int) { id[&mut int](r); } // error: E0310 @ 89
+
+// Written inside an option.
+fn f17() { none[Option[&int]](); } // error: E0310 @ 92
+
+// Written inside a struct.
+fn f18() { none[Cell[&int]](); } // error: E0310 @ 95
+
+// Written inside a tuple.
+fn f19() { none[(int, &int)](); } // error: E0310 @ 98
+
+// Written deep inside other types.
+fn f20() { none[Vec[Pair[int, Box[&int]]]](); } // error: E0310 @ 101
+
+// Only the second of two parameters.
+fn f21(r: &int) { two(1, r); } // error: E0310 @ 104
+
+// The second of two, written out.
+fn f22(r: &int) { two[int, &int](1, r); } // error: E0310 @ 107
+
+// The field of a struct literal.
+fn f23(r: &int) { let c = Cell { v: r } } // error: E0310 @ 110
+
+// A borrow in a struct literal: one error.
+fn f24(s: String) { let c = Cell { v: &s } } // error: E0310 @ 113
+
+// A variant of an enum.
+fn f25(r: &int) { let c = Opt.Yes(r) } // error: E0310 @ 116
+
+// A borrow in a variant.
+fn f26(s: String) { Opt.Yes(&s); } // error: E0310 @ 119
+
+// An associated function.
+fn f27(r: &int) { Cell.new(r); } // error: E0310 @ 122
+
+// An associated function, written out.
+fn f28(r: &int) { Cell[&int].new(r); } // error: E0310 @ 125
+
+// A method's own parameter.
+fn f29(r: &int, c: Cell[int]) { c.map(r); } // error: E0310 @ 128
+
+// A method's own parameter that the result doesn't show.
+fn f30(r: &int, c: Cell[int]) { c.with(r) } // error: E0310 @ 131
+
+// A method's own parameter, with a borrow.
+fn f31(s: String, c: Cell[int]) { c.with(&s) } // error: E0310 @ 134
+
+// Inside a tuple: one error.
+fn f32(r: &int) { id((1, r)); } // error: E0310 @ 137
+
+// Inside a vector: one error.
+fn f33(r: &int) { id(vec[r]); } // error: E0310 @ 140
+
+// Inside a box.
+fn f34(r: &int) { id(Box.new(r)); } // error: E0310 @ 143
+
+// Inside `Some`.
+fn f35(s: String) { id(Some(&s)); } // error: E0310 @ 146
+
+// Nested generic calls: one error.
+fn f36(r: &int) { id(id(id(r))); } // error: E0310 @ 149
+
+// One error for a binding and its uses.
+fn f37(r: &int) { let x = id(r); let y = x; let z = y } // error: E0310 @ 152
+
+// Nested struct literals.
+fn f38(r: &int) { let x = Cell { v: Cell { v: r } } } // error: E0310 @ 155
+
+// A variant that is matched at once.
+fn f39(r: &int) { match Opt.Yes(r) { Yes(x) => rint(x), No => {} } } // error: E0310 @ 158
+
+// Second operand decides after a literal.
+fn f40(r: &int) { pick(r, 1); } // error: E0310 @ 161
+
+// In the type of a parameter.
+fn f41(c: Cell[&int]) {} // error: E0310 @ 164
+
+// In the type of a parameter, behind a reference.
+fn f42(c: &Cell[&int]) {} // error: E0310 @ 167
+
+// In a field.
+type Bad[T] struct { x: &T } // error: E0310 @ 170
+
+// In the type argument of a field.
+type Bad2[T] struct { x: Cell[&T] } // error: E0310 @ 173
+
+// In a variant's field.
+type Bad3[T] enum { A(x: &T) } // error: E0310 @ 176
+
+// In a return type.
+fn f43[T](x: &T) -> &T { panic("") } // error: E0310 @ 179
+
+// Inside a return type.
+fn f44[T](x: &T) -> Cell[&T] { panic("") } // error: E0310 @ 182
+
+// In the type of a `let`.
+fn f45[T](x: &T) { let y: &T = panic("") } // error: E0310 @ 185
+
+// A `let` of a `&T`.
+fn f46[T](x: &T) { let y = x } // error: E0310 @ 188
+
+// A `&T` for another function's `T`.
+fn f47[T](x: &T) { id(x); } // error: E0310 @ 191
+
+// A `&T` for a method's own parameter.
+fn f48[T](x: &T, c: Cell[T]) { c.with(x) } // error: E0310 @ 194
+
+// `self` is a reference here.
+type S[T] struct { x: T }
+impl[T] S[T] { fn a(&self) { id(self); } } // error: E0310 @ 198
+
+// Behind a `*` in a `return`.
+fn f49(r: &int) -> int { return *id(r) } // error: E0310 @ 201
+
+// Behind a `*`.
+fn f50(r: &int) -> int { *id(r) } // error: E0310 @ 204
+
+// In a condition.
+fn f51(r: &int) { if eq(&id(r), &r) {} } // error: E0310 @ 207
+
+// In a guard.
+fn f52(r: &int) { match 1 { x if takes_bool(id(r)) => {}, _ => {} } } // error: E0310 @ 210
+fn takes_bool(r: &int) -> bool { true }
+
+// Printed.
+fn f53(r: &int) { println("{}", id(r)) } // error: E0310 @ 214
+
+// In an index.
+fn f54(r: &int, v: Vec[int]) { println("{}", v[*id(r)]) } // error: E0310 @ 217
+
+// In the condition of a `while`.
+fn f55(r: &int) { while *id(r) == 1 {} } // error: E0310 @ 220
+
+// In a range.
+fn f56(r: &int) { for i in 0..*id(r) {} } // error: E0310 @ 223
+
+// Matched on.
+fn f57(r: &int) { match id(r) { x => {} } } // error: E0310 @ 226
+
+// Looped over.
+fn f58(r: &Vec[int]) { for x in id(r) {} } // error: E0310 @ 229
+
+// In an assignment.
+fn f59(r: &int) { var x = 1; x = *id(r) } // error: E0310 @ 232
+
+// Before a `?`.
+fn f60(r: &int) -> Option[int] { let x = id(Some(r))?; None } // error: E0310 @ 235
+
+// Swapped into a place.
+fn f61(r: &int) { var c = Cell { v: 1 }; std.mem.swap(&mut c, &mut Cell { v: r }) } // error: E0310 @ 238
+
+// A reference to a reference.
+fn f62(r: &int) { takes(&r) } // error: E0310 @ 241
+
+// References to references, compared.
+fn f63(r: &int) { eq(&r, &r); } // error: E0310 @ 244
+
+// References to references, cloned.
+fn f64(r: &int) { cl(&r); } // error: E0310 @ 247
+
+// After an operand that never returns.
+fn f65(r: &int) { pick(panic("x"), r); } // error: E0310 @ 250
+
+// Broken out of a loop from inside the call.
+fn f66(r: &int) { let x = loop { id(break r) } } // error: E0310 @ 253
+
+fn main() {}
+
+// Second errors on a line.
+// error: E0310 @ 41

@@ -1,0 +1,2 @@
+// Nothing calls `main` with type arguments, so it can't have parameters.
+fn main[T]() {} // error: E0211 @ 2
