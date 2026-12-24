@@ -56,6 +56,30 @@ fn stage<T>(name: &'static str, timings: &mut Timings, f: impl FnOnce() -> T) ->
     result
 }
 
+/// Stack size of the thread the compiler runs on. Every stage up to
+/// lowering recurses over the syntax tree, so a deeply nested expression
+/// (a generated `1 + 1 + ...` with thousands of terms) needs far more
+/// than the 8 MiB of a main thread or the 2 MiB of a spawned one. The
+/// memory is only reserved until the recursion reaches it.
+pub const COMPILER_STACK_SIZE: usize = 256 * 1024 * 1024;
+
+/// Runs `f` on a new thread with a `COMPILER_STACK_SIZE` stack and
+/// returns its result. A panic in `f` (an internal compiler error)
+/// continues on the calling thread; the `ferro` binary's panic hook has
+/// already reported it by then, with the stage the compiler thread was in.
+fn on_compiler_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        let compiler = std::thread::Builder::new()
+            .name("ferro".to_string())
+            .stack_size(COMPILER_STACK_SIZE)
+            .spawn_scoped(scope, f)
+            .expect("cannot start the compiler thread");
+        compiler
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
 pub struct Frontend {
     pub module: Module,
     pub interner: Interner,
@@ -70,6 +94,11 @@ pub struct Frontend {
 /// reject a program. Returns all diagnostics, warnings included, if any
 /// error was reported.
 pub fn check(file: &SourceFile, timings: &mut Timings) -> Result<Frontend, Vec<Diagnostic>> {
+    on_compiler_stack(|| check_here(file, timings))
+}
+
+/// `check`, on the current thread.
+fn check_here(file: &SourceFile, timings: &mut Timings) -> Result<Frontend, Vec<Diagnostic>> {
     let mut diags = Diagnostics::new();
     let mut interner = Interner::new();
     let module = stage("parse", timings, || {
@@ -170,10 +199,12 @@ pub struct BuildOptions {
 pub enum BuildError {
     /// The program has errors; render them with `render_diagnostics`.
     Compile(Vec<Diagnostic>),
-    /// The C compiler could not be started or the build directory failed.
+    /// The output can't be written, the C compiler could not be started
+    /// or the build directory failed: a problem with the environment.
     Io(String),
-    /// The C compiler rejected our output: a compiler bug.
-    CcFailed(String),
+    /// The C compiler `cc` rejected our output, printing `stderr`: a
+    /// compiler bug, unless `cc` is an unusual compiler.
+    CcFailed { cc: String, stderr: String },
 }
 
 fn on_path(program: &str) -> bool {
@@ -207,6 +238,29 @@ pub fn temp_dir(prefix: &str) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// An error if the executable can't be written to `out` because it is a
+/// directory or its directory doesn't exist. Checked before running the C
+/// compiler, which would fail on it as if the generated C were wrong.
+fn check_output_path(out: &Path) -> Result<(), BuildError> {
+    let cannot_write =
+        |reason: String| BuildError::Io(format!("cannot write `{}`: {reason}", out.display()));
+    if out.is_dir() {
+        return Err(cannot_write("it is a directory".to_string()));
+    }
+    let dir = match out.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    match std::fs::metadata(dir) {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(cannot_write(format!(
+            "`{}` is not a directory",
+            dir.display()
+        ))),
+        Err(e) => Err(cannot_write(e.to_string())),
+    }
+}
+
 /// Compile `file` to a native executable at `out`. Returns the warnings.
 pub fn build_executable(
     file: &SourceFile,
@@ -216,6 +270,7 @@ pub fn build_executable(
 ) -> Result<Vec<Diagnostic>, BuildError> {
     let Compiled { c, warnings } =
         compile_to_c(file, opts.release, timings).map_err(BuildError::Compile)?;
+    check_output_path(out)?;
     let io = |e: std::io::Error| BuildError::Io(e.to_string());
     let dir = temp_dir("ferro-build").map_err(io)?;
     let c_path = dir.join("main.c");
@@ -247,11 +302,12 @@ pub fn build_executable(
     let result = stage("cc", timings, || cmd.output());
     let _ = std::fs::remove_dir_all(&dir);
     let output =
-        result.map_err(|e| BuildError::Io(format!("could not run C compiler `{cc}`: {e}")))?;
+        result.map_err(|e| BuildError::Io(format!("could not run the C compiler `{cc}`: {e}")))?;
     if !output.status.success() {
-        return Err(BuildError::CcFailed(
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        ));
+        return Err(BuildError::CcFailed {
+            cc,
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        });
     }
     Ok(warnings)
 }

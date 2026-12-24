@@ -267,7 +267,7 @@ impl<'a> FnLowerer<'a> {
     /// a guard, which is Copy.
     fn scoped_operand(&mut self, e: ExprId) -> Operand {
         self.push_scope(ScopeKind::Temps);
-        let mut op = self.operand(e);
+        let mut op = self.spanned_operand(e);
         let has_drops = !self.scopes.last().unwrap().locals.is_empty();
         if has_drops && let Operand::Copy(_) = op {
             // The place may be inside a temporary about to be dropped.
@@ -463,6 +463,32 @@ impl<'a> FnLowerer<'a> {
         }
     }
 
+    /// True if `place` is part of a local that can be moved: one whose
+    /// type isn't Copy (`s`, `c.name`, `c.age`).
+    fn in_movable_local(&self, place: &Place) -> bool {
+        !self.t.tcx.is_copy(self.locals[place.local.0 as usize].ty)
+    }
+
+    /// Like `operand`, but a place in a local that can be moved is read
+    /// into a temporary first, with `e`'s span. A call, aggregate or
+    /// branch that read the place itself would be the only statement
+    /// using the local, so E0301 for a moved local would point at the
+    /// whole call (`take(c)`) instead of at the operand (`c`).
+    fn spanned_operand(&mut self, e: ExprId) -> Operand {
+        let op = self.operand(e);
+        match &op {
+            Operand::Copy(p) | Operand::Move(p)
+                if self.is_place_expr(e) && self.in_movable_local(p) =>
+            {
+                let ty = self.t.ty(e);
+                let tmp = self.temp(ty);
+                self.assign(&tmp, Rvalue::Use(op), self.m.expr(e).span);
+                self.read(tmp, ty)
+            }
+            _ => op,
+        }
+    }
+
     /// Like `operand`, but copies places into a temporary so the value is
     /// fixed before later operands are evaluated (`x + { x = 5; 1 }`).
     fn stable_operand(&mut self, e: ExprId) -> Operand {
@@ -478,8 +504,9 @@ impl<'a> FnLowerer<'a> {
     }
 
     /// Lowers a list of operands left to right; all but the last are
-    /// stable. A call argument that sema converts to another reference
-    /// type is passed as a reborrow (see `reborrow`).
+    /// stable, and the last is spanned. A call argument that sema
+    /// converts to another reference type is passed as a reborrow (see
+    /// `reborrow`).
     fn operands(&mut self, es: &[ExprId]) -> Vec<Operand> {
         let n = es.len();
         es.iter()
@@ -490,7 +517,7 @@ impl<'a> FnLowerer<'a> {
                 } else if i + 1 < n {
                     self.stable_operand(e)
                 } else {
-                    self.operand(e)
+                    self.spanned_operand(e)
                 }
             })
             .collect()
@@ -522,7 +549,9 @@ impl<'a> FnLowerer<'a> {
     /// and `!=`. Copy values are read as for `operands`, and other values
     /// are read where they are, without moving. An element of a vector is
     /// borrowed right away, so that a bad index panics at the indexing
-    /// expression, before the later operands are evaluated.
+    /// expression, before the later operands are evaluated; so is a
+    /// place in a local that can be moved, so that E0301 points at the
+    /// operand (see `spanned_operand`).
     fn borrowed_operands(&mut self, es: &[ExprId]) -> Vec<Operand> {
         let n = es.len();
         es.iter()
@@ -532,11 +561,12 @@ impl<'a> FnLowerer<'a> {
                 if !self.t.tcx.is_copy(ty) {
                     let place = self.place_of(e);
                     let ref_ty = self.t.tcx.lookup(&TyKind::Ref(false, ty));
+                    let borrow = place.index_locals().next().is_some()
+                        || (self.is_place_expr(e) && self.in_movable_local(&place));
                     match ref_ty {
-                        Some(ref_ty) if place.index_locals().next().is_some() => {
-                            let span = self.place_span(&place, e, self.m.expr(e).span);
+                        Some(ref_ty) if borrow => {
                             let r = self.temp(ref_ty);
-                            self.assign(&r, Rvalue::Ref(false, place), span);
+                            self.assign(&r, Rvalue::Ref(false, place), self.m.expr(e).span);
                             Operand::Copy(r.project(Proj::Deref))
                         }
                         _ => Operand::Copy(place),
@@ -544,7 +574,7 @@ impl<'a> FnLowerer<'a> {
                 } else if i + 1 < n {
                     self.stable_operand(e)
                 } else {
-                    self.operand(e)
+                    self.spanned_operand(e)
                 }
             })
             .collect()
@@ -842,7 +872,7 @@ impl<'a> FnLowerer<'a> {
     /// `a && b` (is_and) or `a || b`, evaluating `b` only when needed.
     fn short_circuit(&mut self, dest: &Place, a: ExprId, b: ExprId, is_and: bool) {
         let span = self.m.expr(b).span;
-        let cond = self.operand(a);
+        let cond = self.spanned_operand(a);
         let rhs_bb = self.new_block();
         let short_bb = self.new_block();
         let join = self.new_block();

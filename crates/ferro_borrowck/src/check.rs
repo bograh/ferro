@@ -194,6 +194,39 @@ mod tests {
         );
     }
 
+    /// The text under each label of the errors for `main_errors(body)`.
+    fn labelled_text(body: &str) -> Vec<String> {
+        let (file, fir) = lower(&format!("{PRELUDE}fn main() {{\n{body}\n}}"));
+        let mut diags = Diagnostics::new();
+        check(&fir, &mut diags);
+        diags
+            .iter()
+            .flat_map(|d| &d.labels)
+            .map(|l| file.text[l.span.lo as usize..l.span.hi as usize].to_string())
+            .collect()
+    }
+
+    #[test]
+    fn labels_point_at_the_operands() {
+        // Not at the call, the literal or the statement around them.
+        assert_eq!(
+            labelled_text("let p = P { x: 1 }\ntake(p)\nprintln(\"{}\", p.x)"),
+            ["p.x", "p"]
+        );
+        assert_eq!(
+            labelled_text("let p = P { x: 1 }\nlet q = p\nlet t = (1, p)"),
+            ["p", "p"]
+        );
+        assert_eq!(
+            labelled_text("let p = P { x: 1 }\ntake(p)\nif p.x > 0 {}"),
+            ["p.x", "p"]
+        );
+        assert_eq!(
+            labelled_text("let p = P { x: 1 }\ntake(p)\nlet b = p.x == 1 && true"),
+            ["p.x", "p"]
+        );
+    }
+
     #[test]
     fn patterns_consume_the_scrutinee() {
         let src = "type E enum { A(p: P), B }

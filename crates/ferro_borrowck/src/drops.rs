@@ -243,9 +243,11 @@ fn main() {}";
 fn f(_1: Box[i64]) -> Box[i64] {
     let _2: Box[i64] // b
     let _3: ()
+    let _4: Box[i64]
   bb0:
     _2 = box_new(1)
-    _3 = take(move _2) -> bb1
+    _4 = move _2
+    _3 = take(move _4) -> bb1
   bb1:
     _0 = move _1
     return
@@ -268,21 +270,23 @@ fn main() {}";
         let expected = "\
 fn f(_1: bool) -> () {
     let _2: Box[i64] // a
-    let _3: bool
+    let _3: Box[i64]
+    let _4: bool
   bb0:
-    _3 = false
+    _4 = false
     _2 = box_new(1)
-    _3 = true
+    _4 = true
     branch _1 -> bb1, bb2
   bb1:
-    _3 = false
-    _0 = take(move _2) -> bb4
+    _3 = move _2
+    _4 = false
+    _0 = take(move _3) -> bb4
   bb2:
     _0 = ()
     goto bb3
   bb3:
-    drop _2 if _3
-    _3 = false
+    drop _2 if _4
+    _4 = false
     return
   bb4:
     goto bb3
@@ -313,6 +317,8 @@ fn f(_1: Option[i64]) -> Option[i64] {
     let _8: i64
     let _9: i64
     let _10: i64
+    let _11: i64
+    let _12: i64
   bb0:
     _2 = box_new(1)
     _4 = move _1
@@ -324,8 +330,10 @@ fn f(_1: Option[i64]) -> Option[i64] {
     consume _4
     _7 = box_new(2)
     _10 = _3
-    _9 = _10 + (*_2)
-    _8 = _9 + (*_7)
+    _11 = (*_2)
+    _9 = _10 + _11
+    _12 = (*_7)
+    _8 = _9 + _12
     _0 = Option[i64].Some(_8)
     drop _7
     drop _2
@@ -355,15 +363,17 @@ fn main() {}";
 fn f() -> (String, i64) {
     let _1: String // a
     let _2: String // b
-    let _3: String
+    let _3: &String
     let _4: String
+    let _5: String
   bb0:
     _1 = \"x\"
-    _3 = \"y\"
-    _2 = _1 + _3
-    drop _3
-    _4 = move _2
-    _0 = (String, i64) { move _4, 1 }
+    _3 = &_1
+    _4 = \"y\"
+    _2 = (*_3) + _4
+    drop _4
+    _5 = move _2
+    _0 = (String, i64) { move _5, 1 }
     drop _1
     return
 }
@@ -472,11 +482,11 @@ fn f(c: bool) {
 fn main() {}";
         let got = elaborated(src, 2);
         assert!(
-            got.contains("_2 = make() -> bb1\n  bb1:\n    _6 = true\n"),
+            got.contains("_2 = make() -> bb1\n  bb1:\n    _7 = true\n"),
             "{got}"
         );
         assert!(
-            got.contains("drop _2 if _6\n    _6 = false\n    _2 = move _5\n    _6 = true\n"),
+            got.contains("drop _2 if _7\n    _7 = false\n    _2 = move _6\n    _7 = true\n"),
             "{got}"
         );
         // After the loop, `a` always holds a value.

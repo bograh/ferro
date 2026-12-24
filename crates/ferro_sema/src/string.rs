@@ -47,11 +47,10 @@ impl Checker<'_> {
         let Some(m) = StringMethod::named(&method) else {
             self.check_args_only(args);
             let msg = format!("no method named `{method}` found for type `String`");
-            self.err(
-                Diagnostic::error("E0225", msg)
-                    .primary(name.span, "method not found")
-                    .hint(format!("a `String` has {STRING_METHODS}")),
-            );
+            let d = Diagnostic::error("E0225", msg).primary(name.span, "method not found");
+            let names = StringMethod::ALL.map(|m| m.name());
+            let d = self.similar_name_hint(d, name.sym, names.into_iter().chain(["clone"]));
+            self.err(d.hint(format!("a `String` has {STRING_METHODS}")));
             return Ty::ERROR;
         };
         if m.receiver() == ReceiverKind::RefMut {

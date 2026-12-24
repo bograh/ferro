@@ -102,6 +102,12 @@ fn parse_args() -> Result<Args, String> {
         }
     }
     args.file = file.ok_or("missing input file")?;
+    if args.file.extension().is_none_or(|e| e != "fe") {
+        return Err(format!(
+            "`{}` is not a Ferro source file (expected a `.fe` extension)",
+            args.file.display()
+        ));
+    }
     Ok(args)
 }
 
@@ -180,6 +186,10 @@ fn run(args: &Args, file: &SourceFile, stem: &str, timings: &mut Timings) -> Exi
         cc: args.cc.clone(),
     };
     let (out, temp) = match (&args.command[..], &args.out) {
+        ("build", Some(o)) if is_same_file(o, &args.file) => {
+            eprintln!("error: the output path `{}` is the input file", o.display());
+            return ExitCode::from(1);
+        }
         ("build", Some(o)) => (o.clone(), None),
         ("build", None) => (PathBuf::from(stem), None),
         _ => match ferro_driver::temp_dir("ferro-run") {
@@ -204,8 +214,18 @@ fn run(args: &Args, file: &SourceFile, stem: &str, timings: &mut Timings) -> Exi
             eprintln!("error: {e}");
             ExitCode::from(1)
         }
-        Err(BuildError::CcFailed(stderr)) => {
-            eprintln!("internal compiler error in cc: the generated C failed to compile\n{stderr}");
+        Err(BuildError::CcFailed { cc, stderr }) => {
+            let stderr = match stderr.trim() {
+                "" => "(the C compiler printed nothing)",
+                text => text,
+            };
+            eprintln!(
+                "internal compiler error in cc: the generated C failed to compile with `{cc}`\n{stderr}"
+            );
+            eprintln!(
+                "note: if `--cc` or `$CC` names an unusual C compiler, that may be the cause; \
+                 otherwise this is a bug in ferro"
+            );
             ExitCode::from(101)
         }
     };
@@ -221,6 +241,14 @@ fn render(diags: &[Diagnostic], file: &SourceFile, color: bool) -> String {
         ferro_driver::render_diagnostics_color(diags, file)
     } else {
         ferro_driver::render_diagnostics(diags, file)
+    }
+}
+
+/// True if `out` is an existing file that is the file `input`.
+fn is_same_file(out: &Path, input: &Path) -> bool {
+    match (out.canonicalize(), input.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
     }
 }
 

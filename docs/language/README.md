@@ -60,6 +60,7 @@ $ ferro run fib.fe
 | Enums with data | Implemented |
 | `match`, `if let`, `while let`, all pattern forms | Implemented |
 | Exhaustiveness and unreachable-arm checking | Implemented |
+| Diagnostics that point at the problem, hints for mechanical fixes ([chapter 17](17-errors.md)) | Implemented |
 | Ownership: moves, use-after-move checks, `.clone()` | Implemented |
 | References (`&T`, `&mut T`) as parameters, `&`/`*`, auto-deref, matching on references, conversions at calls | Implemented |
 | Aliasing checks | Implemented |

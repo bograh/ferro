@@ -10,6 +10,8 @@ ferro <command> <file.fe> [options]
 | `ferro build main.fe` | Compiles to an executable named after the file (`./main`). |
 | `ferro check main.fe` | Reports errors and warnings without generating code. This is the fastest way to check a program. |
 
+The source file's name must end in `.fe`; anything else is a usage error (exit status 2), so a mistyped `ferro build main` can't write the executable over your source. For the same reason, `build` refuses an `-o` path that is the source file itself.
+
 All three commands print warnings to stderr. Warnings don't change the exit status.
 
 `ferro run` runs the program in the current directory, with the same standard input, output and error, so `printf '1\n2\n' | ferro run sum.fe` feeds it two lines for [`read_line`](15-input-and-files.md#read_line), and [`read_file`](15-input-and-files.md#read_file) finds relative paths from where you ran `ferro`.
@@ -17,7 +19,7 @@ All three commands print warnings to stderr. Warnings don't change the exit stat
 | Option | Meaning |
 |---|---|
 | `--release` | Optimize (`-O2`) and let integer overflow wrap ([chapter 5](05-printing-panics-and-overflow.md#runtime-checks)). |
-| `-o <path>` | Output path for `build`. |
+| `-o <path>` | Output path for `build`. Its directory must exist, and it can't be a directory or the source file. |
 | `--emit=c` | Also write the generated C to `<name>.c` in the current directory, for curiosity or debugging. |
 | `--timings` | Print the time spent in each compiler stage to stderr. |
 | `--cc=<path>` | The C compiler to use. The default is `$CC`, then `tcc` (debug builds only, when installed), then `cc`. |
@@ -33,12 +35,16 @@ main.fe → lex → parse → type check → FIR (control-flow graph) → C → 
 
 Ferro currently generates C and hands it to a C compiler, so you need `cc` (gcc or clang) installed. Installing `tcc` makes debug builds much faster. A native backend that skips C for debug builds is *planned* for v0.5.
 
+The generated C always compiles, so if the C compiler rejects it, `ferro` reports an internal compiler error that names the compiler (exit status 101). If `--cc` or `$CC` points at something unusual, that may be the cause. A C compiler that can't be started at all is an ordinary error (exit status 1).
+
+The compiler runs on a thread with a large stack, so very deeply nested code, such as a generated sum of thousands of terms, compiles.
+
 ## Exit status
 
 | Status | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | The program has compile errors, or a file could not be read |
-| 2 | Bad command-line usage |
+| 1 | The program has compile errors, a file could not be read or written, or the C compiler could not be started |
+| 2 | Bad command-line usage, including a source file whose name doesn't end in `.fe` |
 | 101 | An internal compiler error (a bug in ferro; please report it), or `ferro run` of a program that panicked |
 | 128 + n | `ferro run` only: the program was killed by signal number `n` (for example 143 for SIGTERM) |

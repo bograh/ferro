@@ -57,8 +57,7 @@ impl Checker<'_> {
     /// Checks `e`, then requires its type to be `expected` (E0202).
     pub(crate) fn expect(&mut self, e: ExprId, expected: Ty) -> Ty {
         let ty = self.expr_with(e, Some(expected));
-        let span = self.span(e);
-        self.coerce(ty, expected, span);
+        self.coerce_expr(e, ty, expected);
         ty
     }
 
@@ -148,7 +147,9 @@ impl Checker<'_> {
                     self.name(name.sym),
                     self.ty_name(base_ty)
                 );
-                self.err(Diagnostic::error("E0224", msg).primary(name.span, "unknown field"));
+                let d = Diagnostic::error("E0224", msg).primary(name.span, "unknown field");
+                let d = self.unknown_field_hint(d, *base, base_ty, name.sym);
+                self.err(d);
                 Ty::ERROR
             }
             ExprKind::StructLit(name, fields) => self.struct_lit(e, *name, fields),
@@ -417,12 +418,24 @@ impl Checker<'_> {
                 result
             }
             Eq | Ne | Lt | Le | Gt | Ge => {
-                self.same_type_operands(e, op, a, b, None);
+                let ty = self.same_type_operands(e, op, a, b, None);
+                self.intern_string_ref(ty);
                 Ty::BOOL
             }
-            Add | Sub | Mul | Div | Rem | BitAnd | BitOr | BitXor => self
-                .same_type_operands(e, op, a, b, expected)
-                .unwrap_or(Ty::ERROR),
+            Add | Sub | Mul | Div | Rem | BitAnd | BitOr | BitXor => {
+                let ty = self.same_type_operands(e, op, a, b, expected);
+                self.intern_string_ref(ty);
+                ty.unwrap_or(Ty::ERROR)
+            }
+        }
+    }
+
+    /// Lowering borrows the string operands of `+`, `==` and `!=` where
+    /// they are, as it does `print` arguments: that needs the type
+    /// `&String`.
+    fn intern_string_ref(&mut self, operand_ty: Option<Ty>) {
+        if operand_ty == Some(Ty::STRING) {
+            self.t.tcx.intern(TyKind::Ref(false, Ty::STRING));
         }
     }
 
@@ -659,7 +672,8 @@ impl Checker<'_> {
                 self.expr(f.value);
             }
             let msg = format!("cannot find struct `{}` in this scope", self.name(name.sym));
-            self.err(Diagnostic::error("E0204", msg).primary(name.span, "not found"));
+            let d = Diagnostic::error("E0204", msg).primary(name.span, "not found");
+            self.err(self.similar_name_hint(d, name.sym, self.type_names()));
             return Ty::ERROR;
         };
         let def = self.t.tcx.adt_of(ty).unwrap().1.clone();
@@ -691,7 +705,8 @@ impl Checker<'_> {
                     def.name,
                     self.name(f.name.sym)
                 );
-                self.err(Diagnostic::error("E0224", msg).primary(f.name.span, "unknown field"));
+                let d = Diagnostic::error("E0224", msg).primary(f.name.span, "unknown field");
+                self.err(self.similar_name_hint(d, f.name.sym, self.field_names(ty)));
                 continue;
             };
             if let Some(&(_, first)) = seen.iter().find(|(s, _)| *s == f.name.sym) {
@@ -812,6 +827,7 @@ impl Checker<'_> {
             None => {
                 let msg = format!("cannot find value `{}` in this scope", self.name(sym));
                 let d = Diagnostic::error("E0201", msg).primary(span, "not found in this scope");
+                let d = self.similar_name_hint(d, sym, self.local_names());
                 let d = self.variant_hint(d, sym);
                 let d = self.std_hint(d, sym);
                 self.err(d);
@@ -850,6 +866,7 @@ impl Checker<'_> {
                 self.check_args_only(args);
                 let msg = format!("cannot find function `{}` in this scope", self.name(sym));
                 let d = Diagnostic::error("E0201", msg).primary(span, "not found in this scope");
+                let d = self.similar_name_hint(d, sym, self.fn_names());
                 let d = self.variant_hint(d, sym);
                 let d = self.std_hint(d, sym);
                 self.err(d);
@@ -928,8 +945,7 @@ impl Checker<'_> {
             );
             return ty;
         }
-        let span = self.span(a);
-        self.coerce(ty, param, span);
+        self.coerce_expr(a, ty, param);
         ty
     }
 
@@ -1005,7 +1021,8 @@ impl Checker<'_> {
             if let Some(args) = args {
                 self.check_args_only(args);
             }
-            self.err(Diagnostic::error("E0234", msg).primary(name.span, "unknown variant"));
+            let d = Diagnostic::error("E0234", msg).primary(name.span, "unknown variant");
+            self.err(self.similar_name_hint(d, name.sym, self.variant_names(owner)));
             return Ty::ERROR;
         };
         self.variant_ctor(e, owner, vi as u32, args, name.span)
@@ -1174,7 +1191,8 @@ impl Checker<'_> {
             "no method named `{method}` found for type `{}`",
             self.ty_name(recv_ty)
         );
-        self.err(Diagnostic::error("E0225", msg).primary(name.span, "method not found"));
+        let d = Diagnostic::error("E0225", msg).primary(name.span, "method not found");
+        self.err(self.similar_name_hint(d, name.sym, self.user_method_names(self_ty, true)));
         Ty::ERROR
     }
 
@@ -1417,7 +1435,8 @@ impl Checker<'_> {
                 "no associated function named `{method}` found for type `{}`",
                 self.ty_name(owner)
             );
-            self.err(Diagnostic::error("E0225", msg).primary(name.span, "not found"));
+            let d = Diagnostic::error("E0225", msg).primary(name.span, "not found");
+            self.err(self.similar_name_hint(d, name.sym, self.user_method_names(owner, false)));
             return Ty::ERROR;
         };
         let info = self.t.fn_info(id).clone();
@@ -1500,7 +1519,7 @@ impl Checker<'_> {
 
     /// The conversions `x.as_T()` allows (the same set as Rust's `as`
     /// between primitive types).
-    fn can_convert(&self, from: Ty, to: Ty) -> bool {
+    pub(crate) fn can_convert(&self, from: Ty, to: Ty) -> bool {
         let numeric = |k: &TyKind| matches!(k, TyKind::Int(_) | TyKind::Float(_));
         match (self.t.tcx.kind(from), self.t.tcx.kind(to)) {
             (TyKind::Never, _) => true,

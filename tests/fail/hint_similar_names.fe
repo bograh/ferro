@@ -1,0 +1,23 @@
+// Names that aren't found, with a similar one suggested: a variable, a
+// function, a type, a field, a method, an associated function and a
+// variant.
+type Rect struct { width: int, height: int }
+type Shape enum { Square, Circle }
+
+impl Rect {
+    fn area(&self) -> int { self.width * self.height }
+    fn square(side: int) -> Rect { Rect { width: side, height: side } }
+}
+
+fn main() {
+    let count = 3
+    let r = Rect { width: 2, hieght: 3 } // error: E0224 @ 14:30
+    // error: E0221 @ 14
+    println("{}", cuont) // error: E0201 @ 16:19
+    printn("{}", count) // error: E0201 @ 17:5
+    let s: Rec = Rect.square(2) // error: E0204 @ 18:12
+    let w = r.widht // error: E0224 @ 19:15
+    let a = r.aera() // error: E0225 @ 20:15
+    let q = Rect.sqaure(2) // error: E0225 @ 21:18
+    let c = Shape.Cirle // error: E0234 @ 22:19
+}

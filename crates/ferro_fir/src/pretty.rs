@@ -510,27 +510,31 @@ fn main() {}";
         let expected = "\
 fn f(_1: P, _2: (P, i64)) -> P {
     let _3: ()
-    let _4: P // q
-    let _5: ()
-    let _6: P // a
-    let _7: bool
+    let _4: &P
+    let _5: P // q
+    let _6: ()
+    let _7: P
+    let _8: P // a
+    let _9: bool
   bb0:
-    _3 = println[1 pieces](_1) -> bb1
+    _4 = &_1
+    _3 = println[1 pieces]((*_4)) -> bb1
   bb1:
-    _4 = clone(_1)
-    _5 = take(move _1) -> bb2
+    _5 = clone(_1)
+    _7 = move _1
+    _6 = take(move _7) -> bb2
   bb2:
-    _6 = _2.0
-    _7 = _2.1 == 1
-    branch _7 -> bb5, bb4
+    _8 = _2.0
+    _9 = _2.1 == 1
+    branch _9 -> bb5, bb4
   bb3:
     return
   bb4:
-    _0 = move _4
+    _0 = move _5
     goto bb3
   bb5:
     consume _2
-    _0 = move _6
+    _0 = move _8
     goto bb3
   bb6:
     unreachable
@@ -730,8 +734,8 @@ fn g(_1: Option[Box[i64]], _2: Box[i64]) -> Box[i64] {
     #[test]
     fn strings() {
         // Literals make new strings. Methods and `+=` are runtime calls
-        // with the receiver borrowed; `+` and `==` read their operands
-        // where they are, so `t` isn't moved.
+        // with the receiver borrowed; `+` and `==` borrow their operands,
+        // so `t` isn't moved.
         let got = pretty(
             "fn f(s: &mut String, t: String) -> bool {\n  s.push('a')\n  *s += t\n  let u = \"hi\" + t\n  u.len() > 1 && u == \"x\"\n}\nfn main() {}",
             0,
@@ -745,10 +749,12 @@ fn f(_1: &mut String, _2: String) -> bool {
     let _7: ()
     let _8: String // u
     let _9: String
-    let _10: bool
-    let _11: i64
-    let _12: &String
-    let _13: String
+    let _10: &String
+    let _11: bool
+    let _12: i64
+    let _13: &String
+    let _14: &String
+    let _15: String
   bb0:
     _3 = String.push(_1, 'a') -> bb1
   bb1:
@@ -758,17 +764,19 @@ fn f(_1: &mut String, _2: String) -> bool {
   bb2:
     _4 = ()
     _9 = \"hi\"
-    _8 = _9 + _2
+    _10 = &_2
+    _8 = _9 + (*_10)
     drop _9
-    _12 = &_8
-    _11 = String.len(_12) -> bb3
+    _13 = &_8
+    _12 = String.len(_13) -> bb3
   bb3:
-    _10 = _11 > 1
-    branch _10 -> bb4, bb5
+    _11 = _12 > 1
+    branch _11 -> bb4, bb5
   bb4:
-    _13 = \"x\"
-    _0 = _8 == _13
-    drop _13
+    _14 = &_8
+    _15 = \"x\"
+    _0 = (*_14) == _15
+    drop _15
     goto bb6
   bb5:
     _0 = false

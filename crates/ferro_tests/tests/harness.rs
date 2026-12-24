@@ -28,8 +28,10 @@
 //!
 //! `tests/fail/*.fe`: must produce exactly the listed errors and warnings:
 //! `// error: E0201 @ 3` means error code E0201 with its primary label on
-//! line 3, and `// warning: W0402 @ 7` a warning on line 7. A file with only
-//! warnings compiles. `tests/run` programs must compile without warnings.
+//! line 3, and `// warning: W0402 @ 7` a warning on line 7. A column pins
+//! the label's start too: `// error: E0301 @ 8:19` means line 8, column 19
+//! (1-based, counting chars). A file with only warnings compiles.
+//! `tests/run` programs must compile without warnings.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -108,9 +110,34 @@ fn parse_expect(src: &str) -> Expect {
     }
 }
 
-/// The `// error:` and `// warning:` annotations, as (code, line).
-fn parse_errors(src: &str) -> Vec<(String, usize)> {
-    let mut errors: Vec<(String, usize)> = src
+/// A diagnostic, or an annotation that expects one: its code, and where
+/// its primary label starts. An annotation without a column matches any
+/// column on its line.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Reported {
+    code: String,
+    line: usize,
+    col: Option<usize>,
+}
+
+impl std::fmt::Display for Reported {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} @ {}", self.code, self.line)?;
+        match self.col {
+            Some(col) => write!(f, ":{col}"),
+            None => Ok(()),
+        }
+    }
+}
+
+fn list(reported: &[Reported]) -> String {
+    let items: Vec<String> = reported.iter().map(|r| r.to_string()).collect();
+    format!("[{}]", items.join(", "))
+}
+
+/// The `// error:` and `// warning:` annotations.
+fn parse_errors(src: &str) -> Vec<Reported> {
+    let mut errors: Vec<Reported> = src
         .lines()
         .filter_map(|l| {
             l.split_once("// error:")
@@ -118,17 +145,43 @@ fn parse_errors(src: &str) -> Vec<(String, usize)> {
                 .map(|(_, rest)| rest)
         })
         .map(|rest| {
-            let (code, line) = rest
-                .split_once('@')
-                .expect("expected `// error: CODE @ LINE` or `// warning: CODE @ LINE`");
-            (
-                code.trim().to_string(),
-                line.trim().parse().expect("bad line number"),
-            )
+            let (code, at) = rest.split_once('@').expect(
+                "expected `// error: CODE @ LINE[:COL]` or `// warning: CODE @ LINE[:COL]`",
+            );
+            let (line, col) = match at.trim().split_once(':') {
+                Some((line, col)) => (line, Some(col.parse().expect("bad column number"))),
+                None => (at.trim(), None),
+            };
+            Reported {
+                code: code.trim().to_string(),
+                line: line.parse().expect("bad line number"),
+                col,
+            }
         })
         .collect();
     errors.sort();
     errors
+}
+
+/// Whether the diagnostics `got` (all with columns) are exactly the
+/// `expected` annotations. Annotations with a column are matched first,
+/// so one without a column can't take the diagnostic another one pins.
+fn matches_annotations(expected: &[Reported], got: &[Reported]) -> bool {
+    let mut left = got.to_vec();
+    let (pinned, loose): (Vec<&Reported>, Vec<&Reported>) =
+        expected.iter().partition(|e| e.col.is_some());
+    for e in pinned.into_iter().chain(loose) {
+        let hit = left.iter().position(|g| {
+            g.code == e.code && g.line == e.line && (e.col.is_none() || g.col == e.col)
+        });
+        match hit {
+            Some(i) => {
+                left.remove(i);
+            }
+            None => return false,
+        }
+    }
+    left.is_empty()
 }
 
 /// Builds and runs one `tests/run` program; `Err` describes the failure.
@@ -369,18 +422,24 @@ fn fail_tests() {
             failures.push(format!("{}: the compiler panicked", file.name));
             continue;
         };
-        let mut got: Vec<(String, usize)> = diags
+        let mut got: Vec<Reported> = diags
             .iter()
             .map(|d| {
-                let line = d.primary_span().map(|s| file.line_col(s.lo).0).unwrap_or(0);
-                (d.code.to_string(), line)
+                let (line, col) = d.primary_span().map_or((0, 0), |s| file.line_col(s.lo));
+                Reported {
+                    code: d.code.to_string(),
+                    line,
+                    col: Some(col),
+                }
             })
             .collect();
         got.sort();
-        if got != expected {
+        if !matches_annotations(&expected, &got) {
             failures.push(format!(
-                "{}: expected {expected:?}, got {got:?}\n{}",
+                "{}: expected {}, got {}\n{}",
                 file.name,
+                list(&expected),
+                list(&got),
                 ferro_driver::render_diagnostics(&diags, &file)
             ));
         }
