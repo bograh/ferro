@@ -124,6 +124,8 @@ impl Checker<'_> {
             | ExprKind::Unit
             | ExprKind::Name(_)
             | ExprKind::Continue
+            | ExprKind::TypeArgs(..)
+            | ExprKind::Type(_)
             | ExprKind::Error => false,
             ExprKind::Ref(_, a) => {
                 let here = !allowed;
@@ -583,6 +585,8 @@ impl MoveCheck<'_, '_> {
             | ExprKind::Unit
             | ExprKind::Name(_)
             | ExprKind::Continue
+            | ExprKind::TypeArgs(..)
+            | ExprKind::Type(_)
             | ExprKind::Error => {}
             ExprKind::Ref(_, a)
             | ExprKind::Deref(a)

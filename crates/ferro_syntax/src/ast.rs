@@ -55,10 +55,19 @@ pub enum Item {
     Impl(ImplDecl),
 }
 
-/// `type Name enum { A, B(x: T, ...) ... }`
+/// `T` or `T: A + B` in the brackets of `fn f[..]`, `type S[..]` or
+/// `impl[..]`.
+#[derive(Debug)]
+pub struct GenericParam {
+    pub name: Ident,
+    pub bounds: Vec<Ident>,
+}
+
+/// `type Name[T] enum { A, B(x: T, ...) ... }`
 #[derive(Debug)]
 pub struct EnumDecl {
     pub name: Ident,
+    pub generics: Vec<GenericParam>,
     pub variants: Vec<VariantDecl>,
     pub span: Span,
 }
@@ -70,18 +79,21 @@ pub struct VariantDecl {
     pub fields: Vec<FieldDecl>,
 }
 
-/// `impl Name { fn ... }`
+/// `impl Name { fn ... }` or `impl[T] Name[T] { fn ... }`
 #[derive(Debug)]
 pub struct ImplDecl {
-    pub ty: Ident,
+    pub generics: Vec<GenericParam>,
+    /// Always `Named` or `Generic`, and never `Self`.
+    pub ty: TypeExpr,
     pub fns: Vec<FnDecl>,
     pub span: Span,
 }
 
-/// `type Name struct { field: Type ... }`
+/// `type Name[T] struct { field: Type ... }`
 #[derive(Debug)]
 pub struct StructDecl {
     pub name: Ident,
+    pub generics: Vec<GenericParam>,
     pub fields: Vec<FieldDecl>,
     pub span: Span,
 }
@@ -95,6 +107,8 @@ pub struct FieldDecl {
 #[derive(Debug)]
 pub struct FnDecl {
     pub name: Ident,
+    /// The function's own parameters, without those of its `impl`.
+    pub generics: Vec<GenericParam>,
     /// `self`, `&self` or `&mut self` as the first parameter.
     pub receiver: Option<Receiver>,
     pub params: Vec<Param>,
@@ -261,15 +275,26 @@ pub enum ExprKind {
     /// `(a, b)`; `(a,)` is a one-element tuple.
     Tuple(Vec<ExprId>),
     /// `Name { field: value, other }`; the shorthand `other` is stored as
-    /// `other: other` (a `Name` expression).
-    StructLit(Ident, Vec<FieldInit>),
+    /// `other: other` (a `Name` expression). The first part is what stands
+    /// before the `{`: a `Name`, or `Name[int]` as an `Index` or `TypeArgs`.
+    StructLit(ExprId, Vec<FieldInit>),
     /// `base.0`; the span is that of the index.
     TupleField(ExprId, u32, Span),
     /// `e?`: the value inside an `Ok` or `Some`, or an early return of the
     /// `Err` or `None`.
     Try(ExprId),
-    /// `base[index]`: an element of a vector.
+    /// `base[index]`: an element of a vector, or `f[int]`: one type argument
+    /// that is also an expression. The type checker tells them apart by
+    /// looking up the name.
     Index(ExprId, ExprId),
+    /// `f[int, bool]`: type arguments that can't be an index, because there
+    /// are several, a comma follows, or it is a `Type`. Types that are also
+    /// expressions stay expressions: `Vec[int]` is an `Index`, `&T` a `Ref`,
+    /// `(A, B)` a `Tuple` and `()` is `Unit`.
+    TypeArgs(ExprId, Vec<ExprId>),
+    /// A type argument that can't be an expression. The parser makes none
+    /// yet: every type of today also reads as an expression.
+    Type(TypeExpr),
     /// `vec[a, b, c]`: a new vector holding the elements.
     VecLit(Vec<ExprId>),
     /// `if cond { then } else <else>` where `else` is a `Block` or `If` expr.

@@ -43,6 +43,9 @@ pub fn check_with(
         ret_span: Span::default(),
         loops: vec![],
     };
+    if crate::no_generics::reject(module, cx.diags) {
+        return cx.t;
+    }
     cx.collect_types();
     cx.collect_fns();
     if require_main {
@@ -402,10 +405,13 @@ impl Checker<'_> {
     }
 
     fn collect_impl(&mut self, item: usize, imp: &ImplDecl) {
-        let owner = match self.type_by_name.get(&imp.ty.sym) {
+        let TypeExprKind::Named(sym) = imp.ty.kind else {
+            return; // see `no_generics`
+        };
+        let owner = match self.type_by_name.get(&sym) {
             Some(&ty) => ty,
             None => {
-                let name = self.name(imp.ty.sym).to_string();
+                let name = self.name(sym).to_string();
                 let (code, msg) = if is_builtin_type_name(&name) {
                     (
                         "E0230",
@@ -415,7 +421,7 @@ impl Checker<'_> {
                     ("E0204", format!("cannot find type `{name}` in this scope"))
                 };
                 let d = Diagnostic::error(code, msg).primary(imp.ty.span, "");
-                self.err(self.similar_name_hint(d, imp.ty.sym, self.type_names()));
+                self.err(self.similar_name_hint(d, sym, self.type_names()));
                 Ty::ERROR
             }
         };

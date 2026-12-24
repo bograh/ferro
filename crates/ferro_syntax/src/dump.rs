@@ -29,7 +29,11 @@ impl Dumper<'_> {
     fn item(&self, item: &Item) -> String {
         match item {
             Item::Struct(st) => {
-                let mut parts = vec![format!("struct {}", self.name(st.name.sym))];
+                let mut parts = vec![format!(
+                    "struct {}{}",
+                    self.name(st.name.sym),
+                    self.generics(&st.generics)
+                )];
                 parts.extend(
                     st.fields
                         .iter()
@@ -38,7 +42,11 @@ impl Dumper<'_> {
                 format!("({})", parts.join(" "))
             }
             Item::Enum(en) => {
-                let mut parts = vec![format!("enum {}", self.name(en.name.sym))];
+                let mut parts = vec![format!(
+                    "enum {}{}",
+                    self.name(en.name.sym),
+                    self.generics(&en.generics)
+                )];
                 parts.extend(en.variants.iter().map(|v| {
                     if v.fields.is_empty() {
                         return self.name(v.name.sym).to_string();
@@ -54,12 +62,35 @@ impl Dumper<'_> {
                 format!("({})", parts.join(" "))
             }
             Item::Impl(imp) => {
-                let mut parts = vec![format!("impl {}", self.name(imp.ty.sym))];
+                let mut parts = vec![format!(
+                    "impl{} {}",
+                    self.generics(&imp.generics),
+                    self.ty(&imp.ty)
+                )];
                 parts.extend(imp.fns.iter().map(|f| self.func(f)));
                 format!("({})", parts.join(" "))
             }
             Item::Fn(f) => self.func(f),
         }
+    }
+
+    /// `[T: A + B, U]`, or nothing without parameters.
+    fn generics(&self, params: &[GenericParam]) -> String {
+        if params.is_empty() {
+            return String::new();
+        }
+        let params: Vec<String> = params
+            .iter()
+            .map(|p| {
+                let name = self.name(p.name.sym);
+                if p.bounds.is_empty() {
+                    return name.to_string();
+                }
+                let bounds: Vec<&str> = p.bounds.iter().map(|b| self.name(b.sym)).collect();
+                format!("{name}: {}", bounds.join(" + "))
+            })
+            .collect();
+        format!("[{}]", params.join(", "))
     }
 
     fn func(&self, f: &FnDecl) -> String {
@@ -83,8 +114,9 @@ impl Dumper<'_> {
             .map(|t| format!(" -> {}", self.ty(t)))
             .unwrap_or_default();
         format!(
-            "(fn {} ({}){} {})",
+            "(fn {}{} ({}){} {})",
             self.name(f.name.sym),
+            self.generics(&f.generics),
             params.join(" "),
             ret,
             self.block(&f.body)
@@ -237,7 +269,7 @@ impl Dumper<'_> {
                 format!("({})", parts.join(" "))
             }
             ExprKind::StructLit(name, fields) => {
-                let mut parts = vec![format!("struct-lit {}", self.name(name.sym))];
+                let mut parts = vec![format!("struct-lit {}", self.expr(*name))];
                 parts.extend(
                     fields
                         .iter()
@@ -250,6 +282,12 @@ impl Dumper<'_> {
             ExprKind::Index(base, index) => {
                 format!("(index {} {})", self.expr(*base), self.expr(*index))
             }
+            ExprKind::TypeArgs(base, args) => {
+                let mut parts = vec!["type-args".to_string(), self.expr(*base)];
+                parts.extend(args.iter().map(|a| self.expr(*a)));
+                format!("({})", parts.join(" "))
+            }
+            ExprKind::Type(t) => format!("(type {})", self.ty(t)),
             ExprKind::VecLit(elems) => {
                 let mut parts = vec!["vec".to_string()];
                 parts.extend(elems.iter().map(|e| self.expr(*e)));

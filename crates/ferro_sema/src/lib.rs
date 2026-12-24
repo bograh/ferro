@@ -8,6 +8,7 @@ mod for_loop;
 pub mod format;
 mod hints;
 mod method;
+mod no_generics;
 mod option;
 mod own;
 mod pat;
