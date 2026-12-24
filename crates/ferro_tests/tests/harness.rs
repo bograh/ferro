@@ -38,7 +38,7 @@
 //!
 //! `bench_program_checks` generates a small version of the benchmark
 //! program with `bench/gen.py` and checks, builds and runs it; it is
-//! skipped when `python3` is not on `PATH`.
+//! skipped when `python3` is not on `PATH`, like `bench_script_paths`.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -556,6 +556,57 @@ fn bench_program_checks() {
         output.status.success() && stdout.starts_with("checksum "),
         "bench.fe: exit {:?}, stdout:\n{stdout}\nstderr:\n{}",
         output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// `bench/run.py` times the binary that `cargo` built, and doesn't call the
+/// tree dirty because of its own results file.
+#[test]
+fn bench_script_paths() {
+    if !on_path("python3") || !on_path("git") {
+        eprintln!("skipping bench_script_paths: `python3` or `git` is not on PATH");
+        return;
+    }
+    let dir = ferro_driver::temp_dir("ferro-bench-script").unwrap();
+    std::fs::create_dir(dir.join("bench")).unwrap();
+    std::fs::write(dir.join("bench/results.csv"), "date\n").unwrap();
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&dir)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "results"]);
+    std::fs::write(dir.join("bench/results.csv"), "date\nrow\n").unwrap();
+    let script = r#"
+import pathlib, sys
+sys.path.insert(0, sys.argv[1])
+import run
+print(run.FERRO)
+run.ROOT = pathlib.Path(sys.argv[2])
+print("+dirty" in run.commit())
+(run.ROOT / "new").write_text("")
+print("+dirty" in run.commit())
+"#;
+    let output = Command::new("python3")
+        .args(["-B", "-c", script])
+        .arg(root().join("bench"))
+        .arg(&dir)
+        .env("CARGO_TARGET_DIR", "/elsewhere")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "/elsewhere/release/ferro\nFalse\nTrue\n",
+        "{}",
         String::from_utf8_lossy(&output.stderr)
     );
 }

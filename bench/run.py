@@ -20,6 +20,7 @@ time, not judged.
 import argparse
 import csv
 import datetime
+import os
 import statistics
 import subprocess
 import sys
@@ -28,7 +29,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BENCH = ROOT / "bench"
-FERRO = ROOT / "target" / "release" / "ferro"
+# Cargo builds into `$CARGO_TARGET_DIR` (relative to `ROOT`) when it is set.
+FERRO = ROOT / (os.environ.get("CARGO_TARGET_DIR") or "target") / "release" / "ferro"
 BIG = BENCH / "out" / "big.fe"
 RESULTS = BENCH / "results.csv"
 
@@ -59,9 +61,11 @@ def parse_timings(stderr: str) -> dict:
 
 
 def commit() -> str:
-    """The short SHA of HEAD, with `+dirty` if the tree has changes."""
+    """The short SHA of HEAD, with `+dirty` if the tree has changes other
+    than to the results file, which this script writes."""
     sha = run(["git", "rev-parse", "--short", "HEAD"], capture_output=True).stdout.strip()
-    dirty = run(["git", "status", "--porcelain"], capture_output=True).stdout.strip()
+    status = ["git", "status", "--porcelain", "--", ".", ":!bench/results.csv"]
+    dirty = run(status, capture_output=True).stdout.strip()
     return sha + "+dirty" if dirty else sha
 
 

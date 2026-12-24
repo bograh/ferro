@@ -12,7 +12,7 @@ $ python3 bench/run.py
 
 The script does three things:
 
-1. It builds `ferro` in release mode with `cargo build --release -p ferro_driver`.
+1. It builds `ferro` in release mode with `cargo build --release -p ferro_driver` (in `$CARGO_TARGET_DIR`, when that is set).
 2. It generates a program of about 50 000 lines with `gen.py` and writes it to `bench/out/big.fe`. It runs `ferro check --timings` on that program 5 times, prints the median time of each compiler stage, and appends them as a row to `results.csv`.
 3. It times `ferro check` on every `examples/*.fe`, taking the median wall-clock time of 10 runs. It prints `PASS` or `FAIL` for each against the 50 ms budget. The script exits with 1 if any example takes 50 ms or more, or doesn't check.
 
@@ -33,7 +33,7 @@ The script does three things:
 - `&` and `&mut` parameters;
 - `Box` and `.clone()`.
 
-The constants in each module come from a random generator with a fixed seed, so the same arguments always give the same file. `main` calls every module and prints a checksum, so `ferro run bench/out/big.fe` works too, but compiling 50 000 lines of C takes a few minutes.
+The constants in each module come from a random generator with a fixed seed, so the same arguments always give the same file. `main` calls every module and prints a checksum, so `ferro run bench/out/big.fe` works too, but compiling all 50 000 lines to an executable takes a while (under a minute).
 
 The test harness runs `gen.py --lines 3000` and checks that the result compiles with no errors or warnings, builds, and runs. It skips that test if `python3` isn't on `PATH`.
 
@@ -44,7 +44,7 @@ The test harness runs `gen.py --lines 3000` and checks that the result compiles 
 | Column | Meaning |
 |---|---|
 | `date` | When the run finished, in UTC (ISO 8601) |
-| `commit` | The short commit SHA, with `+dirty` if the working tree had changes |
+| `commit` | The short commit SHA, with `+dirty` if the working tree had changes (other than to `results.csv`) |
 | `lines` | The number of lines in the generated program |
 | `parse_ms` … `drops_ms` | The median time of each stage that `ferro check` runs: parse, typecheck, lower, borrowck and drops |
 | `total_ms` | The median total of those stages |
