@@ -1,6 +1,6 @@
 use ferro_diag::Span;
 pub use ferro_sema::{
-    AdtDef, FloatTy, FmtPiece, IntTy, ParamId, StringMethod, Ty, TyCtx, TyKind, VecMethod,
+    AdtDef, FloatTy, FmtPiece, IntTy, ParamId, RcFn, StringMethod, Ty, TyCtx, TyKind, VecMethod,
 };
 pub use ferro_syntax::ast::{BinOp, UnOp};
 
@@ -17,7 +17,8 @@ pub struct BlockId(pub u32);
 pub enum Proj {
     /// The n-th field of a tuple or struct (in declaration order).
     Field(u32),
-    /// The value a reference points to, or the contents of a box.
+    /// The value a reference points to, or the contents of a box or an
+    /// `Rc`.
     Deref,
     /// Field `field` of variant `variant` of an enum. Only valid when the
     /// enum holds that variant.
@@ -120,7 +121,8 @@ pub enum Rvalue {
     /// The index of the variant an enum place holds, as a `u32`.
     Discriminant(Place),
     /// A copy of the value at the place, made by `.clone()`. The place is
-    /// only read. Boxes are copied with their contents.
+    /// only read. Boxes are copied with their contents; the copy of an
+    /// `Rc` is another handle to the same contents.
     Clone(Place),
     /// `Box.new(x)`: allocates a box and moves the operand into it.
     BoxNew(Operand),
@@ -193,6 +195,9 @@ pub enum Callee {
     /// or `&mut Vec[T]` as the method takes it; the method's arguments
     /// follow. A bad index panics at the call's location.
     Vec(VecMethod),
+    /// A function of `Rc`. `new` and `try_unwrap` take their argument by
+    /// value; `ptr_eq` and `count` take `&Rc[T]`s.
+    Rc(RcFn),
     /// `read_line()`: the next line of standard input as an
     /// `Option[String]`, without its line ending; `None` at the end of the
     /// input.
@@ -291,7 +296,9 @@ pub fn project_ty(tcx: &TyCtx, ty: Ty, p: Proj) -> Option<Ty> {
     match (tcx.kind(ty), p) {
         (TyKind::Tuple(elems), Proj::Field(i)) => elems.get(i as usize).copied(),
         (TyKind::Adt(id), Proj::Field(i)) => tcx.adt(*id).fields().get(i as usize).map(|f| f.ty),
-        (TyKind::Ref(_, inner) | TyKind::Box(inner), Proj::Deref) => Some(*inner),
+        (TyKind::Ref(_, inner) | TyKind::Box(inner) | TyKind::Rc(inner), Proj::Deref) => {
+            Some(*inner)
+        }
         (TyKind::Vec(elem), Proj::Index(_)) => Some(*elem),
         (TyKind::Adt(id), Proj::VariantField { variant, field }) => {
             let v = tcx.adt(*id).variants().get(variant as usize)?;

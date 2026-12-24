@@ -430,6 +430,48 @@ impl Validator<'_> {
         Ok(())
     }
 
+    /// A call of the `Rc` function `f`: its arguments, and a destination
+    /// for what it returns.
+    fn rc_call(&self, f: RcFn, args: &[Operand], dest_ty: Ty) -> Result<(), String> {
+        let tcx = &self.m.tcx;
+        let tys = args
+            .iter()
+            .map(|a| self.operand_ty(a))
+            .collect::<Result<Vec<Ty>, String>>()?;
+        let is_rc_ref = |ty: Ty| match tcx.pointee(ty) {
+            Some((rc, false)) => tcx.rc_inner(rc).is_some(),
+            _ => false,
+        };
+        let (args_ok, dest_ok) = match (f, tys.as_slice()) {
+            (RcFn::New, &[t]) => (true, tcx.rc_inner(dest_ty) == Some(t)),
+            (RcFn::TryUnwrap, &[rc]) => (
+                tcx.rc_inner(rc).is_some(),
+                tcx.builtin_enum_of(dest_ty) == Some(BuiltinEnum::Result)
+                    && tcx.builtin_payload(dest_ty, BuiltinEnum::OK) == tcx.rc_inner(rc)
+                    && tcx.builtin_payload(dest_ty, BuiltinEnum::ERR) == Some(rc),
+            ),
+            (RcFn::PtrEq, &[a, b]) => (is_rc_ref(a) && a == b, dest_ty == Ty::BOOL),
+            (RcFn::Count, &[r]) => (is_rc_ref(r), dest_ty == Ty::I64),
+            (RcFn::New | RcFn::TryUnwrap | RcFn::PtrEq | RcFn::Count, _) => (false, true),
+        };
+        if !args_ok {
+            let tys: Vec<String> = tys.iter().map(|t| self.ty_name(*t)).collect();
+            return Err(format!(
+                "call to `Rc.{}` with arguments ({})",
+                f.name(),
+                tys.join(", ")
+            ));
+        }
+        if !dest_ok {
+            return Err(format!(
+                "call to `Rc.{}` returns into a `{}`",
+                f.name(),
+                self.ty_name(dest_ty)
+            ));
+        }
+        Ok(())
+    }
+
     fn statement(&self, s: &Statement) -> Result<(), String> {
         let (place, rv) = match &s.kind {
             StatementKind::Assign(place, rv) => (place, rv),
@@ -607,6 +649,12 @@ impl Validator<'_> {
                             return Err(format!("call to `Vec.{}` has no return block", vm.name()));
                         }
                         self.vec_call(*vm, args, dest_ty)
+                    }
+                    Callee::Rc(f) => {
+                        if target.is_none() {
+                            return Err(format!("call to `Rc.{}` has no return block", f.name()));
+                        }
+                        self.rc_call(*f, args, dest_ty)
                     }
                     Callee::ReadLine | Callee::ReadFile => {
                         if target.is_none() {

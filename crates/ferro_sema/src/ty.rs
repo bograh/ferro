@@ -129,6 +129,9 @@ pub enum TyKind {
     /// `Vec[T]`: a growable list of `T`s on the heap, owned by the vector.
     /// Its elements are dropped, in order, when it is dropped.
     Vec(Ty),
+    /// `Rc[T]`: a handle to a `T` on the heap that other handles may
+    /// share. The `T` can't change, and is dropped with the last handle.
+    Rc(Ty),
     Never,
     Error,
 }
@@ -525,7 +528,7 @@ impl TyCtx {
     pub(crate) fn parts<'a>(&'a self, kind: &'a TyKind) -> &'a [Ty] {
         match kind {
             TyKind::Tuple(elems) => elems,
-            TyKind::Ref(_, inner) | TyKind::Box(inner) | TyKind::Vec(inner) => {
+            TyKind::Ref(_, inner) | TyKind::Box(inner) | TyKind::Vec(inner) | TyKind::Rc(inner) => {
                 std::slice::from_ref(inner)
             }
             TyKind::Adt(id) => match &self.adt(*id).generic {
@@ -702,6 +705,10 @@ impl TyCtx {
                 let inner = self.subst_inner(inner, map, done);
                 self.intern(TyKind::Vec(inner))
             }
+            TyKind::Rc(inner) => {
+                let inner = self.subst_inner(inner, map, done);
+                self.intern(TyKind::Rc(inner))
+            }
             TyKind::Tuple(elems) => {
                 let elems = self.subst_all(elems, map, done);
                 let new = self.intern(TyKind::Tuple(elems));
@@ -764,16 +771,11 @@ impl TyCtx {
     pub fn satisfies(&self, ty: Ty, b: Bound) -> bool {
         match b {
             Bound::Copy => self.is_copy(ty),
-            // Every type but a parameter can be cloned, for now. A copy of
-            // a reference needs nothing from what it points to.
-            Bound::Clone => {
-                self.pointee(ty).is_some()
-                    || self.parts_with_params(ty).into_iter().all(|t| {
-                        !matches!(self.kind(t), TyKind::Param(_))
-                            || self.declares(t, Bound::Clone)
-                            || self.declares(t, Bound::Copy)
-                    })
-            }
+            // Every type but a parameter can be cloned, for now.
+            Bound::Clone => self
+                .clone_params(ty)
+                .into_iter()
+                .all(|t| self.declares(t, Bound::Clone) || self.declares(t, Bound::Copy)),
             // The types that `==` compares.
             Bound::Eq => match self.kind(ty) {
                 TyKind::Int(_)
@@ -787,6 +789,7 @@ impl TyCtx {
                 | TyKind::Adt(_)
                 | TyKind::Ref(..)
                 | TyKind::Box(_)
+                | TyKind::Rc(_)
                 | TyKind::Vec(_)
                 | TyKind::Never
                 | TyKind::Error => false,
@@ -801,11 +804,41 @@ impl TyCtx {
                 | TyKind::Adt(_)
                 | TyKind::Ref(..)
                 | TyKind::Box(_)
+                | TyKind::Rc(_)
                 | TyKind::Vec(_)
                 | TyKind::Never
                 | TyKind::Error => false,
             },
         }
+    }
+
+    /// The type parameters in `ty` whose values a clone of a `ty` copies.
+    /// A copy of a reference or an `Rc` leaves alone what it points to.
+    fn clone_params(&self, ty: Ty) -> Vec<Ty> {
+        let mut params = vec![];
+        let mut seen = HashSet::new();
+        let mut todo = vec![ty];
+        while let Some(ty) = todo.pop() {
+            if !self.has_param(ty) || !seen.insert(ty) {
+                continue;
+            }
+            match self.kind(ty) {
+                TyKind::Param(_) => params.push(ty),
+                TyKind::Ref(..) | TyKind::Rc(_) => {}
+                kind @ (TyKind::Tuple(_) | TyKind::Adt(_) | TyKind::Box(_) | TyKind::Vec(_)) => {
+                    todo.extend(self.parts(kind))
+                }
+                TyKind::Int(_)
+                | TyKind::Float(_)
+                | TyKind::Bool
+                | TyKind::Char
+                | TyKind::Unit
+                | TyKind::String
+                | TyKind::Never
+                | TyKind::Error => {}
+            }
+        }
+        params
     }
 
     /// True if `ty` is a parameter declared with the bound `b`.
@@ -905,16 +938,25 @@ impl TyCtx {
         }
     }
 
+    /// For `Rc[T]`, the contents type `T`; otherwise `None`.
+    pub fn rc_inner(&self, ty: Ty) -> Option<Ty> {
+        match self.kind(ty) {
+            TyKind::Rc(inner) => Some(*inner),
+            _ => None,
+        }
+    }
+
     /// What `*v` is for a value `v` of type `ty`: the pointee of a
-    /// reference or the contents of a box.
+    /// reference or the contents of a box or an `Rc`.
     pub fn deref_target(&self, ty: Ty) -> Option<Ty> {
         self.pointee(ty)
             .map(|(t, _)| t)
             .or_else(|| self.box_inner(ty))
+            .or_else(|| self.rc_inner(ty))
     }
 
-    /// `ty` with every level of reference and box removed: field access
-    /// and method calls look through any number of both.
+    /// `ty` with every level of reference, box and `Rc` removed: field
+    /// access and method calls look through any number of them.
     pub fn auto_deref(&self, mut ty: Ty) -> Ty {
         while let Some(inner) = self.deref_target(ty) {
             ty = inner;
@@ -922,8 +964,8 @@ impl TyCtx {
         ty
     }
 
-    /// `ty` with every level of reference removed, but not boxes:
-    /// patterns and `.clone()` look through references only.
+    /// `ty` with every level of reference removed, but not boxes or
+    /// `Rc`s: patterns and `.clone()` look through references only.
     pub fn strip_refs(&self, mut ty: Ty) -> Ty {
         while let Some((inner, _)) = self.pointee(ty) {
             ty = inner;
@@ -934,7 +976,8 @@ impl TyCtx {
     /// Whether a place reached by auto-deref through `ty` may be mutated:
     /// `None` if `ty` goes through no reference (the place's root variable
     /// decides, also through boxes), otherwise true only if every
-    /// reference on the way is `&mut`.
+    /// reference on the way is `&mut`. The contents of an `Rc` may have
+    /// other handles, so an `Rc` counts as a `&`.
     pub fn deref_mutability(&self, mut ty: Ty) -> Option<bool> {
         let mut result = None;
         loop {
@@ -943,6 +986,8 @@ impl TyCtx {
                 ty = inner;
             } else if let Some(inner) = self.box_inner(ty) {
                 ty = inner;
+            } else if self.rc_inner(ty).is_some() {
+                return Some(false);
             } else {
                 return result;
             }
@@ -958,8 +1003,8 @@ impl TyCtx {
     }
 
     /// True if dropping a value of type `ty` must free memory: a box, a
-    /// string or a vector, or a tuple, struct or enum that holds one
-    /// anywhere. A parameter counts too, unless it is `Copy`.
+    /// string, a vector or an `Rc`, or a tuple, struct or enum that holds
+    /// one anywhere. A parameter counts too, unless it is `Copy`.
     pub fn needs_drop(&self, ty: Ty) -> bool {
         if let Some(known) = self.info(ty).needs_drop.get() {
             return known;
@@ -986,12 +1031,12 @@ impl TyCtx {
             return known;
         }
         match self.kind(ty) {
-            TyKind::Box(_) | TyKind::String | TyKind::Vec(_) => true,
+            TyKind::Box(_) | TyKind::String | TyKind::Vec(_) | TyKind::Rc(_) => true,
             TyKind::Param(_) => !self.is_copy(ty),
             // A type seen before either needs no drop (otherwise the
             // search would have stopped there) or is being looked at: a
-            // type that contains itself does so through a box or a vector,
-            // which answers the question on its own.
+            // type that contains itself does so through a box, a vector or
+            // an `Rc`, which answers the question on its own.
             TyKind::Tuple(elems) => {
                 seen.insert(ty) && elems.iter().any(|t| self.find_drop(*t, seen))
             }
@@ -1036,8 +1081,9 @@ impl TyCtx {
 
     /// True for types whose values are copied rather than moved: scalars,
     /// `()`, references, parameters bounded by `Copy`, and tuples made only
-    /// of such types. Structs, enums, boxes, strings, vectors and other
-    /// parameters are moved.
+    /// of such types. Structs, enums, boxes, strings, vectors, `Rc`s and
+    /// other parameters are moved: copying an `Rc` has to count the new
+    /// handle.
     pub fn is_copy(&self, ty: Ty) -> bool {
         match self.kind(ty) {
             TyKind::Int(_)
@@ -1050,7 +1096,9 @@ impl TyCtx {
             | TyKind::Ref(..) => true,
             TyKind::Tuple(elems) => elems.iter().all(|t| self.is_copy(*t)),
             TyKind::Param(_) => self.declares(ty, Bound::Copy),
-            TyKind::Adt(_) | TyKind::Box(_) | TyKind::String | TyKind::Vec(_) => false,
+            TyKind::Adt(_) | TyKind::Box(_) | TyKind::String | TyKind::Vec(_) | TyKind::Rc(_) => {
+                false
+            }
         }
     }
 
@@ -1126,6 +1174,7 @@ impl TyCtx {
             TyKind::Box(_) => ("Box[", "]"),
             TyKind::String => ("String", ""),
             TyKind::Vec(_) => ("Vec[", "]"),
+            TyKind::Rc(_) => ("Rc[", "]"),
             TyKind::Never => ("!", ""),
             TyKind::Error => ("{error}", ""),
         };
@@ -1199,6 +1248,44 @@ mod tests {
         assert!(!tcx.is_copy(b) && !tcx.is_copy(t));
         assert!(tcx.needs_drop(t) && tcx.needs_drop(bb) && !tcx.needs_drop(r));
         assert!(!tcx.needs_drop(Ty::I64));
+    }
+
+    #[test]
+    fn rcs_share_what_they_hold() {
+        let mut tcx = TyCtx::new();
+        let rc = tcx.intern(TyKind::Rc(Ty::I64));
+        assert_eq!(tcx.display(rc), "Rc[i64]");
+        assert_eq!((tcx.rc_inner(rc), tcx.box_inner(rc)), (Some(Ty::I64), None));
+        assert!(!tcx.is_copy(rc) && tcx.needs_drop(rc) && !tcx.has_empty_value(rc));
+        // `&mut` around an `Rc` or inside one doesn't open it.
+        let r = tcx.intern(TyKind::Ref(true, rc));
+        let boxed = tcx.intern(TyKind::Box(rc));
+        let deep = tcx.intern(TyKind::Rc(boxed));
+        for ty in [rc, r, boxed, deep] {
+            assert_eq!(tcx.auto_deref(ty), Ty::I64);
+            assert_eq!(tcx.deref_mutability(ty), Some(false));
+        }
+        assert_eq!(tcx.strip_refs(r), rc);
+        assert!(!tcx.satisfies(rc, Bound::Copy) && !tcx.satisfies(rc, Bound::Eq));
+        assert!(!tcx.satisfies(rc, Bound::Ord));
+        let to_ref = tcx.intern(TyKind::Ref(false, Ty::I64));
+        let rc_ref = tcx.intern(TyKind::Rc(to_ref));
+        assert!(tcx.contains_ref(rc_ref) && !tcx.contains_ref(rc));
+
+        // `Rc[T]` can be cloned whatever `T` is, `Vec[T]` can't.
+        let p = tcx.add_param(ParamDef {
+            name: "T".into(),
+            span: Span::default(),
+            bounds: vec![],
+        });
+        let t = tcx.param_ty(p);
+        let rc_t = tcx.intern(TyKind::Rc(t));
+        let vec_t = tcx.intern(TyKind::Vec(t));
+        assert!(tcx.satisfies(rc_t, Bound::Clone) && !tcx.satisfies(vec_t, Bound::Clone));
+        let pair = tcx.intern(TyKind::Tuple(vec![rc_t, Ty::I64]));
+        assert!(tcx.satisfies(pair, Bound::Clone));
+        assert!(tcx.has_param(rc_t) && tcx.needs_drop(rc_t));
+        assert_eq!(tcx.subst(rc_t, &HashMap::from([(p, Ty::I64)])), rc);
     }
 
     /// `T{n} { a: T{n-1}, b: T{n-1} }` has 2^n paths to `T0`; whether it

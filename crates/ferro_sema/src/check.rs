@@ -148,7 +148,7 @@ impl Checker<'_> {
                 }
             },
             &TypeExprKind::Named(sym) => {
-                let Some(g) = Generic::named(self.name(sym)) else {
+                let Some(g) = self.generic_named(sym) else {
                     return self.resolve_type_name(sym, t.span);
                 };
                 let msg = format!(
@@ -164,7 +164,7 @@ impl Checker<'_> {
                 Ty::ERROR
             }
             TypeExprKind::Generic(name, args) => {
-                let Some(g) = Generic::named(self.name(name.sym)) else {
+                let Some(g) = self.generic_named(name.sym) else {
                     let ty = self.resolve_type_name(name.sym, name.span);
                     for a in args {
                         self.resolve_type(a);
@@ -200,6 +200,7 @@ impl Checker<'_> {
                 match g {
                     Generic::Box => self.t.tcx.intern(TyKind::Box(args[0])),
                     Generic::Vec => self.t.tcx.intern(TyKind::Vec(args[0])),
+                    Generic::Rc => self.t.tcx.intern(TyKind::Rc(args[0])),
                     Generic::Option => self.t.tcx.option(args[0]),
                     Generic::Result => self.t.tcx.result(args[0], args[1]),
                 }
@@ -249,7 +250,7 @@ impl Checker<'_> {
                 Item::Enum(en) => (en.name, AdtKind::Enum(vec![])),
                 Item::Fn(_) | Item::Impl(_) => continue,
             };
-            if is_builtin_type_name(self.name(name.sym)) {
+            if is_reserved_type_name(self.name(name.sym)) {
                 let msg = format!("the name `{}` is a built-in type", self.name(name.sym));
                 self.err(
                     Diagnostic::error("E0212", msg)
@@ -679,9 +680,15 @@ fn fits(found: Ty, expected: Ty) -> bool {
 }
 
 /// True for the names of built-in types: the scalars, `String`, `Box`,
-/// `Vec`, `Option` and `Result`.
+/// `Vec`, `Rc`, `Option` and `Result`.
 pub(crate) fn is_builtin_type_name(name: &str) -> bool {
     plain_builtin_type(name).is_some() || Generic::named(name).is_some()
+}
+
+/// True for the names of built-in types that a program can't give to a
+/// type of its own (E0212).
+fn is_reserved_type_name(name: &str) -> bool {
+    plain_builtin_type(name).is_some() || Generic::named(name).is_some_and(|g| g.is_reserved())
 }
 
 /// The built-in types that take no type arguments, by name: the scalars
@@ -698,6 +705,7 @@ fn plain_builtin_type(name: &str) -> Option<Ty> {
 pub(crate) enum Generic {
     Box,
     Vec,
+    Rc,
     Option,
     Result,
 }
@@ -711,10 +719,21 @@ impl Generic {
         }
     }
 
+    /// Whether a program can't have a type of its own with this name.
+    /// Programs from before `Rc` existed may have one called `Rc`, so it
+    /// gives way (see `Checker::generic_named`).
+    pub(crate) fn is_reserved(self) -> bool {
+        match self {
+            Generic::Box | Generic::Vec | Generic::Option | Generic::Result => true,
+            Generic::Rc => false,
+        }
+    }
+
     pub(crate) fn named(name: &str) -> Option<Generic> {
         Some(match name {
             "Box" => Generic::Box,
             "Vec" => Generic::Vec,
+            "Rc" => Generic::Rc,
             "Option" => Generic::Option,
             "Result" => Generic::Result,
             _ => return None,
@@ -725,6 +744,7 @@ impl Generic {
         match self {
             Generic::Box => "Box",
             Generic::Vec => "Vec",
+            Generic::Rc => "Rc",
             Generic::Option => "Option",
             Generic::Result => "Result",
         }
@@ -732,7 +752,7 @@ impl Generic {
 
     fn arity(self) -> usize {
         match self {
-            Generic::Box | Generic::Vec | Generic::Option => 1,
+            Generic::Box | Generic::Vec | Generic::Rc | Generic::Option => 1,
             Generic::Result => 2,
         }
     }
@@ -741,6 +761,7 @@ impl Generic {
         match self {
             Generic::Box => "say what the box holds, e.g. `Box[int]`",
             Generic::Vec => "say what the vector holds, e.g. `Vec[int]`",
+            Generic::Rc => "say what the `Rc` holds, e.g. `Rc[int]`",
             Generic::Option => "say what it may hold, e.g. `Option[int]`",
             Generic::Result => "name the value type and the error type, e.g. `Result[int, bool]`",
         }
@@ -752,6 +773,7 @@ impl Generic {
         match self {
             Generic::Box => "a box",
             Generic::Vec => "a `Vec`",
+            Generic::Rc => "an `Rc`",
             Generic::Option => "an `Option`",
             Generic::Result => "a `Result`",
         }

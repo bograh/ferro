@@ -16,7 +16,7 @@ use ferro_syntax::ast::*;
 
 use crate::check::{Checker, Generic};
 use crate::expr::PlaceMut;
-use crate::{ArgUse, BuiltinEnum, LocalId, Res, Ty, TyKind};
+use crate::{ArgUse, BuiltinEnum, LocalId, MethodRes, RcFn, Res, Ty, TyKind};
 
 /// Where a type is written, for the E0310 checks.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,7 +69,7 @@ impl Checker<'_> {
                 ok
             }
             TypeExprKind::Generic(name, args) => {
-                let what = match Generic::named(self.name(name.sym)) {
+                let what = match self.generic_named(name.sym) {
                     Some(g) => format!("{} can't hold a reference", g.a_value()),
                     None => "a type argument can't be a reference".to_string(),
                 };
@@ -159,13 +159,16 @@ impl Checker<'_> {
             }
             ExprKind::MethodCall(recv, _, args) => {
                 let how = self.method_args(e);
+                if self.t.method.get(&e) == Some(&MethodRes::Rc(RcFn::New)) {
+                    return self.escapes_in_elems(args, "an `Rc` can't hold a reference", "this");
+                }
                 self.escapes_in(*recv, false) | self.escapes_in_all(args, how.allows_refs())
             }
             ExprKind::Tuple(elems) => {
-                self.escapes_in_elems(elems, "a tuple can't hold a reference")
+                self.escapes_in_elems(elems, "a tuple can't hold a reference", "this element")
             }
             ExprKind::VecLit(elems) => {
-                self.escapes_in_elems(elems, "a `Vec` can't hold a reference")
+                self.escapes_in_elems(elems, "a `Vec` can't hold a reference", "this element")
             }
             ExprKind::StructLit(_, fields) => fields
                 .iter()
@@ -255,16 +258,16 @@ impl Checker<'_> {
         reported
     }
 
-    /// The elements of a tuple or a vector literal, which must not hold
-    /// references (E0310 with message `msg`). Returns true if it reported
-    /// an error.
-    fn escapes_in_elems(&mut self, elems: &[ExprId], msg: &str) -> bool {
+    /// The elements of a tuple or a vector literal, or the contents of a
+    /// new `Rc`, which must not hold references (E0310 with message `msg`,
+    /// which calls each `one`). Returns true if it reported an error.
+    fn escapes_in_elems(&mut self, elems: &[ExprId], msg: &str, one: &str) -> bool {
         let mut reported = false;
         for &el in elems {
             if self.escapes_in(el, false) {
                 reported = true;
             } else if self.t.tcx.contains_ref(self.t.ty(el)) {
-                let label = format!("this element is a `{}`", self.ty_name(self.t.ty(el)));
+                let label = format!("{one} is a `{}`", self.ty_name(self.t.ty(el)));
                 let span = self.span(el);
                 self.err(
                     Diagnostic::error("E0310", msg.to_string())
@@ -457,7 +460,9 @@ impl MoveCheck<'_, '_> {
                 .hint(hint)
             }
             ExprKind::Field(base, _) | ExprKind::TupleField(base, _, _) | ExprKind::Deref(base) => {
-                if self.through_ref(e) {
+                if let Some(rc) = self.cx.around_rc(e) {
+                    self.cx.move_out_of_rc(e, rc, suggest_ref_match)
+                } else if self.through_ref(e) {
                     let msg = format!("cannot move out of `{text}`, which is behind a reference");
                     let behind_mut =
                         matches!(self.cx.place_mutability(e), PlaceMut::BehindRef(true));
@@ -539,7 +544,8 @@ impl MoveCheck<'_, '_> {
 
     /// Whether the place `e` is reached through a reference (`*r`, or a
     /// field reached by auto-deref). Boxes are owned, so going through
-    /// one doesn't count.
+    /// one doesn't count. An `Rc` counts, but see `around_rc` for the
+    /// message.
     fn through_ref(&self, e: ExprId) -> bool {
         match &self.cx.m.expr(e).kind {
             ExprKind::Field(base, _)
@@ -549,7 +555,8 @@ impl MoveCheck<'_, '_> {
                 tcx.deref_mutability(self.cx.t.ty(*base)).is_some() || self.through_ref(*base)
             }
             ExprKind::Deref(base) => {
-                self.cx.t.tcx.pointee(self.cx.t.ty(*base)).is_some() || self.through_ref(*base)
+                let (tcx, ty) = (&self.cx.t.tcx, self.cx.t.ty(*base));
+                tcx.pointee(ty).is_some() || tcx.rc_inner(ty).is_some() || self.through_ref(*base)
             }
             _ => false,
         }
@@ -715,8 +722,9 @@ impl MoveCheck<'_, '_> {
     }
 
     /// The receiver of a method that takes `self` by value is moved. A
-    /// receiver that is a reference would be moved out of (E0305), and
-    /// one that is a box would have its contents moved out (E0306).
+    /// receiver that is a reference or an `Rc` would be moved out of
+    /// (E0305), and one that is a box would have its contents moved out
+    /// (E0306).
     fn by_value_receiver(&mut self, recv: ExprId, method: Ident) {
         let tcx = &self.cx.t.tcx;
         let recv_ty = self.cx.t.ty(recv);
@@ -730,7 +738,9 @@ impl MoveCheck<'_, '_> {
         let label = format!("`{method}` takes `self` by value");
         let span = self.cx.span(recv);
         let temporary = !self.rooted_in_variable(recv);
-        let d = if temporary && behind_ref {
+        let d = if self.cx.around_rc_deref(recv).is_some() {
+            self.cx.by_value_in_rc(recv, &method)
+        } else if temporary && behind_ref {
             Diagnostic::error(
                 "E0305",
                 "cannot move a value out from behind a temporary reference",

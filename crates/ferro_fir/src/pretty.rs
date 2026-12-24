@@ -154,6 +154,7 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
                     Callee::MemTake => "std.mem.take".to_string(),
                     Callee::String(sm) => format!("String.{}", sm.name()),
                     Callee::Vec(vm) => format!("Vec.{}", vm.name()),
+                    Callee::Rc(f) => format!("Rc.{}", f.name()),
                     Callee::ReadLine => "read_line".to_string(),
                     Callee::ReadFile => "read_file".to_string(),
                 };

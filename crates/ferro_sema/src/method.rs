@@ -1,7 +1,7 @@
 //! Method calls: `x.m(args)`, and the calls that are written like them:
 //! associated functions (`Point.new()`, `Box.new(x)`) and the functions
 //! of `std` (`std.mem.swap(&mut a, &mut b)`). The methods of the built-in
-//! types are in `string`, `vec` and `option`.
+//! types are in `string`, `vec`, `option` and `rc`.
 
 use ferro_diag::Diagnostic;
 use ferro_syntax::Symbol;
@@ -61,6 +61,10 @@ impl Checker<'_> {
             self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
             return self.vec_assoc_call(e, name, args, expected);
         }
+        if self.is_rc_name(recv) {
+            self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
+            return self.rc_call(e, name, args, expected);
+        }
         if let Some(owner) = self.type_name_expr(recv) {
             // On an enum, a name that isn't an associated function is a
             // variant (and E0234 if it doesn't exist either).
@@ -80,10 +84,11 @@ impl Checker<'_> {
         }
         let method = self.name(name.sym).to_string();
         let self_ty = self.t.tcx.auto_deref(recv_ty);
-        // A box is cloned as a whole, with its contents, as in Rust.
+        // A box is cloned as a whole, with its contents, as in Rust. The
+        // clone of an `Rc` is another handle.
         let clone_ty = self.t.tcx.strip_refs(recv_ty);
-        let clones_box = method == "clone" && self.t.tcx.box_inner(clone_ty).is_some();
-        if !clones_box && let Some(&id) = self.methods.get(&(self_ty, name.sym)) {
+        let clones_owner = method == "clone" && self.is_opaque_owner(clone_ty);
+        if !clones_owner && let Some(&id) = self.methods.get(&(self_ty, name.sym)) {
             let info = self.t.fn_info(id).clone();
             let Some(receiver) = info.receiver else {
                 self.check_args_only(args);
@@ -108,6 +113,9 @@ impl Checker<'_> {
             self.check_call_args(e, "method `clone`", &[], args);
             self.t.method.insert(e, MethodRes::Clone);
             return clone_ty;
+        }
+        if self.rc_fn_as_method(recv, name, args) {
+            return Ty::ERROR;
         }
         if let Some(target) = method
             .strip_prefix("as_")
@@ -417,14 +425,16 @@ impl Checker<'_> {
             // `(*q).shift()` with `q: &&mut Point` reborrows `**q`, which
             // is behind the outer `&`.
             if !mutable || self.behind_shared(recv) {
+                let why = self.read_only(recv, true);
                 let msg = format!(
-                    "cannot borrow `*{}` as mutable, as it is behind a `&` reference",
-                    self.place_text(recv)
+                    "cannot borrow `*{}` as mutable, as it is {}",
+                    self.place_text(recv),
+                    why.place
                 );
                 self.err(
                     Diagnostic::error("E0302", msg)
-                        .primary(span, "behind a `&` reference")
-                        .hint(self.behind_ref_hint(recv)),
+                        .primary(span, why.place)
+                        .hint(why.hint),
                 );
             }
             return;
@@ -451,14 +461,16 @@ impl Checker<'_> {
                 );
             }
             PlaceMut::BehindRef(false) => {
+                let why = self.read_only(recv, false);
                 let msg = format!(
-                    "cannot borrow `{}` as mutable, as it is behind a `&` reference",
-                    self.place_text(recv)
+                    "cannot borrow `{}` as mutable, as it is {}",
+                    self.place_text(recv),
+                    why.place
                 );
                 self.err(
                     Diagnostic::error("E0302", msg)
-                        .primary(span, "behind a `&` reference")
-                        .hint(self.behind_ref_hint(recv)),
+                        .primary(span, why.place)
+                        .hint(why.hint),
                 );
             }
             // Temporaries, `var`s and places behind `&mut` are fine.

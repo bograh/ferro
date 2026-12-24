@@ -96,6 +96,9 @@ impl Checker<'_> {
         if self.t.tcx.pointee(ty).is_some() {
             let vec_ty = self.t.tcx.auto_deref(ty);
             if let Some(elem) = self.t.tcx.vec_elem(vec_ty) {
+                if self.mut_loop_over_rc(e) {
+                    return Ty::ERROR;
+                }
                 let mutable = self.t.tcx.deref_mutability(ty) == Some(true);
                 self.t.tcx.intern(TyKind::Ref(false, vec_ty));
                 return self.t.tcx.intern(TyKind::Ref(mutable, elem));
@@ -117,7 +120,9 @@ impl Checker<'_> {
         };
         let text = self.is_place_form(place).then(|| self.place_text(place));
         let d = if self.t.tcx.vec_elem(inner).is_some() {
+            let in_rc = self.around_rc_deref(place).is_some();
             let hint = match &text {
+                Some(v) if in_rc => format!("iterate over `&{v}`"),
                 Some(v) => format!("iterate over `&{v}` or `&mut {v}`"),
                 None => "iterate over a reference to the vector: `&v` or `&mut v`".to_string(),
             };
