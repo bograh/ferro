@@ -1,0 +1,66 @@
+// Integers and indexing: the fannkuch pancake-flipping puzzle.
+fn flips(perm: &Vec[int], scratch: &mut Vec[int], n: int) -> int {
+    for i in 0..n {
+        scratch[i] = perm[i]
+    }
+    var count = 0
+    while scratch[0] != 0 {
+        var lo = 0
+        var hi = scratch[0]
+        while lo < hi {
+            let t = scratch[lo]
+            scratch[lo] = scratch[hi]
+            scratch[hi] = t
+            lo += 1
+            hi -= 1
+        }
+        count += 1
+    }
+    count
+}
+
+fn main() {
+    let n = 10
+    var perm: Vec[int] = Vec.new()
+    var scratch: Vec[int] = Vec.new()
+    var counts: Vec[int] = Vec.new()
+    for i in 0..n {
+        perm.push(i)
+        scratch.push(0)
+        counts.push(0)
+    }
+    var most = 0
+    var checksum = 0
+    var index = 0
+    loop {
+        let f = flips(&perm, &mut scratch, n)
+        if f > most {
+            most = f
+        }
+        if index % 2 == 0 {
+            checksum += f
+        } else {
+            checksum -= f
+        }
+        index += 1
+        // The next permutation: rotate longer and longer prefixes.
+        var r = 1
+        while r < n {
+            let first = perm[0]
+            for i in 0..r {
+                perm[i] = perm[i + 1]
+            }
+            perm[r] = first
+            counts[r] += 1
+            if counts[r] <= r {
+                break
+            }
+            counts[r] = 0
+            r += 1
+        }
+        if r == n {
+            break
+        }
+    }
+    println("{} {}", checksum, most)
+}

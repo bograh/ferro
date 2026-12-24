@@ -1,0 +1,36 @@
+// Allocation: builds, walks and frees many small binary trees.
+type Tree struct {
+    left: Option[Box[Tree]]
+    right: Option[Box[Tree]]
+}
+
+fn build(depth: int) -> Tree {
+    if depth == 0 {
+        return Tree { left: None, right: None }
+    }
+    Tree {
+        left: Some(Box.new(build(depth - 1))),
+        right: Some(Box.new(build(depth - 1))),
+    }
+}
+
+fn count(t: &Tree) -> int {
+    var n = 1
+    if let Some(l) = &t.left {
+        n += count(l)
+    }
+    if let Some(r) = &t.right {
+        n += count(r)
+    }
+    n
+}
+
+fn main() {
+    let keep = build(18)
+    var total = 0
+    for _ in 0..2000 {
+        let t = build(10)
+        total += count(&t)
+    }
+    println("{} {}", total, count(&keep))
+}

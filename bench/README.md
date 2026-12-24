@@ -50,3 +50,19 @@ The test harness runs `gen.py --lines 3000` and checks that the result compiles 
 | `total_ms` | The median total of those stages |
 
 The results are tracked over time to spot regressions. They don't fail CI, because timings depend on the machine ([spec §5.5](../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md)). Only the 50 ms check on the examples gives the script a failing exit status.
+
+## Comparing with Go and Rust
+
+`compare/` holds five programs written the same way in Ferro, Go and Rust, and a generator for one large program in each language. This needs `go` and `rustc` on `PATH`, and takes about two minutes:
+
+```console
+$ python3 bench/compare/run.py
+```
+
+It checks that the three versions of each program print the same thing, times them, times debug and optimized builds of the large program, and writes the medians to `web/src/data/benchmarks.json`. The [benchmarks page](../web/src/content/docs/docs/benchmarks.mdx) shows those numbers and explains the method. Leave the machine idle while it runs.
+
+| Option | Meaning |
+|---|---|
+| `--runs N` | Run each program `N` times instead of 15. |
+| `--builds N` | Run each build `N` times instead of 5. |
+| `--no-record` | Print the results without writing the file. |

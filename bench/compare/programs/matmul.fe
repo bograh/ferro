@@ -1,0 +1,40 @@
+// Nested vectors: multiplies two square matrices of floats.
+fn matrix(n: int, seed: int) -> Vec[Vec[f64]] {
+    var m: Vec[Vec[f64]] = Vec.new()
+    for i in 0..n {
+        var row: Vec[f64] = Vec.new()
+        for j in 0..n {
+            row.push(((i * seed + j) % 10).as_f64())
+        }
+        m.push(row)
+    }
+    m
+}
+
+fn multiply(a: &Vec[Vec[f64]], b: &Vec[Vec[f64]], n: int) -> Vec[Vec[f64]] {
+    var c: Vec[Vec[f64]] = Vec.new()
+    for i in 0..n {
+        var row: Vec[f64] = Vec.new()
+        for j in 0..n {
+            var sum = 0.0
+            for k in 0..n {
+                sum += a[i][k] * b[k][j]
+            }
+            row.push(sum)
+        }
+        c.push(row)
+    }
+    c
+}
+
+fn main() {
+    let n = 450
+    let a = matrix(n, 3)
+    let b = matrix(n, 7)
+    let c = multiply(&a, &b, n)
+    var trace = 0.0
+    for i in 0..n {
+        trace += c[i][i]
+    }
+    println("{}", trace.as_int())
+}
