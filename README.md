@@ -54,4 +54,4 @@ The [language guide](web/src/content/docs/docs/index.md) covers every feature, a
    hello, 42
    ```
 
-To use a C compiler other than the default, set `$CC` or pass `--cc=<path>`. To run the compiler's test suite, use `cargo test --workspace`.
+To use a C compiler other than the default, set `$CC` or pass `--cc=<path>`. To run the compiler's test suite, use `cargo test --workspace`. [CI](.github/workflows/ci.yml) runs it with gcc, tcc and clang on every pull request, along with `cargo fmt`, `cargo clippy`, a build with Rust 1.88 and a build of the website.
