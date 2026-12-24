@@ -225,15 +225,48 @@ fn const_ptr_param(m: &FirModule, ty: Ty) -> String {
     }
 }
 
-/// Emits the C definitions of all compound types and the generated
-/// functions of all types.
-pub(crate) fn emit_types(m: &FirModule, out: &mut String) {
-    let order = compound_types_in_order(m);
-    for &ty in &order {
+/// The types of a program that need something generated for them.
+pub(crate) struct GenTypes {
+    /// Every compound type, each after the types it contains. They have
+    /// a C definition and a `{:?}` printer.
+    compound: Vec<Ty>,
+    boxes: Vec<Ty>,
+    /// Types with a clone function: `compound`, then `boxes`.
+    cloned: Vec<Ty>,
+    /// The types of `cloned` with a drop function.
+    dropped: Vec<Ty>,
+}
+
+impl GenTypes {
+    pub(crate) fn new(m: &FirModule) -> GenTypes {
+        let compound = compound_types_in_order(m);
+        let boxes: Vec<Ty> = m
+            .tcx
+            .all()
+            .filter(|&ty| matches!(m.tcx.kind(ty), TyKind::Box(_)))
+            .collect();
+        let cloned: Vec<Ty> = compound.iter().chain(&boxes).copied().collect();
+        let dropped = cloned
+            .iter()
+            .copied()
+            .filter(|&ty| m.tcx.needs_drop(ty))
+            .collect();
+        GenTypes {
+            compound,
+            boxes,
+            cloned,
+            dropped,
+        }
+    }
+}
+
+/// Emits the C definitions of all compound types.
+pub(crate) fn emit_types(m: &FirModule, types: &GenTypes, out: &mut String) {
+    for &ty in &types.compound {
         let name = c_type(m, ty);
         let _ = writeln!(out, "typedef struct {name} {name};");
     }
-    for &ty in &order {
+    for &ty in &types.compound {
         let name = c_type(m, ty);
         let _ = writeln!(out, "struct {name} {{");
         if let Some(elem) = m.tcx.vec_elem(ty) {
@@ -258,22 +291,16 @@ pub(crate) fn emit_types(m: &FirModule, out: &mut String) {
         }
         let _ = writeln!(out, "}};");
     }
-    let boxes: Vec<Ty> = m
-        .tcx
-        .all()
-        .filter(|&ty| matches!(m.tcx.kind(ty), TyKind::Box(_)))
-        .collect();
-    for &ty in &boxes {
-        emit_box_fns(m, ty, out);
+    if !types.compound.is_empty() {
+        out.push('\n');
     }
-    let cloned: Vec<Ty> = order.iter().chain(&boxes).copied().collect();
-    let dropped: Vec<Ty> = cloned
-        .iter()
-        .copied()
-        .filter(|&ty| m.tcx.needs_drop(ty))
-        .collect();
-    // Prototypes first: the functions of recursive types call each other.
-    for &ty in &order {
+}
+
+/// Emits prototypes of the printers, clone functions and drop functions,
+/// which call each other for recursive types. The functions of boxes and
+/// vectors need none: nothing before their definitions calls them.
+pub(crate) fn emit_helper_prototypes(m: &FirModule, types: &GenTypes, out: &mut String) {
+    for &ty in &types.compound {
         let _ = writeln!(
             out,
             "static void {}(FILE *f, {} v);",
@@ -281,7 +308,7 @@ pub(crate) fn emit_types(m: &FirModule, out: &mut String) {
             c_type(m, ty)
         );
     }
-    for &ty in &cloned {
+    for &ty in &types.cloned {
         let _ = writeln!(
             out,
             "static {} {}({});",
@@ -290,24 +317,31 @@ pub(crate) fn emit_types(m: &FirModule, out: &mut String) {
             const_ptr_param(m, ty)
         );
     }
-    for &ty in &dropped {
+    for &ty in &types.dropped {
         let _ = writeln!(out, "static void {}({} *p);", drop_fn(m, ty), c_type(m, ty));
     }
-    for &ty in &order {
+}
+
+/// Emits the generated functions of all types.
+pub(crate) fn emit_helpers(m: &FirModule, types: &GenTypes, out: &mut String) {
+    for &ty in &types.boxes {
+        emit_box_fns(m, ty, out);
+    }
+    for &ty in &types.compound {
         if m.tcx.vec_elem(ty).is_some() {
             emit_vec_fns(m, ty, out);
         }
     }
-    for &ty in &order {
+    for &ty in &types.compound {
         emit_debug_fn(m, ty, out);
     }
-    for &ty in &cloned {
+    for &ty in &types.cloned {
         emit_clone_fn(m, ty, out);
     }
-    for &ty in &dropped {
+    for &ty in &types.dropped {
         emit_drop_fn(m, ty, out);
     }
-    if !order.is_empty() || !boxes.is_empty() {
+    if !types.cloned.is_empty() {
         out.push('\n');
     }
 }
