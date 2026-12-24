@@ -418,6 +418,7 @@ mod tests {
             name: "f".into(),
             symbol: "f_f".into(),
             generics: vec![],
+            type_args: vec![],
             param_count: 0,
             ret_ty: Ty::UNIT,
             locals: vec![LocalDecl {

@@ -105,7 +105,7 @@ impl<'a> FnLowerer<'a> {
                     ExprKind::Ref(_, a) => self.deref_place_of(a),
                     _ => self.deref_place_of(e),
                 };
-                let tcx = &self.t.tcx;
+                let tcx = &self.tcx;
                 let target_ty = self.t.ty(e);
                 let vec_ty = tcx.auto_deref(target_ty);
                 let elem = tcx.vec_elem(vec_ty).expect("sema checked the target");

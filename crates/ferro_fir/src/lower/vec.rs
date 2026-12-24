@@ -18,7 +18,7 @@ impl<'a> FnLowerer<'a> {
         args: &[ExprId],
         span: Span,
     ) {
-        let vec_ty = self.t.tcx.auto_deref(self.t.ty(recv));
+        let vec_ty = self.tcx.auto_deref(self.t.ty(recv));
         let mutable = m.receiver() == ReceiverKind::RefMut;
         let param = self
             .t

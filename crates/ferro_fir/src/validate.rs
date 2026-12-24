@@ -1,6 +1,12 @@
 //! Structural and type checks over lowered FIR. A failure here is always a
-//! compiler bug: the driver runs `validate` after lowering in debug builds
-//! of `ferro`, and the FIR tests run it on everything they lower.
+//! compiler bug: the driver runs `validate` after lowering, and again after
+//! specialization, in debug builds of `ferro`, and the FIR tests run it on
+//! everything they lower.
+//!
+//! A function may use only its own type parameters. So specialized FIR,
+//! where no function has any, passes only if no parameter is left in it.
+
+use std::cell::RefCell;
 
 use ferro_sema::BuiltinEnum;
 use ferro_syntax::ast::ReceiverKind;
@@ -13,10 +19,12 @@ pub fn validate(m: &FirModule) -> Result<(), String> {
     if m.main >= m.fns.len() {
         return Err(format!("main index {} out of range", m.main));
     }
+    let subst_tcx = m.has_generics().then(|| RefCell::new(m.tcx.clone()));
     for f in &m.fns {
-        Validator { m, f }
+        let subst_tcx = subst_tcx.as_ref();
+        Validator { m, f, subst_tcx }
             .check()
-            .map_err(|e| format!("invalid FIR in `{}`: {e}", f.name))?;
+            .map_err(|e| format!("invalid FIR in `{}`: {e}", f.full_name(&m.tcx)))?;
     }
     Ok(())
 }
@@ -24,6 +32,9 @@ pub fn validate(m: &FirModule) -> Result<(), String> {
 struct Validator<'a> {
     m: &'a FirModule,
     f: &'a FirFn,
+    /// The types of `m` and those that `subst` makes, if any function of
+    /// `m` is generic.
+    subst_tcx: Option<&'a RefCell<TyCtx>>,
 }
 
 impl Validator<'_> {
@@ -37,6 +48,9 @@ impl Validator<'_> {
         }
         if f.blocks.is_empty() {
             return Err("no basic blocks".into());
+        }
+        for l in &f.locals {
+            self.only_own_params(l.ty)?;
         }
         self.call_targets()?;
         for (i, bb) in f.blocks.iter().enumerate() {
@@ -77,7 +91,81 @@ impl Validator<'_> {
     }
 
     fn ty_name(&self, ty: Ty) -> String {
-        self.m.tcx.display(ty)
+        match self.subst_tcx {
+            Some(tcx) => tcx.borrow().display(ty),
+            None => self.m.tcx.display(ty),
+        }
+    }
+
+    /// `ty`, a type in the declaration of `g`, as it is in a call with the
+    /// type arguments `args`.
+    fn subst(&self, ty: Ty, g: &FirFn, args: &[Ty]) -> Ty {
+        match self.subst_tcx {
+            Some(tcx) => {
+                let map = g.generics.iter().copied().zip(args.iter().copied());
+                tcx.borrow_mut().subst(ty, &map.collect())
+            }
+            None => ty,
+        }
+    }
+
+    /// Types may mention the type parameters of the function they are in,
+    /// but no others.
+    fn only_own_params(&self, ty: Ty) -> Result<(), String> {
+        if !self.m.tcx.has_param(ty) {
+            return Ok(());
+        }
+        let units = vec![Ty::UNIT; self.f.generics.len()];
+        // Without generic functions there is no `subst_tcx`, and `ty` stays
+        // as it is.
+        let closed = self.subst(ty, self.f, &units);
+        let left = match self.subst_tcx {
+            Some(tcx) => tcx.borrow().has_param(closed),
+            None => true,
+        };
+        if left {
+            return Err(format!(
+                "type `{}` mentions a parameter that isn't the function's own",
+                self.ty_name(ty)
+            ));
+        }
+        Ok(())
+    }
+
+    /// The type arguments `args` of a call of `g`: one for each parameter,
+    /// with what its bounds ask for, and no reference among them.
+    fn type_args(&self, g: &FirFn, args: &[Ty]) -> Result<(), String> {
+        let tcx = &self.m.tcx;
+        if args.len() != g.generics.len() {
+            return Err(format!(
+                "call to `{}` passes {} type argument(s), expected {}",
+                g.name,
+                args.len(),
+                g.generics.len()
+            ));
+        }
+        for (&arg, &p) in args.iter().zip(&g.generics) {
+            self.only_own_params(arg)?;
+            let bad = |what: String| {
+                let arg = self.ty_name(arg);
+                Err(format!("type argument `{arg}` of `{}` {what}", g.name))
+            };
+            if tcx.contains_ref(arg) {
+                return bad("holds a reference".into());
+            }
+            for &b in &tcx.param(p).bounds {
+                if !self.can(arg, b) {
+                    return bad(format!("doesn't satisfy `{b:?}`"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether values of type `ty` can do what the bound `b` asks for. One
+    /// of type `!` is never made.
+    fn can(&self, ty: Ty, b: Bound) -> bool {
+        ty == Ty::NEVER || self.m.tcx.satisfies(ty, b)
     }
 
     fn place_ty(&self, p: &Place) -> Result<Ty, String> {
@@ -109,7 +197,10 @@ impl Validator<'_> {
                 self.whole_local("move", p)?;
                 self.place_ty(p)
             }
-            Operand::Const(_, ty) => Ok(*ty),
+            Operand::Const(_, ty) => {
+                self.only_own_params(*ty)?;
+                Ok(*ty)
+            }
         }
     }
 
@@ -149,6 +240,12 @@ impl Validator<'_> {
     }
 
     fn rvalue_ty(&self, rv: &Rvalue) -> Result<Ty, String> {
+        let ty = self.checked_rvalue_ty(rv)?;
+        self.only_own_params(ty)?;
+        Ok(ty)
+    }
+
+    fn checked_rvalue_ty(&self, rv: &Rvalue) -> Result<Ty, String> {
         match rv {
             Rvalue::Use(op) => self.operand_ty(op),
             Rvalue::Unary(_, a) => self.operand_ty(a),
@@ -191,7 +288,13 @@ impl Validator<'_> {
                 }
                 Ok(*ty)
             }
-            Rvalue::Clone(place) => self.place_ty(place),
+            Rvalue::Clone(place) => {
+                let ty = self.place_ty(place)?;
+                if !self.can(ty, Bound::Clone) {
+                    return Err(format!("clone of a `{}`", self.ty_name(ty)));
+                }
+                Ok(ty)
+            }
             Rvalue::Str(_) => Ok(Ty::STRING),
             Rvalue::Vec(ty, ops) => {
                 let Some(elem) = self.m.tcx.vec_elem(*ty) else {
@@ -253,15 +356,37 @@ impl Validator<'_> {
                     return Ok(ta);
                 }
                 self.expect_ty("right operand", tb, ta)?;
-                if ta == Ty::STRING {
+                // Values that must be dropped are read where they are.
+                // Specialized code also reads others so.
+                if self.m.tcx.needs_drop(ta) {
                     for x in [a, b] {
                         if matches!(x, Operand::Move(_)) {
-                            return Err(format!("`{}` on strings moves an operand", op.as_str()));
+                            return Err(format!(
+                                "`{}` on `{}` moves an operand",
+                                op.as_str(),
+                                self.ty_name(ta)
+                            ));
                         }
                     }
-                    if !matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Add) {
-                        return Err(format!("`{}` on strings", op.as_str()));
-                    }
+                }
+                let applies = match op {
+                    BinOp::Eq | BinOp::Ne => self.can(ta, Bound::Eq),
+                    BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => self.can(ta, Bound::Ord),
+                    BinOp::Add => ta == Ty::STRING || !self.m.tcx.needs_drop(ta),
+                    BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Rem
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+                    | BinOp::Shl
+                    | BinOp::Shr
+                    | BinOp::And
+                    | BinOp::Or => !self.m.tcx.needs_drop(ta),
+                };
+                if !applies {
+                    return Err(format!("`{}` on `{}`", op.as_str(), self.ty_name(ta)));
                 }
                 Ok(match op {
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
@@ -407,6 +532,12 @@ impl Validator<'_> {
             VecMethod::Swap => (vec![Ty::I64, Ty::I64], Ty::UNIT),
             VecMethod::Clear => (vec![], Ty::UNIT),
             VecMethod::Contains => {
+                if !self.can(elem, Bound::Eq) {
+                    return Err(format!(
+                        "call to `{name}` on a `{}`, whose elements have no `==`",
+                        self.ty_name(vec_ty)
+                    ));
+                }
                 let r = tcx.lookup(&TyKind::Ref(false, elem)).unwrap_or(Ty::ERROR);
                 (vec![r], Ty::BOOL)
             }
@@ -486,7 +617,7 @@ impl Validator<'_> {
                 }
                 let dest_ty = self.place_ty(dest)?;
                 match callee {
-                    Callee::Fn(i, _) => {
+                    Callee::Fn(i, type_args) => {
                         let Some(g) = self.m.fns.get(*i) else {
                             return Err(format!("call to missing function #{i}"));
                         };
@@ -498,15 +629,18 @@ impl Validator<'_> {
                                 g.param_count
                             ));
                         }
+                        self.type_args(g, type_args)?;
                         for (k, a) in args.iter().enumerate() {
                             let what = format!("argument {k} to `{}`", g.name);
-                            self.expect_ty(&what, self.operand_ty(a)?, g.locals[k + 1].ty)?;
+                            let param_ty = self.subst(g.locals[k + 1].ty, g, type_args);
+                            self.expect_ty(&what, self.operand_ty(a)?, param_ty)?;
                         }
                         if target.is_none() {
                             return Err(format!("call to `{}` has no return block", g.name));
                         }
                         if dest_ty != Ty::NEVER {
-                            self.expect_ty("call destination", dest_ty, g.ret_ty)?;
+                            let ret_ty = self.subst(g.ret_ty, g, type_args);
+                            self.expect_ty("call destination", dest_ty, ret_ty)?;
                         }
                         Ok(())
                     }
@@ -624,6 +758,7 @@ impl Validator<'_> {
 mod tests {
     use super::*;
     use ferro_diag::Span;
+    use ferro_sema::ParamDef;
 
     fn module(f: FirFn) -> FirModule {
         FirModule {
@@ -638,6 +773,7 @@ mod tests {
             name: "main".into(),
             symbol: "f_main".into(),
             generics: vec![],
+            type_args: vec![],
             param_count: 0,
             ret_ty: Ty::UNIT,
             locals: vec![
@@ -951,13 +1087,13 @@ mod tests {
         let less = vec![assign(4, Rvalue::Binary(BinOp::Lt, s(), s()))];
         assert_eq!(
             with(&m, less, None),
-            Err("invalid FIR in `main`: bb0: `<` on strings".into())
+            Err("invalid FIR in `main`: bb0: `<` on `String`".into())
         );
         let moved = Operand::Move(Place::local(Local(2)));
         let moving = vec![assign(4, Rvalue::Binary(BinOp::Eq, s(), moved))];
         assert_eq!(
             with(&m, moving, None),
-            Err("invalid FIR in `main`: bb0: `==` on strings moves an operand".into())
+            Err("invalid FIR in `main`: bb0: `==` on `String` moves an operand".into())
         );
         let call = |callee: Callee, args: Vec<Operand>, dest: u32| Terminator::Call {
             callee,
@@ -1178,5 +1314,110 @@ mod tests {
                     .into()
             )
         );
+    }
+
+    #[test]
+    fn checks_type_parameters() {
+        // `fn f[T: Eq](x: T) -> T`, called as `f[i64](1)`.
+        let mut m = module(unit_fn(vec![], Terminator::Return));
+        let param = |m: &mut FirModule, bounds: Vec<Bound>| {
+            let p = m.tcx.add_param(ParamDef {
+                name: "T".into(),
+                span: Span::default(),
+                bounds,
+            });
+            (p, m.tcx.param_ty(p))
+        };
+        let (tp, t) = param(&mut m, vec![Bound::Eq]);
+        let (_, other) = param(&mut m, vec![]);
+        let mut f = unit_fn(vec![], Terminator::Return);
+        f.name = "f".into();
+        f.generics = vec![tp];
+        f.param_count = 1;
+        f.ret_ty = t;
+        f.locals[0].ty = t;
+        f.locals[1].ty = t;
+        let copy = |l: u32| Operand::Copy(Place::local(Local(l)));
+        f.locals.push(LocalDecl {
+            ty: Ty::BOOL,
+            name: None,
+        });
+        f.blocks[0].stmts = vec![assign(2, Rvalue::Binary(BinOp::Eq, copy(1), copy(1)))];
+        m.fns.push(f);
+        let with_call = |m: &FirModule, type_args: Vec<Ty>, arg: Operand| {
+            let mut m = m.clone();
+            m.fns[0].blocks = vec![
+                BasicBlock {
+                    stmts: vec![],
+                    term: Terminator::Call {
+                        callee: Callee::Fn(1, type_args),
+                        args: vec![arg],
+                        dest: Place::local(Local(1)),
+                        target: Some(BlockId(1)),
+                        span: Span::new(0, 0),
+                    },
+                },
+                BasicBlock {
+                    stmts: vec![],
+                    term: Terminator::Return,
+                },
+            ];
+            validate(&m).map_err(|e| e.replace("invalid FIR in `main`: ", ""))
+        };
+        let five = Operand::Const(Const::Int(5), Ty::I64);
+        assert_eq!(with_call(&m, vec![Ty::I64], five.clone()), Ok(()));
+        let r = m.tcx.intern(TyKind::Ref(false, Ty::I64));
+        for (type_args, message) in [
+            (
+                vec![],
+                "bb0: call to `f` passes 0 type argument(s), expected 1",
+            ),
+            (
+                vec![Ty::BOOL],
+                "bb0: argument 0 to `f` has type `i64`, expected `bool`",
+            ),
+            (
+                vec![t],
+                "bb0: type `T` mentions a parameter that isn't the function's own",
+            ),
+            (
+                vec![r],
+                "bb0: type argument `&i64` of `f` holds a reference",
+            ),
+            (
+                vec![m.tcx.option(Ty::I64)],
+                "bb0: type argument `Option[i64]` of `f` doesn't satisfy `Eq`",
+            ),
+        ] {
+            let got = with_call(&m, type_args, five.clone());
+            assert_eq!(got, Err(message.into()));
+        }
+        // No bound: no `<` and no `.clone()`.
+        let bad = |rv: Rvalue| {
+            let mut m = m.clone();
+            m.fns[1].blocks[0].stmts = vec![assign(2, rv)];
+            validate(&m).unwrap_err()
+        };
+        assert_eq!(
+            bad(Rvalue::Binary(BinOp::Lt, copy(1), copy(1))),
+            "invalid FIR in `f`: bb0: `<` on `T`"
+        );
+        assert_eq!(
+            bad(Rvalue::Clone(Place::local(Local(1)))),
+            "invalid FIR in `f`: bb0: clone of a `T`"
+        );
+        // Only `f` may use its `T`, and nothing the `T` of another one.
+        for f in [0, 1] {
+            let mut m = m.clone();
+            m.fns[f].locals.push(LocalDecl {
+                ty: other,
+                name: None,
+            });
+            assert!(
+                validate(&m)
+                    .unwrap_err()
+                    .contains("isn't the function's own")
+            );
+        }
     }
 }
