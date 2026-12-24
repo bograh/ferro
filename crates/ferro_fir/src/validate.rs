@@ -966,6 +966,58 @@ mod tests {
     }
 
     #[test]
+    fn checks_rc_calls() {
+        // `_2: Rc[i64]`, `_3: &Rc[i64]`, `_4: Result[i64, Rc[i64]]`,
+        // `_5: bool`.
+        let mut m = module(unit_fn(vec![], Terminator::Return));
+        let rc = m.tcx.intern(TyKind::Rc(Ty::I64));
+        let rc_ref = m.tcx.intern(TyKind::Ref(false, rc));
+        let result = m.tcx.result(Ty::I64, rc);
+        let f = &mut m.fns[0];
+        for ty in [rc, rc_ref, result, Ty::BOOL] {
+            f.locals.push(LocalDecl { ty, name: None });
+        }
+        let copy = |l: u32| Operand::Copy(Place::local(Local(l)));
+        let mv = |l: u32| Operand::Move(Place::local(Local(l)));
+        let check = |f: RcFn, args: Vec<Operand>, dest: u32| {
+            let mut m = m.clone();
+            m.fns[0].blocks = vec![
+                BasicBlock {
+                    stmts: vec![],
+                    term: Terminator::Call {
+                        callee: Callee::Rc(f),
+                        args,
+                        dest: Place::local(Local(dest)),
+                        target: Some(BlockId(1)),
+                        span: Span::new(0, 0),
+                    },
+                },
+                BasicBlock {
+                    stmts: vec![assign(0, Rvalue::Use(Operand::unit()))],
+                    term: Terminator::Return,
+                },
+            ];
+            validate(&m)
+        };
+        assert_eq!(check(RcFn::New, vec![copy(1)], 2), Ok(()));
+        assert_eq!(check(RcFn::TryUnwrap, vec![mv(2)], 4), Ok(()));
+        assert_eq!(check(RcFn::PtrEq, vec![copy(3), copy(3)], 5), Ok(()));
+        assert_eq!(check(RcFn::Count, vec![copy(3)], 1), Ok(()));
+        assert_eq!(
+            check(RcFn::New, vec![copy(5)], 2),
+            Err("invalid FIR in `main`: bb0: call to `Rc.new` returns into a `Rc[i64]`".into())
+        );
+        assert_eq!(
+            check(RcFn::Count, vec![mv(2)], 1),
+            Err("invalid FIR in `main`: bb0: call to `Rc.count` with arguments (Rc[i64])".into())
+        );
+        assert_eq!(
+            check(RcFn::TryUnwrap, vec![mv(2)], 1),
+            Err("invalid FIR in `main`: bb0: call to `Rc.try_unwrap` returns into a `i64`".into())
+        );
+    }
+
+    #[test]
     fn checks_strings() {
         // `_2: String`, `_3: &mut String`, `_4: bool`, `_5: &mut i64`,
         // `_6: Result[i64, String]`.

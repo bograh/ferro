@@ -598,6 +598,47 @@ fn f(_1: Box[i64], _2: (Box[i64], Box[i64])) -> i64 {
     }
 
     #[test]
+    fn rcs() {
+        let src = "fn f(r: Rc[int]) -> int {
+    let s = r.clone()
+    let n = *s + Rc.count(&r)
+    let t = Rc.try_unwrap(r)
+    n
+}
+fn main() {}";
+        // Reading and sharing leave `r` alone; `try_unwrap` moves it.
+        let m = lower(src);
+        let expected = "\
+fn f(_1: Rc[i64]) -> i64 {
+    let _2: Rc[i64] // s
+    let _3: i64 // n
+    let _4: i64
+    let _5: i64
+    let _6: &Rc[i64]
+    let _7: Result[i64, Rc[i64]] // t
+    let _8: Rc[i64]
+  bb0:
+    _2 = clone(_1)
+    _4 = (*_2)
+    _6 = &_1
+    _5 = Rc.count(_6) -> bb1
+  bb1:
+    _3 = _4 + _5
+    _8 = move _1
+    _7 = Rc.try_unwrap(move _8) -> bb2
+  bb2:
+    drop _8
+    _0 = _3
+    drop _7
+    drop _2
+    drop _1
+    return
+}
+";
+        assert_eq!(pretty_fn(&m, &m.fns[0]), expected);
+    }
+
+    #[test]
     fn coercions_and_std_mem() {
         let src = "fn read(n: &int) -> int { *n }
 fn f(r: &mut Box[int], b: Box[int]) -> int {
