@@ -10,8 +10,8 @@ mod types;
 
 use ferro_sema::BuiltinEnum;
 use types::{
-    box_inner_fn, box_new_fn, c_type, clone_value, drop_fn, empty_value, empty_vec, field_name,
-    int_c_type, variant_field_name, vec_fn, write_value,
+    GenTypes, box_inner_fn, box_new_fn, c_type, clone_value, drop_fn, empty_value, empty_vec,
+    field_name, int_c_type, variant_field_name, vec_fn, write_value,
 };
 
 pub struct CodegenOptions {
@@ -19,6 +19,9 @@ pub struct CodegenOptions {
     pub checked: bool,
 }
 
+/// The C file has four sections: type definitions, prototypes, the
+/// generated helpers, and the program's functions with the C `main`. The
+/// prototypes let a helper call any function of the program.
 pub fn generate(m: &FirModule, file: &SourceFile, opts: &CodegenOptions) -> String {
     let mut out = String::new();
     let mut lines = LineMap::new(file);
@@ -26,11 +29,14 @@ pub fn generate(m: &FirModule, file: &SourceFile, opts: &CodegenOptions) -> Stri
     let _ = writeln!(out, "#define FERRO_CHECKED {}", opts.checked as u8);
     out.push_str("#include \"ferro_rt.h\"\n\n");
     lines.reset(&mut out);
-    types::emit_types(m, &mut out);
+    let types = GenTypes::new(m);
+    types::emit_types(m, &types, &mut out);
     for f in &m.fns {
         let _ = writeln!(out, "{};", signature(m, f));
     }
+    types::emit_helper_prototypes(m, &types, &mut out);
     out.push('\n');
+    types::emit_helpers(m, &types, &mut out);
     for f in &m.fns {
         FnGen {
             m,
@@ -723,6 +729,93 @@ mod tests {
                 Some((file.clone(), next - 1))
             })
             .collect()
+    }
+
+    /// The section of the output a top-level line of C starts in, or
+    /// `None` for lines inside a definition, directives and blank lines.
+    fn section(line: &str) -> Option<usize> {
+        if line.starts_with("typedef ") || line.starts_with("struct ") {
+            Some(1)
+        } else if line.starts_with("static ") && line.ends_with(");") {
+            Some(2)
+        } else if line.starts_with("static ") && line.ends_with(") {") {
+            // The program's functions are `f_<name>` and `m<id>_<name>`.
+            let name = line.split('(').next().unwrap();
+            let name = name.rsplit([' ', '*']).next().unwrap();
+            Some(if name.starts_with("ferro_") { 3 } else { 4 })
+        } else if line.starts_with("int main(") {
+            Some(5)
+        } else {
+            None
+        }
+    }
+
+    #[test]
+    fn types_then_prototypes_then_helpers_then_functions() {
+        let src = "\
+type Point struct {
+    x: int
+    name: String
+}
+type Tree enum {
+    Leaf
+    Node(left: Box[Tree], at: Point)
+}
+impl Point {
+    fn len(&self) -> int { self.name.len() }
+}
+fn grow(t: Tree, p: Point) -> Tree { Node(Box.new(t), p) }
+fn main() {
+    let ps = vec[Point{ x: 1, name: \"a\" }]
+    let t = grow(Leaf, ps[0].clone())
+    println(\"{:?} {:?} {}\", t.clone(), ps, ps[0].len())
+}
+";
+        let c = generate_c(&SourceFile::new("t.fe", src));
+        let found: Vec<(usize, &str)> = c
+            .lines()
+            .filter_map(|l| section(l).map(|s| (s, l)))
+            .collect();
+        for pair in found.windows(2) {
+            assert!(
+                pair[0].0 <= pair[1].0,
+                "`{}` comes before `{}`",
+                pair[0].1,
+                pair[1].1
+            );
+        }
+        // One line of each kind, so that no section is empty by mistake.
+        let starts = |s: usize, start: &str| {
+            assert!(
+                found.iter().any(|(n, l)| *n == s && l.starts_with(start)),
+                "no `{start}` in section {s}:\n{c}"
+            );
+        };
+        starts(1, "typedef struct ferro_adt");
+        starts(1, "struct ferro_adt");
+        starts(1, "struct ferro_vec");
+        starts(2, "static ferro_unit f_main(");
+        starts(2, "static void ferro_dbg_");
+        starts(2, "static void ferro_drop_");
+        starts(3, "static void ferro_dbg_");
+        starts(3, "static void ferro_drop_");
+        starts(3, "static ferro_vec");
+        starts(3, "static ferro_adt");
+        for helper in [" *ferro_new_ferro_box", " ferro_unbox_", " ferro_clone_"] {
+            assert!(
+                found.iter().any(|(n, l)| *n == 3 && l.contains(helper)),
+                "no `{helper}`:\n{c}"
+            );
+        }
+        for f in ["_len(", " f_grow(", " f_main("] {
+            for s in [2, 4] {
+                assert!(
+                    found.iter().any(|(n, l)| *n == s && l.contains(f)),
+                    "no `{f}` in section {s}:\n{c}"
+                );
+            }
+        }
+        starts(5, "int main(void)");
     }
 
     #[test]
