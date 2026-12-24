@@ -19,7 +19,7 @@ mod vec;
 pub use check::{check, check_with};
 pub use format::FmtPiece;
 pub use tables::{
-    Builtin, Coercion, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, MethodRes, Res,
+    ArgUse, Builtin, Coercion, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, MethodRes, Res,
     StringMethod, Tables, VecMethod,
 };
 pub use ty::{

@@ -438,7 +438,7 @@ impl Checker<'_> {
         match &self.m.expr(e).kind {
             ExprKind::Name(_) => match self.t.res.get(&e) {
                 Some(Res::Local(l)) => PlaceMut::Local(*l),
-                _ => PlaceMut::NotPlace,
+                Some(Res::Fn(_) | Res::Builtin(_)) | None => PlaceMut::NotPlace,
             },
             ExprKind::TupleField(base, _, _)
             | ExprKind::Field(base, _)

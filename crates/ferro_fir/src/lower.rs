@@ -681,15 +681,9 @@ impl<'a> FnLowerer<'a> {
                     let op = self.operand(args[0]);
                     self.assign(dest, Rvalue::BoxNew(op), span);
                 }
-                MethodRes::MemSwap | MethodRes::MemReplace | MethodRes::MemTake => {
-                    let ops = self.operands(args);
-                    let callee = match self.t.method[&e] {
-                        MethodRes::MemSwap => Callee::MemSwap,
-                        MethodRes::MemReplace => Callee::MemReplace,
-                        _ => Callee::MemTake,
-                    };
-                    self.emit_call(dest, callee, ops, span);
-                }
+                MethodRes::MemSwap => self.call_mem(dest, Callee::MemSwap, args, span),
+                MethodRes::MemReplace => self.call_mem(dest, Callee::MemReplace, args, span),
+                MethodRes::MemTake => self.call_mem(dest, Callee::MemTake, args, span),
                 MethodRes::StringNew => self.assign(dest, Rvalue::Str(String::new()), span),
                 MethodRes::String(m) => self.lower_string_method(dest, m, *recv, args, span),
                 MethodRes::VecNew => self.assign(dest, Rvalue::Vec(self.t.ty(e), vec![]), span),
@@ -933,6 +927,12 @@ impl<'a> FnLowerer<'a> {
         self.emit_call(dest, Callee::Fn(id.0 as usize), args, span);
     }
 
+    /// A call to `callee`, a function of `std.mem`.
+    fn call_mem(&mut self, dest: &Place, callee: Callee, args: &[ExprId], span: Span) {
+        let ops = self.operands(args);
+        self.emit_call(dest, callee, ops, span);
+    }
+
     /// A call that returns, continuing in a new block.
     fn emit_call(&mut self, dest: &Place, callee: Callee, args: Vec<Operand>, span: Span) {
         let next = self.new_block();
@@ -968,7 +968,7 @@ impl<'a> FnLowerer<'a> {
             }
             Res::Builtin(Builtin::ReadLine) => (Callee::ReadLine, vec![]),
             Res::Builtin(Builtin::ReadFile) => (Callee::ReadFile, self.operands(args)),
-            Res::Builtin(b) => {
+            Res::Builtin(b @ (Builtin::Print | Builtin::Println | Builtin::Eprintln)) => {
                 let pieces = self.t.fmt[&call].clone();
                 let callee = Callee::Print {
                     pieces,

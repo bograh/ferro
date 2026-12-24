@@ -24,7 +24,7 @@ use ferro_syntax::Symbol;
 use ferro_syntax::ast::*;
 
 use crate::check::Checker;
-use crate::{LocalId, MethodRes, Res, TyKind};
+use crate::{ArgUse, LocalId, MethodRes, Res, TyKind};
 
 /// One step from a place to a part of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,7 +151,7 @@ impl Checker<'_> {
                     root: *l,
                     steps: vec![],
                 }),
-                _ => None,
+                Some(Res::Fn(_) | Res::Builtin(_)) | None => None,
             },
             ExprKind::Field(base, name) if !self.t.variant.contains_key(&e) => {
                 let mut path = self.auto_deref_path(*base)?;
@@ -643,22 +643,17 @@ impl<'c, 'a> Uses<'c, 'a> {
                 }
                 u.place(*lhs, Access::Assign);
             }),
-            ExprKind::Call(callee, args) => {
-                let prints = self.cx.prints(e, *callee);
-                self.transient(|u| {
-                    for &a in args {
-                        if prints {
-                            u.place(a, Access::Shared);
-                        } else {
-                            u.value(a);
-                        }
-                    }
-                });
-            }
+            ExprKind::Call(callee, args) => self.transient(|u| {
+                let how = u.cx.call_args(e, *callee);
+                for &a in args {
+                    u.arg(a, how);
+                }
+            }),
             ExprKind::MethodCall(recv, _, args) => self.transient(|u| {
                 u.method_receiver(e, *recv);
+                let how = u.cx.method_args(e);
                 for &a in args {
-                    u.value(a);
+                    u.arg(a, how);
                 }
             }),
             ExprKind::Tuple(elems) | ExprKind::VecLit(elems) => self.transient(|u| {
@@ -733,45 +728,23 @@ impl<'c, 'a> Uses<'c, 'a> {
             self.cx.m.expr(call).kind,
             ExprKind::MethodCall(..)
         ));
-        match self.cx.t.method.get(&call).copied() {
-            Some(MethodRes::Method(id)) => match self.cx.t.fn_info(id).receiver {
-                Some(ReceiverKind::Ref) => self.receiver(recv, Access::Shared),
-                Some(ReceiverKind::RefMut) => self.receiver(recv, Access::Mut),
-                _ => self.value(recv),
-            },
-            Some(MethodRes::Clone | MethodRes::IsVariant(_)) => self.receiver(recv, Access::Shared),
-            Some(MethodRes::String(m)) => {
-                let access = match m.receiver() {
-                    ReceiverKind::RefMut => Access::Mut,
-                    _ => Access::Shared,
-                };
-                self.receiver(recv, access)
-            }
-            Some(MethodRes::Vec(m)) => {
-                let access = match m.receiver() {
-                    ReceiverKind::RefMut => Access::Mut,
-                    _ => Access::Shared,
-                };
-                self.receiver(recv, access)
-            }
-            Some(
-                MethodRes::Cast(_)
-                | MethodRes::Unwrap
-                | MethodRes::UnwrapOr
-                | MethodRes::VariantToOption(_),
-            ) => self.value(recv),
-            // The receiver is a type name or `std.mem`.
-            Some(
-                MethodRes::Assoc(_)
-                | MethodRes::BoxNew
-                | MethodRes::BoxInner
-                | MethodRes::MemSwap
-                | MethodRes::MemReplace
-                | MethodRes::MemTake
-                | MethodRes::StringNew
-                | MethodRes::VecNew,
-            )
-            | None => {}
+        // Nothing for a call that didn't resolve, or a variant.
+        let Some(res) = self.cx.t.method.get(&call) else {
+            return;
+        };
+        match res.receiver(&self.cx.t) {
+            Some(ReceiverKind::Value) => self.value(recv),
+            Some(ReceiverKind::Ref) => self.receiver(recv, Access::Shared),
+            Some(ReceiverKind::RefMut) => self.receiver(recv, Access::Mut),
+            None => {}
+        }
+    }
+
+    /// The argument `a` of a call that takes its arguments as `how` says.
+    fn arg(&mut self, a: ExprId, how: ArgUse) {
+        match how {
+            ArgUse::Borrowed => self.place(a, Access::Shared),
+            ArgUse::None | ArgUse::Literal | ArgUse::Owned | ArgUse::Params => self.value(a),
         }
     }
 }
@@ -840,13 +813,6 @@ impl Checker<'_> {
             ExprKind::Loop(_) => false,
             ExprKind::Block(b) => block(b),
         }
-    }
-
-    /// Whether the call `e` (with callee `callee`) is to `print`,
-    /// `println` or `eprintln`, whose arguments are only borrowed.
-    fn prints(&self, e: ExprId, callee: ExprId) -> bool {
-        !self.t.variant.contains_key(&e)
-            && matches!(self.t.res.get(&callee), Some(Res::Builtin(b)) if b.prints())
     }
 }
 
@@ -1055,62 +1021,59 @@ impl AliasCheck<'_, '_> {
     // ----- E0303 ---------------------------------------------------------
 
     fn call(&mut self, e: ExprId, callee: ExprId, args: &[ExprId]) {
-        let is_call = !self.cx.t.variant.contains_key(&e)
-            && matches!(
-                self.cx.t.res.get(&callee),
-                Some(Res::Fn(_) | Res::Builtin(_))
-            );
-        if !is_call {
+        // Variants hold no references, so their arguments can't conflict.
+        if self.cx.t.variant.contains_key(&e) {
             return;
         }
-        let prints = self.cx.prints(e, callee);
-        let per_arg = args
-            .iter()
-            .map(|&a| {
-                let mut uses = Uses::new(self.cx);
-                if prints {
-                    uses.place(a, Access::Shared);
-                } else {
-                    uses.value(a);
-                }
-                uses.out
-            })
-            .collect();
+        match self.cx.t.res.get(&callee) {
+            Some(Res::Fn(_) | Res::Builtin(_)) => {}
+            Some(Res::Local(_)) | None => return,
+        }
+        let how = self.cx.call_args(e, callee);
+        let per_arg = self.arg_uses(args, how).collect();
         let name = self.cx.place_text(callee);
         self.check_call(&name, per_arg);
+    }
+
+    /// What each of the arguments of a call that takes them as `how` says
+    /// does.
+    fn arg_uses(&self, args: &[ExprId], how: ArgUse) -> impl Iterator<Item = Vec<Use>> {
+        args.iter().map(move |&a| {
+            let mut uses = Uses::new(self.cx);
+            uses.arg(a, how);
+            uses.out
+        })
     }
 
     fn method_call(&mut self, e: ExprId, recv: ExprId, args: &[ExprId]) {
         let ExprKind::MethodCall(_, name, _) = &self.cx.m.expr(e).kind else {
             unreachable!("method_call is called on method calls")
         };
-        let mut callee = self.cx.name(name.sym).to_string();
-        let mut per_arg = vec![];
-        match self.cx.t.method.get(&e).copied() {
-            Some(
-                MethodRes::Method(_)
-                | MethodRes::UnwrapOr
-                | MethodRes::String(_)
-                | MethodRes::Vec(_),
-            ) => {
-                // The receiver is the first argument.
-                let mut uses = Uses::new(self.cx);
-                uses.method_receiver(e, recv);
-                per_arg.push(uses.out);
-            }
-            Some(MethodRes::Assoc(_)) => {}
-            Some(MethodRes::MemSwap | MethodRes::MemReplace | MethodRes::MemTake) => {
-                callee = format!("std.mem.{callee}");
-            }
-            // Casts and `.clone()` take no arguments, and variant
-            // constructors and `Box` functions only move theirs.
-            _ => return,
+        // A variant, or a call that didn't resolve.
+        let Some(res) = self.cx.t.method.get(&e) else {
+            return;
+        };
+        match res.args() {
+            // The receiver has nothing to conflict with.
+            ArgUse::None => return,
+            ArgUse::Literal | ArgUse::Owned | ArgUse::Borrowed | ArgUse::Params => {}
         }
-        for &a in args {
+        let mut per_arg = vec![];
+        // The receiver is the first argument, if there is one.
+        if res.receiver(&self.cx.t).is_some() {
             let mut uses = Uses::new(self.cx);
-            uses.value(a);
+            uses.method_receiver(e, recv);
             per_arg.push(uses.out);
         }
+        per_arg.extend(self.arg_uses(args, res.args()));
+        let callee = self.cx.name(name.sym);
+        // Only for the message.
+        let callee = match res {
+            MethodRes::MemSwap | MethodRes::MemReplace | MethodRes::MemTake => {
+                format!("std.mem.{callee}")
+            }
+            _ => callee.to_string(),
+        };
         self.check_call(&callee, per_arg);
     }
 

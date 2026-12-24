@@ -55,10 +55,43 @@ pub enum Builtin {
 }
 
 impl Builtin {
-    /// Whether this is `print`, `println` or `eprintln`: a format string
-    /// literal, then arguments that are only borrowed.
-    pub fn prints(self) -> bool {
-        matches!(self, Builtin::Print | Builtin::Println | Builtin::Eprintln)
+    pub fn args(self) -> ArgUse {
+        match self {
+            Builtin::Print | Builtin::Println | Builtin::Eprintln => ArgUse::Borrowed,
+            Builtin::Panic => ArgUse::Literal,
+            Builtin::ReadLine => ArgUse::None,
+            Builtin::ReadFile => ArgUse::Params,
+        }
+    }
+}
+
+/// How a call takes the arguments in its parentheses. Every ownership
+/// check goes by this, so a new kind of call can't be left out of one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArgUse {
+    /// There are none. Any that are written are reported already
+    /// (E0203).
+    None,
+    /// One string literal. Anything else is reported already (E0215,
+    /// E0217).
+    Literal,
+    /// Moved or copied in. The call keeps the value or returns it, so it
+    /// can't be a reference.
+    Owned,
+    /// Borrowed where they are, without a `&`.
+    Borrowed,
+    /// As the parameter types say: references are borrows that last until
+    /// the call returns, and other values are moved or copied in.
+    Params,
+}
+
+impl ArgUse {
+    /// Whether an argument may be written `&x` or `&mut x` (E0310).
+    pub fn allows_refs(self) -> bool {
+        match self {
+            ArgUse::Borrowed | ArgUse::Params => true,
+            ArgUse::None | ArgUse::Literal | ArgUse::Owned => false,
+        }
     }
 }
 
@@ -120,6 +153,51 @@ pub enum MethodRes {
     /// receiver (which is moved) holds, or else `None`, dropping what the
     /// other variant holds.
     VariantToOption(u32),
+}
+
+impl MethodRes {
+    /// How the call takes what is written before the `.`, or `None` if
+    /// that isn't a value but the name of a type or `std.mem`.
+    pub fn receiver(self, t: &Tables) -> Option<ReceiverKind> {
+        match self {
+            MethodRes::Method(id) => t.fn_info(id).receiver,
+            MethodRes::String(m) => Some(m.receiver()),
+            MethodRes::Vec(m) => Some(m.receiver()),
+            MethodRes::Clone | MethodRes::IsVariant(_) => Some(ReceiverKind::Ref),
+            MethodRes::Cast(_)
+            | MethodRes::Unwrap
+            | MethodRes::UnwrapOr
+            | MethodRes::VariantToOption(_) => Some(ReceiverKind::Value),
+            MethodRes::Assoc(_)
+            | MethodRes::BoxNew
+            | MethodRes::BoxInner
+            | MethodRes::MemSwap
+            | MethodRes::MemReplace
+            | MethodRes::MemTake
+            | MethodRes::StringNew
+            | MethodRes::VecNew => None,
+        }
+    }
+
+    pub fn args(self) -> ArgUse {
+        match self {
+            MethodRes::Method(_)
+            | MethodRes::Assoc(_)
+            | MethodRes::MemSwap
+            | MethodRes::MemReplace
+            | MethodRes::MemTake
+            | MethodRes::String(_)
+            | MethodRes::Vec(_) => ArgUse::Params,
+            MethodRes::BoxNew | MethodRes::BoxInner | MethodRes::UnwrapOr => ArgUse::Owned,
+            MethodRes::Cast(_)
+            | MethodRes::Clone
+            | MethodRes::StringNew
+            | MethodRes::VecNew
+            | MethodRes::IsVariant(_)
+            | MethodRes::Unwrap
+            | MethodRes::VariantToOption(_) => ArgUse::None,
+        }
+    }
 }
 
 /// The methods of `String`, which the runtime implements. Each borrows
@@ -191,7 +269,15 @@ impl StringMethod {
     pub fn receiver(self) -> ReceiverKind {
         match self {
             StringMethod::Push | StringMethod::PushStr => ReceiverKind::RefMut,
-            _ => ReceiverKind::Ref,
+            StringMethod::Len
+            | StringMethod::IsEmpty
+            | StringMethod::Trim
+            | StringMethod::ToUpper
+            | StringMethod::ToLower
+            | StringMethod::ParseInt
+            | StringMethod::ParseFloat
+            | StringMethod::Chars
+            | StringMethod::SplitWhitespace => ReceiverKind::Ref,
         }
     }
 }
@@ -259,7 +345,12 @@ impl VecMethod {
     pub fn receiver(self) -> ReceiverKind {
         match self {
             VecMethod::Len | VecMethod::IsEmpty | VecMethod::Contains => ReceiverKind::Ref,
-            _ => ReceiverKind::RefMut,
+            VecMethod::Push
+            | VecMethod::Pop
+            | VecMethod::Insert
+            | VecMethod::Remove
+            | VecMethod::Swap
+            | VecMethod::Clear => ReceiverKind::RefMut,
         }
     }
 }
