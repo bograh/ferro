@@ -194,6 +194,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_first_move_in_the_source_is_named() {
+        let both = "if true {\ntake(p)\n} else {\ntake(p)\n}";
+        assert_eq!(
+            main_errors(&format!("let p = P {{ x: 1 }}\n{both}\ntake(p)")),
+            [(10, 6)]
+        );
+        // The first of those that reach the use.
+        assert_eq!(
+            main_errors(&format!(
+                "var p = P {{ x: 1 }}\ntake(p)\np = P {{ x: 2 }}\n{both}\ntake(p)"
+            )),
+            [(12, 8)]
+        );
+        // Both moves reach the first one around the loop.
+        assert_eq!(
+            main_errors("let p = P { x: 1 }\nloop {\nif true {\ntake(p)\ncontinue\n}\ntake(p)\n}"),
+            [(7, 7)]
+        );
+    }
+
     /// The text under each label of the errors for `main_errors(body)`.
     fn labelled_text(body: &str) -> Vec<String> {
         let (file, fir) = lower(&format!("{PRELUDE}fn main() {{\n{body}\n}}"));

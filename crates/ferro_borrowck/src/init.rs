@@ -115,17 +115,23 @@ pub struct LocalInit {
     /// On some path, the local holds no value: it was never assigned, or
     /// it was moved.
     pub maybe_uninit: bool,
-    /// A move of the local that reaches this point without an assignment
-    /// in between, on some path.
+    /// The moves of the local that reach this point without an assignment
+    /// in between, on some path: the one that comes first in the source.
     pub moved_at: Option<Span>,
 }
 
 impl LocalInit {
+    /// Merges what is known on another path into this. Every field is the
+    /// union, or the minimum, over the paths, so the order in which paths
+    /// are merged doesn't matter: E0301 always names the same move.
     fn join(&mut self, other: LocalInit) -> bool {
         let old = *self;
         self.maybe_init |= other.maybe_init;
         self.maybe_uninit |= other.maybe_uninit;
-        self.moved_at = self.moved_at.or(other.moved_at);
+        self.moved_at = [self.moved_at, other.moved_at]
+            .into_iter()
+            .flatten()
+            .min_by_key(|s| (s.lo, s.hi));
         *self != old
     }
 }
