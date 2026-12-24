@@ -1,6 +1,6 @@
 # Ferro
 
-Ferro is a compiled programming language for people who like Go's simple syntax and fast builds but want Rust's memory safety: ownership instead of a garbage collector, enums with data, and `Option`/`Result` instead of nil. It is an early learning project (v0.1 in progress), and it is not ready for production use.
+Ferro is a compiled programming language for people who like Go's simple syntax and fast builds but want Rust's memory safety: ownership instead of a garbage collector, enums with data, and `Option`/`Result` instead of nil. It is an early learning project at v0.1, and it is not ready for production use.
 
 ## What it can do
 
@@ -26,7 +26,7 @@ The [language guide](docs/language/README.md) covers every feature, and the [err
 | Requirement | Version | Needed for |
 |---|---|---|
 | Linux on x86-64 | Any recent distribution | The only tested platform |
-| Rust toolchain (`cargo`) | 1.85 or newer (edition 2024) | Building the compiler |
+| Rust toolchain (`cargo`) | 1.88 or newer (edition 2024, with `let` chains) | Building the compiler |
 | C compiler, `cc` (gcc or clang) | Any C11 compiler | Compiling the generated C. Required. |
 | `tcc` | Any | Optional. It makes debug builds faster and is used automatically when it is on `PATH`. |
 | Python 3 | Any | Optional. Only for the benchmark in [`bench/`](bench/README.md). |

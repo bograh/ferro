@@ -41,7 +41,7 @@ The compiler runs on a thread with a large stack, so very deeply nested code, su
 
 ### Debugging
 
-Debug builds (the default) pass `-g` to the C compiler, and the generated C has `#line` directives that point each line of a function back at the `.fe` line it came from, by its absolute path. So a debugger shows your Ferro source, not the C:
+Debug builds (the default) pass `-g` to the C compiler, and the generated C has `#line` directives that point each statement of a function body back at the `.fe` line it came from, by its absolute path. So a debugger shows your Ferro source, not the C:
 
 ```
 $ ferro build main.fe

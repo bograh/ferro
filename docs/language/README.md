@@ -103,7 +103,7 @@ Section 6 of the [design spec](../superpowers/specs/2026-12-08-ferro-v0.1-design
 
 - [x] **Every run test passes, and stays clean under ASan and UBSan.** The harness builds and runs every program in `tests/run/` and `examples/` in three passes: a plain debug build, a debug build with `tcc` (skipped when `tcc` isn't installed), and a build with `-fsanitize=address,undefined`, where any sanitizer report fails the test.
 - [x] **`ferro check` takes under 50 ms on each example.** `python3 bench/run.py` times `ferro check` on every `examples/*.fe` and prints `PASS` or `FAIL` against the budget. See [`bench/`](../../bench/README.md).
-- [x] **`ferro run examples/*.fe` works on Linux x86-64 with `cc`.** The sanitized pass always builds with `cc`, and so does the plain pass when `tcc` isn't installed. `CC=clang cargo test -p ferro_tests` runs every pass again with clang. `ferro run` builds a program the same way and then runs it.
+- [x] **`ferro run examples/*.fe` works on Linux x86-64 with `cc`.** With `CC` unset, the sanitized pass builds with `cc`, and so does the plain pass when `tcc` isn't installed. `CC=clang cargo test -p ferro_tests` reruns the plain and sanitized passes with clang. `ferro run` builds a program the same way and then runs it.
 
 Three parts of the spec are not done in v0.1, by choice:
 
