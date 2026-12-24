@@ -60,7 +60,7 @@ for i in 5..5 {
 - **Types.** The bounds can be any integer type, and both must have the same type (E0202), which is the type of `i`. A number literal takes its type from the other bound: with `n: u8`, `0..n` is a range of `u8`. With two literals, the range is of `int`. A range of anything but integers, such as `0.0..1.0`, is E0239.
 - **Evaluated once.** Both bounds are evaluated before the first iteration, `a` first. Changing a variable used in `b` inside the body doesn't change how many times the loop runs.
 - **No overflow.** A range can end at the largest value of its type: with `lo: u8 = 250`, `for i in lo..255` runs for 250 to 254 and stops. `b` itself is never reached, so `..` can't include the largest value; there is no `a..=b` in `for` loops.
-- **Only in `for`.** `a..b` isn't a value: `let r = 0..10` or `f(0..10)` is E0103. Its bounds are whole expressions, so `0..n + 1` is `0..(n + 1)`. (`a..=b` is a [range pattern](09-pattern-matching.md#pattern-forms), and only allowed in patterns.)
+- **Only in `for`.** `a..b` isn't a value: `let r = 0..10` or `f(0..10)` is E0103. Its bounds are whole expressions, so `0..n + 1` is `0..(n + 1)`. Both bounds are required: `for i in n..` and `for i in ..n` are E0103; to loop without an end, use `loop` or `while`. (`a..=b` is a [range pattern](09-pattern-matching.md#pattern-forms), and only allowed in patterns.)
 
 ### Vectors
 

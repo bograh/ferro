@@ -31,7 +31,7 @@ Warnings (codes starting with `W`) print the same way, but with `warning[...]`. 
 |---|---|
 | E0101 | Expected one thing and found another. Common cases: two expressions on one line (`a b`), or a `let` without a name |
 | E0102 | Expected an expression, e.g. after a trailing `+` |
-| E0103 | A range outside the places it is allowed: `a..b` anywhere but what a `for` loop iterates over (`let r = 0..10`, `f(0..10)`), or `a..=b` anywhere but a pattern (`for i in 0..=9`; write `0..10`) |
+| E0103 | A range outside the places it is allowed: `a..b` anywhere but what a `for` loop iterates over (`let r = 0..10`, `f(0..10)`), or `a..=b` anywhere but a pattern (`for i in 0..=9`; write `0..10`); also a `for` loop's range with a missing bound (`for i in n..`, `for i in ..n`) |
 
 ## Names and types (E02xx)
 

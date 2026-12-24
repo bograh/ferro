@@ -1101,6 +1101,16 @@ impl Parser<'_> {
         self.diags.push(d);
     }
 
+    /// E0103 for a `for` loop's range with no `which` (lower or upper)
+    /// bound, at the `..`: `for i in ..n` or `for i in n..`.
+    fn missing_bound(&mut self, which: &str, span: Span) {
+        self.diags.push(
+            Diagnostic::error("E0103", "a range in a `for` loop needs both bounds")
+                .primary(span, format!("no {which} bound"))
+                .hint("write both bounds, as in `for i in 0..n`; to loop without an end, use `loop` or `while`"),
+        );
+    }
+
     /// `for pat in target { body }`. The target is a range `lo..hi` or an
     /// expression, with no struct literals at its top level, as for the
     /// condition of `while`.
@@ -1109,10 +1119,18 @@ impl Parser<'_> {
         let pat = self.parse_pattern()?;
         self.expect(TokenKind::In)?;
         let target = self.with_struct_lits(false, |p| {
+            if matches!(p.peek(), TokenKind::DotDot | TokenKind::DotDotEq) {
+                p.missing_bound("lower", p.peek_span());
+                return None;
+            }
             let lo = p.parse_binary(1)?;
             match p.peek() {
                 TokenKind::DotDot => {
-                    p.bump();
+                    let dots = p.bump().span;
+                    if p.at(&TokenKind::LBrace) {
+                        p.missing_bound("upper", dots);
+                        return None;
+                    }
                     let hi = p.parse_binary(1)?;
                     Some(ForTarget::Range(lo, hi))
                 }
@@ -1465,6 +1483,8 @@ mod tests {
         assert_eq!(parse_str("fn f() { let r = 0..10 }").1, vec!["E0103"]);
         assert_eq!(parse_str("fn f() { g(1..2) }").1, vec!["E0103"]);
         assert_eq!(parse_str("fn f() { for i in 0..=9 {} }").1, vec!["E0103"]);
+        assert_eq!(parse_str("fn f() { for i in 0.. {} }").1, vec!["E0103"]);
+        assert_eq!(parse_str("fn f() { for i in ..9 {} }").1, vec!["E0103"]);
         assert_eq!(parse_str("fn f() { for i 0..9 {} }").1, vec!["E0101"]);
     }
 
