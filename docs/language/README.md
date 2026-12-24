@@ -25,6 +25,8 @@ $ ferro run fib.fe
 0 1 1 2 3 5 8 13 21 34
 ```
 
+For longer programs, see the [examples](../../examples/README.md): FizzBuzz, a binary search tree, a JSON tokenizer, a word counter and more.
+
 ## Chapters
 
 1. [Lexical structure](01-lexical-structure.md): source files, comments, line breaks, literals, keywords
@@ -74,7 +76,7 @@ $ ferro run fib.fe
 | Debug builds that `gdb` and sanitizers map back to `.fe` lines (`#line`) | Implemented |
 | The `ferro` tool: `run`, `build`, `check`, `--release`, `--emit=c`, `--timings`, `--cc`, `--color` | Implemented |
 | Coloured diagnostics | Implemented |
-| Example programs in `examples/` | Planned (Plan 5) |
+| Example programs in `examples/` | Implemented |
 | Compile-speed benchmark | Planned (Plan 5) |
 | Traits, generics, closures | Planned (v0.2) |
 | Packages, `ferro test`, `ferro fmt` | Planned (v0.3) |

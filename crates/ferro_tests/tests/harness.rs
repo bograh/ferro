@@ -1,7 +1,9 @@
-//! Runs every program in `tests/run` and `tests/fail` (repo root).
+//! Runs every program in `tests/run`, `examples` and `tests/fail` (repo
+//! root).
 //!
-//! `tests/run/*.fe`: compiled and executed. Expected stdout is given by a
-//! comment block at the end of the file:
+//! `tests/run/*.fe` and `examples/*.fe`: compiled and executed, by the same
+//! rules. Expected stdout is given by a comment block at the end of the
+//! file:
 //!
 //! ```text
 //! // expect:
@@ -31,7 +33,8 @@
 //! line 3, and `// warning: W0402 @ 7` a warning on line 7. A column pins
 //! the label's start too: `// error: E0301 @ 8:19` means line 8, column 19
 //! (1-based, counting chars). A file with only warnings compiles.
-//! `tests/run` programs must compile without warnings.
+//! Run programs must compile without warnings, and each example must have
+//! an `// expect:` block.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -55,6 +58,14 @@ fn fe_files(dir: &str) -> Vec<PathBuf> {
         .collect();
     files.sort();
     assert!(!files.is_empty(), "no .fe files in {dir}");
+    files
+}
+
+/// The programs the run passes compile and execute: `tests/run` and the
+/// examples.
+fn run_files() -> Vec<PathBuf> {
+    let mut files = fe_files("tests/run");
+    files.extend(fe_files("examples"));
     files
 }
 
@@ -184,10 +195,17 @@ fn matches_annotations(expected: &[Reported], got: &[Reported]) -> bool {
     left.is_empty()
 }
 
-/// Builds and runs one `tests/run` program; `Err` describes the failure.
+/// Builds and runs one run program; `Err` describes the failure.
 fn run_one(path: &Path, out_dir: &Path, sanitize: bool, cc: &Option<String>) -> Result<(), String> {
     let file = load(path);
     let mut expect = parse_expect(&file.text);
+    let example = path.parent().is_some_and(|d| d.ends_with("examples"));
+    if example && !file.text.contains("// expect:") {
+        return Err(format!(
+            "{}: an example needs an `// expect:` block",
+            file.name
+        ));
+    }
     let exe = out_dir.join(path.file_stem().unwrap());
     let opts = BuildOptions {
         sanitize,
@@ -246,10 +264,10 @@ fn run_one(path: &Path, out_dir: &Path, sanitize: bool, cc: &Option<String>) -> 
     Ok(())
 }
 
-/// Runs every `tests/run` program, several at a time.
+/// Runs every `tests/run` program and example, several at a time.
 fn run_all(sanitize: bool, cc: Option<String>) {
     let out_dir = ferro_driver::temp_dir("ferro-tests").unwrap();
-    let files = fe_files("tests/run");
+    let files = run_files();
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
     let next = std::sync::atomic::AtomicUsize::new(0);
     let failures = std::sync::Mutex::new(vec![]);
@@ -351,7 +369,7 @@ fn run_tests_tcc() {
     run_all(false, Some("tcc".into()));
 }
 
-/// The generated C for every `tests/run` program, and the runtime, must be
+/// The generated C for every run program and example, and the runtime, must be
 /// ISO C11: checked with `-pedantic-errors` (gcc and clang only).
 #[test]
 fn generated_c_is_iso_c11() {
@@ -365,7 +383,7 @@ fn generated_c_is_iso_c11() {
     std::fs::write(dir.join(ferro_runtime::SOURCE_NAME), ferro_runtime::SOURCE).unwrap();
     let mut failures = vec![];
     let mut sources = vec![dir.join(ferro_runtime::SOURCE_NAME)];
-    for path in fe_files("tests/run") {
+    for path in run_files() {
         let file = load(&path);
         let c = match ferro_driver::compile_to_c(&file, false, &mut Timings::default()) {
             Ok(compiled) => compiled.c,
