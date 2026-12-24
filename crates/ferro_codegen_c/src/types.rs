@@ -743,3 +743,62 @@ pub(crate) fn write_value(m: &FirModule, stream: &str, v: &str, ty: Ty, debug: b
         TyKind::Param(_) => unreachable!("a type parameter in C"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use ferro_diag::Span;
+    use ferro_sema::{AdtKind, AdtTemplate, FieldDef, ParamDef};
+    use ferro_syntax::Symbol;
+
+    use super::*;
+
+    /// `type Pair[T] struct { a: T, b: Vec[T] }`, used as `Pair[T]` in
+    /// generic code and as `Pair[bool]`.
+    #[test]
+    fn types_with_parameters_are_skipped() {
+        let mut tcx = TyCtx::new();
+        let p = tcx.add_param(ParamDef {
+            name: "T".into(),
+            span: Span::default(),
+            bounds: vec![],
+        });
+        let t = tcx.param_ty(p);
+        let vec_t = tcx.intern(TyKind::Vec(t));
+        let field = |name: &str, ty| FieldDef {
+            name: name.into(),
+            sym: Symbol(0),
+            ty,
+        };
+        let pair = tcx.add_template(AdtTemplate {
+            name: "Pair".into(),
+            span: Span::default(),
+            params: vec![p],
+            kind: AdtKind::Struct(vec![field("a", t), field("b", vec_t)]),
+            builtin: None,
+        });
+        let open = tcx.template_ty(pair);
+        tcx.intern(TyKind::Box(open));
+        tcx.intern(TyKind::Tuple(vec![open, Ty::I64]));
+        tcx.option(vec_t);
+        let bools = tcx.instance(pair, vec![Ty::BOOL]);
+        let boxed = tcx.intern(TyKind::Box(bools));
+        let vec_bool = tcx.lookup(&TyKind::Vec(Ty::BOOL)).unwrap();
+        let m = FirModule {
+            fns: vec![],
+            main: 0,
+            tcx,
+        };
+        let types = GenTypes::new(&m);
+        assert_eq!(types.compound, [vec_bool, bools]);
+        assert_eq!(types.boxes, [boxed]);
+        assert_eq!(types.dropped, [vec_bool, bools, boxed]);
+        let mut c = String::new();
+        emit_types(&m, &types, &mut c);
+        emit_helper_prototypes(&m, &types, &mut c);
+        emit_helpers(&m, &types, &mut c);
+        // `{:?}` and C names use the name without type arguments.
+        assert!(c.contains(r#""Pair { ", 7);"#), "{c}");
+        assert!(c.contains("struct ferro_adt2_Pair {"), "{c}");
+        assert!(!c.contains("Pair["), "{c}");
+    }
+}

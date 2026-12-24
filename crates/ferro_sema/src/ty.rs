@@ -1284,6 +1284,370 @@ mod tests {
         assert!(tcx.contains_ref(vr) && !tcx.contains_ref(v));
     }
 
+    fn field(name: &str, ty: Ty) -> FieldDef {
+        FieldDef {
+            name: name.into(),
+            sym: Symbol(0),
+            ty,
+        }
+    }
+
+    fn variant(name: &str, fields: Vec<FieldDef>) -> VariantDef {
+        VariantDef {
+            name: name.into(),
+            sym: Symbol(0),
+            span: Span::default(),
+            fields,
+        }
+    }
+
+    fn param(tcx: &mut TyCtx, name: &str, bounds: &[Bound]) -> ParamId {
+        tcx.add_param(ParamDef {
+            name: name.into(),
+            span: Span::default(),
+            bounds: bounds.to_vec(),
+        })
+    }
+
+    fn template(tcx: &mut TyCtx, name: &str, params: &[ParamId], kind: AdtKind) -> TemplateId {
+        tcx.add_template(AdtTemplate {
+            name: name.into(),
+            span: Span::default(),
+            params: params.to_vec(),
+            kind,
+            builtin: None,
+        })
+    }
+
+    /// `type Pair[A, B] struct { a: A, b: B }`
+    fn pair_template(tcx: &mut TyCtx) -> TemplateId {
+        let (a, b) = (param(tcx, "A", &[]), param(tcx, "B", &[]));
+        let fields = vec![field("a", tcx.param_ty(a)), field("b", tcx.param_ty(b))];
+        template(tcx, "Pair", &[a, b], AdtKind::Struct(fields))
+    }
+
+    fn field_tys(tcx: &TyCtx, ty: Ty) -> Vec<Ty> {
+        tcx.adt_of(ty).unwrap().1.all_field_tys()
+    }
+
+    #[test]
+    fn instances_are_cached() {
+        let mut tcx = TyCtx::new();
+        let pair = pair_template(&mut tcx);
+        let p = tcx.instance(pair, vec![Ty::I64, Ty::STRING]);
+        assert_eq!(tcx.instance(pair, vec![Ty::I64, Ty::STRING]), p);
+        assert_ne!(tcx.instance(pair, vec![Ty::STRING, Ty::I64]), p);
+        let (_, def) = tcx.adt_of(p).unwrap();
+        assert_eq!(def.name, "Pair");
+        assert_eq!(def.generic, Some((pair, vec![Ty::I64, Ty::STRING])));
+        assert_eq!(field_tys(&tcx, p), [Ty::I64, Ty::STRING]);
+        let o = tcx.option(p);
+        let pp = tcx.instance(pair, vec![p, o]);
+        assert_eq!(
+            tcx.display(pp),
+            "Pair[Pair[i64, String], Option[Pair[i64, String]]]"
+        );
+        assert_eq!(field_tys(&tcx, pp), [p, o]);
+        assert!(tcx.needs_drop(p) && !tcx.has_param(pp));
+        let ints = tcx.instance(pair, vec![Ty::I64, Ty::I64]);
+        assert!(!tcx.needs_drop(ints) && !tcx.is_copy(ints));
+    }
+
+    #[test]
+    fn equal_instances_from_different_ways() {
+        let mut tcx = TyCtx::new();
+        let pair = pair_template(&mut tcx);
+        let t = param(&mut tcx, "T", &[]);
+        let u = param(&mut tcx, "U", &[]);
+        let (tt, ut) = (tcx.param_ty(t), tcx.param_ty(u));
+        let vec_int = tcx.intern(TyKind::Vec(Ty::I64));
+        let direct = tcx.instance(pair, vec![vec_int, Ty::BOOL]);
+        // Pair[T, U] with T = Vec[int], U = bool.
+        let open = tcx.instance(pair, vec![tt, ut]);
+        let map = HashMap::from([(t, vec_int), (u, Ty::BOOL)]);
+        assert_eq!(tcx.subst(open, &map), direct);
+        // Pair[Vec[T], bool] with T = int.
+        let vec_t = tcx.intern(TyKind::Vec(tt));
+        let half = tcx.instance(pair, vec![vec_t, Ty::BOOL]);
+        assert_eq!(tcx.subst(half, &HashMap::from([(t, Ty::I64)])), direct);
+        // The template's own type, through its parameters.
+        let own = tcx.template_ty(pair);
+        assert_eq!(tcx.template_ty(pair), own);
+        let params = tcx.template(pair).params.clone();
+        let map = params.into_iter().zip([vec_int, Ty::BOOL]).collect();
+        assert_eq!(tcx.subst(own, &map), direct);
+        // And the fields of an instance made from an open one.
+        assert_eq!(field_tys(&tcx, half), [vec_t, Ty::BOOL]);
+        assert_eq!(field_tys(&tcx, direct), [vec_int, Ty::BOOL]);
+    }
+
+    #[test]
+    fn substitution() {
+        let mut tcx = TyCtx::new();
+        let t = param(&mut tcx, "T", &[]);
+        let u = param(&mut tcx, "U", &[]);
+        let (tt, ut) = (tcx.param_ty(t), tcx.param_ty(u));
+        let r = tcx.intern(TyKind::Ref(true, tt));
+        let b = tcx.intern(TyKind::Box(ut));
+        let v = tcx.intern(TyKind::Vec(b));
+        let res = tcx.result(v, tt);
+        let tuple = tcx.intern(TyKind::Tuple(vec![r, v, res, Ty::BOOL]));
+        assert_eq!(
+            tcx.display(tuple),
+            "(&mut T, Vec[Box[U]], Result[Vec[Box[U]], T], bool)"
+        );
+        let map = HashMap::from([(t, Ty::STRING), (u, Ty::I32)]);
+        let new = tcx.subst(tuple, &map);
+        assert_eq!(
+            tcx.display(new),
+            "(&mut String, Vec[Box[i32]], Result[Vec[Box[i32]], String], bool)"
+        );
+        assert!(tcx.has_param(tuple) && !tcx.has_param(new));
+        assert_eq!(tcx.subst(new, &map), new);
+        // A parameter that isn't in the map stays, and parameters are
+        // replaced all at once: swapping T and U works.
+        assert_eq!(tcx.subst(tt, &HashMap::from([(u, Ty::I64)])), tt);
+        let tu = tcx.intern(TyKind::Tuple(vec![tt, ut]));
+        let swapped = tcx.subst(tu, &HashMap::from([(t, ut), (u, tt)]));
+        assert_eq!(tcx.display(swapped), "(U, T)");
+        // No type is made for a type without parameters.
+        let count = tcx.all().count();
+        assert_eq!(tcx.subst(Ty::I64, &map), Ty::I64);
+        assert_eq!(tcx.all().count(), count);
+    }
+
+    #[test]
+    fn recursive_templates() {
+        // type Tree[T] enum { Leaf, Node(l: Box[Tree[T]], x: T) }
+        let mut tcx = TyCtx::new();
+        let t = param(&mut tcx, "T", &[]);
+        let tt = tcx.param_ty(t);
+        tcx.begin_decls();
+        let tree = template(&mut tcx, "Tree", &[t], AdtKind::Enum(vec![]));
+        // Made before the fields are known, as by another type's field.
+        let ints = tcx.instance(tree, vec![Ty::I64]);
+        let own = tcx.template_ty(tree);
+        let boxed = tcx.intern(TyKind::Box(own));
+        let node = vec![field("l", boxed), field("x", tt)];
+        let kind = AdtKind::Enum(vec![variant("Leaf", vec![]), variant("Node", node)]);
+        // An answer from before the fields are known is forgotten.
+        assert!(!tcx.needs_drop(ints));
+        tcx.set_template_kind(tree, kind);
+        assert!(tcx.finish_decls().is_empty());
+        assert!(tcx.needs_drop(ints));
+        assert_eq!(field_tys(&tcx, own), [boxed, tt]);
+        let box_ints = tcx.intern(TyKind::Box(ints));
+        assert_eq!(field_tys(&tcx, ints), [box_ints, Ty::I64]);
+        let (_, def) = tcx.adt_of(ints).unwrap();
+        assert_eq!(def.variant_path(1), "Tree.Node");
+        // Made after the declarations.
+        let strings = tcx.instance(tree, vec![Ty::STRING]);
+        let box_strings = tcx.intern(TyKind::Box(strings));
+        assert_eq!(field_tys(&tcx, strings), [box_strings, Ty::STRING]);
+        assert!(!tcx.contains_itself(own));
+    }
+
+    #[test]
+    fn mutually_recursive_templates() {
+        // type A[T] struct { x: T, b: Vec[B[T, int]] }
+        // type B[X, Y] struct { a: Option[Box[A[X]]], y: Y }
+        let mut tcx = TyCtx::new();
+        let (t, x, y) = (
+            param(&mut tcx, "T", &[]),
+            param(&mut tcx, "X", &[]),
+            param(&mut tcx, "Y", &[]),
+        );
+        let (tt, xt, yt) = (tcx.param_ty(t), tcx.param_ty(x), tcx.param_ty(y));
+        tcx.begin_decls();
+        let a = template(&mut tcx, "A", &[t], AdtKind::Struct(vec![]));
+        let b = template(&mut tcx, "B", &[x, y], AdtKind::Struct(vec![]));
+        let bti = tcx.instance(b, vec![tt, Ty::I64]);
+        let bs = tcx.intern(TyKind::Vec(bti));
+        tcx.set_template_kind(a, AdtKind::Struct(vec![field("x", tt), field("b", bs)]));
+        let ax = tcx.instance(a, vec![xt]);
+        let bax = tcx.intern(TyKind::Box(ax));
+        let oax = tcx.option(bax);
+        tcx.set_template_kind(b, AdtKind::Struct(vec![field("a", oax), field("y", yt)]));
+        assert!(tcx.finish_decls().is_empty());
+
+        let a_str = tcx.instance(a, vec![Ty::STRING]);
+        let vec_b = field_tys(&tcx, a_str)[1];
+        assert_eq!(tcx.display(vec_b), "Vec[B[String, i64]]");
+        let b_str = tcx.vec_elem(vec_b).unwrap();
+        assert_eq!(tcx.instance(b, vec![Ty::STRING, Ty::I64]), b_str);
+        let back = tcx
+            .builtin_payload(field_tys(&tcx, b_str)[0], BuiltinEnum::SOME)
+            .unwrap();
+        assert_eq!(tcx.box_inner(back), Some(a_str));
+        assert_eq!(field_tys(&tcx, b_str)[1], Ty::I64);
+    }
+
+    /// Many templates, each holding a box of the one before.
+    #[test]
+    fn long_chains_of_templates() {
+        let mut tcx = TyCtx::new();
+        tcx.begin_decls();
+        let mut last = None;
+        for i in 0..100 {
+            let t = param(&mut tcx, "T", &[]);
+            let tt = tcx.param_ty(t);
+            let inner = last.map_or(tt, |l| tcx.instance(l, vec![tt]));
+            let boxed = tcx.intern(TyKind::Box(inner));
+            let kind = AdtKind::Struct(vec![field("x", boxed)]);
+            last = Some(template(&mut tcx, &format!("T{i}"), &[t], kind));
+        }
+        assert!(tcx.finish_decls().is_empty());
+        let ty = tcx.instance(last.unwrap(), vec![Ty::I64]);
+        assert!(tcx.needs_drop(ty) && !tcx.contains_itself(ty));
+    }
+
+    #[test]
+    fn parameters_get_the_strictest_answers() {
+        let mut tcx = TyCtx::new();
+        let t = param(&mut tcx, "T", &[]);
+        let c = param(&mut tcx, "C", &[Bound::Copy]);
+        let (tt, ct) = (tcx.param_ty(t), tcx.param_ty(c));
+        assert!(!tcx.is_copy(tt) && tcx.needs_drop(tt));
+        assert!(tcx.is_copy(ct) && !tcx.needs_drop(ct));
+        for p in [tt, ct] {
+            assert!(tcx.has_param(p) && !tcx.contains_ref(p));
+            assert!(!tcx.has_empty_value(p));
+            assert_eq!(tcx.deref_target(p), None);
+            assert_eq!((tcx.auto_deref(p), tcx.strip_refs(p)), (p, p));
+            assert_eq!(tcx.deref_mutability(p), None);
+            assert!(!tcx.is_int(p) && !tcx.is_float(p));
+            assert!(tcx.adt_of(p).is_none() && tcx.vec_elem(p).is_none());
+            assert!(tcx.builtin_enum_of(p).is_none() && tcx.tuple_elems(p).is_none());
+        }
+        // Inside other types.
+        let tuple = |tcx: &mut TyCtx, a, b| tcx.intern(TyKind::Tuple(vec![a, b]));
+        let (tc, cc) = (tuple(&mut tcx, tt, ct), tuple(&mut tcx, ct, Ty::I64));
+        assert!(!tcx.is_copy(tc) && tcx.needs_drop(tc));
+        assert!(tcx.is_copy(cc) && !tcx.needs_drop(cc));
+        let r = tcx.intern(TyKind::Ref(false, tt));
+        assert!(tcx.is_copy(r) && !tcx.needs_drop(r) && tcx.contains_ref(r));
+        assert_eq!(tcx.auto_deref(r), tt);
+        let (ot, oc) = (tcx.option(tt), tcx.option(ct));
+        assert!(tcx.needs_drop(ot) && !tcx.needs_drop(oc));
+        assert!(tcx.has_empty_value(ot));
+    }
+
+    #[test]
+    fn references_in_type_arguments_are_found() {
+        let mut tcx = TyCtx::new();
+        let r = tcx.intern(TyKind::Ref(false, Ty::STRING));
+        let opt = tcx.option(r);
+        let pair = pair_template(&mut tcx);
+        let p = tcx.instance(pair, vec![Ty::I64, opt]);
+        let v = tcx.intern(TyKind::Vec(p));
+        assert!(tcx.contains_ref(p) && tcx.contains_ref(v));
+        // Also when no field uses the argument.
+        let t = param(&mut tcx, "T", &[]);
+        let id = template(&mut tcx, "Id", &[t], AdtKind::Struct(vec![]));
+        let hidden = tcx.instance(id, vec![r]);
+        assert!(tcx.contains_ref(hidden) && !tcx.needs_drop(hidden));
+        let plain = tcx.instance(pair, vec![Ty::I64, Ty::STRING]);
+        assert!(!tcx.contains_ref(plain));
+    }
+
+    #[test]
+    fn bounds() {
+        use Bound::*;
+        let mut tcx = TyCtx::new();
+        let holds = |tcx: &TyCtx, ty| -> Vec<Bound> {
+            let all = [Copy, Clone, Eq, Ord].into_iter();
+            all.filter(|&b| tcx.satisfies(ty, b)).collect()
+        };
+        for ty in [Ty::I64, Ty::U8, Ty::F64, Ty::BOOL, Ty::CHAR] {
+            assert_eq!(holds(&tcx, ty), [Copy, Clone, Eq, Ord]);
+        }
+        assert_eq!(holds(&tcx, Ty::UNIT), [Copy, Clone, Eq]);
+        assert_eq!(holds(&tcx, Ty::STRING), [Clone, Eq]);
+        let ints = tcx.intern(TyKind::Tuple(vec![Ty::I64, Ty::I64]));
+        let int_ref = tcx.intern(TyKind::Ref(false, Ty::I64));
+        assert_eq!(holds(&tcx, ints), [Copy, Clone]);
+        assert_eq!(holds(&tcx, int_ref), [Copy, Clone]);
+        let (b, v) = (
+            tcx.intern(TyKind::Box(Ty::I64)),
+            tcx.intern(TyKind::Vec(Ty::I64)),
+        );
+        let o = tcx.option(Ty::I64);
+        for ty in [b, v, o] {
+            assert_eq!(holds(&tcx, ty), [Clone]);
+        }
+
+        // A parameter has the bounds it declares, and Copy implies Clone.
+        let cases: [(&[Bound], &[Bound]); 6] = [
+            (&[], &[]),
+            (&[Copy], &[Copy, Clone]),
+            (&[Clone], &[Clone]),
+            (&[Eq], &[Eq]),
+            (&[Ord], &[Ord]),
+            (&[Ord, Clone], &[Clone, Ord]),
+        ];
+        for (declared, expected) in cases {
+            let p = param(&mut tcx, "T", declared);
+            let ty = tcx.param_ty(p);
+            assert_eq!(holds(&tcx, ty), expected);
+            // Cloning a type clones the parameters in it, but not what a
+            // reference points to.
+            let vec = tcx.intern(TyKind::Vec(ty));
+            let deep = tcx.result(Ty::I64, vec);
+            let r = tcx.intern(TyKind::Ref(false, ty));
+            assert_eq!(tcx.satisfies(deep, Clone), expected.contains(&Clone));
+            assert!(tcx.satisfies(r, Clone));
+        }
+    }
+
+    /// `Pair[P, P]`, nested 64 times, has a name of 2^64 parts.
+    #[test]
+    fn deeply_nested_instances() {
+        let mut tcx = TyCtx::new();
+        let pair = pair_template(&mut tcx);
+        let t = param(&mut tcx, "T", &[]);
+        let mut open = tcx.param_ty(t);
+        let mut closed = Ty::STRING;
+        for _ in 0..64 {
+            open = tcx.instance(pair, vec![open, open]);
+            open = tcx.intern(TyKind::Tuple(vec![open, open]));
+            closed = tcx.instance(pair, vec![closed, closed]);
+            closed = tcx.intern(TyKind::Tuple(vec![closed, closed]));
+        }
+        let map = HashMap::from([(t, Ty::STRING)]);
+        assert_eq!(tcx.subst(open, &map), closed);
+        assert!(tcx.needs_drop(closed) && !tcx.contains_ref(closed));
+        assert!(!tcx.satisfies(open, Bound::Clone));
+        let ints = tcx.subst(open, &HashMap::from([(t, Ty::I64)]));
+        assert!(!tcx.needs_drop(ints));
+        assert_eq!(
+            tcx.display(closed),
+            "(Pair[(Pair[(..), (..)], Pair[(..), (..)]), (Pair[(..), (..)], Pair[(..), (..)])], \
+             Pair[(Pair[(..), (..)], Pair[(..), (..)]), (Pair[(..), (..)], Pair[(..), (..)])])"
+        );
+    }
+
+    #[test]
+    fn long_names_are_shortened() {
+        let mut tcx = TyCtx::new();
+        let mut ty = Ty::I64;
+        for _ in 0..40 {
+            ty = tcx.intern(TyKind::Box(ty));
+        }
+        let full = format!("{}i64{}", "Box[".repeat(40), "]".repeat(40));
+        assert_eq!(full.len(), MAX_NAME + 3);
+        let short = format!("{}..{}", "Box[".repeat(39), "]".repeat(39));
+        assert_eq!(tcx.display(ty), short);
+        // One level less fits.
+        let inner = tcx.box_inner(ty).unwrap();
+        assert_eq!(tcx.display(inner), full[4..full.len() - 1]);
+        // The program's own names are never cut.
+        let long = "N".repeat(1000);
+        let t = param(&mut tcx, "T", &[]);
+        let named = template(&mut tcx, &long, &[t], AdtKind::Struct(vec![]));
+        let ty = tcx.instance(named, vec![Ty::I64]);
+        assert_eq!(tcx.display(ty), format!("{long}[..]"));
+    }
+
     #[test]
     fn integer_ranges() {
         assert_eq!(IntTy::I8.min(), -128);

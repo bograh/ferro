@@ -217,3 +217,279 @@ impl TyCtx {
         a == b || template(a).is_some_and(|t| template(b) == Some(t))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use ferro_diag::Span;
+    use ferro_syntax::Symbol;
+
+    use super::*;
+    use crate::{AdtDef, AdtTemplate, FieldDef, ParamDef, VariantDef};
+
+    fn edge(from: u32, to: u32, grows: bool) -> ParamEdge {
+        ParamEdge {
+            from: ParamId(from),
+            to: ParamId(to),
+            grows,
+        }
+    }
+
+    #[test]
+    fn cycles_that_grow() {
+        // Calling oneself with the same type, or a larger one.
+        assert!(endless_edges(&[edge(0, 0, false)]).is_empty());
+        assert_eq!(endless_edges(&[edge(0, 0, true)]), [0]);
+        // A cycle of two that grows once on the way.
+        let two = [edge(0, 1, false), edge(1, 0, true), edge(1, 2, true)];
+        assert_eq!(endless_edges(&two), [1]);
+        // Growing without a way back.
+        let line = [edge(0, 1, true), edge(1, 2, true), edge(3, 0, true)];
+        assert!(endless_edges(&line).is_empty());
+        // Two cycles joined by an edge that grows.
+        let joined = [
+            edge(0, 1, false),
+            edge(1, 0, false),
+            edge(1, 2, true),
+            edge(2, 3, false),
+            edge(3, 2, false),
+        ];
+        assert!(endless_edges(&joined).is_empty());
+        assert!(endless_edges(&[]).is_empty());
+        // Long enough to overflow the stack if the search recursed.
+        let n = 20_000;
+        let mut ring: Vec<ParamEdge> = (0..n).map(|i| edge(i, (i + 1) % n, false)).collect();
+        assert!(endless_edges(&ring).is_empty());
+        ring[7].grows = true;
+        assert_eq!(endless_edges(&ring), [7]);
+    }
+
+    /// Declares structs that can mention each other.
+    struct Decls {
+        tcx: TyCtx,
+    }
+
+    impl Decls {
+        fn new() -> Decls {
+            let mut tcx = TyCtx::new();
+            tcx.begin_decls();
+            Decls { tcx }
+        }
+
+        /// A template with one parameter, whose type is returned too.
+        fn template(&mut self, name: &str) -> (TemplateId, Ty) {
+            let p = self.tcx.add_param(ParamDef {
+                name: "T".into(),
+                span: Span::default(),
+                bounds: vec![],
+            });
+            let t = self.tcx.add_template(AdtTemplate {
+                name: name.into(),
+                span: Span::default(),
+                params: vec![p],
+                kind: AdtKind::Struct(vec![]),
+                builtin: None,
+            });
+            (t, self.tcx.param_ty(p))
+        }
+
+        fn plain(&mut self, name: &str) -> Ty {
+            self.tcx.add_adt(AdtDef {
+                name: name.into(),
+                span: Span::default(),
+                kind: AdtKind::Struct(vec![]),
+                builtin: None,
+                generic: None,
+            })
+        }
+
+        fn app(&mut self, t: TemplateId, arg: Ty) -> Ty {
+            self.tcx.instance(t, vec![arg])
+        }
+
+        fn boxed(&mut self, ty: Ty) -> Ty {
+            self.tcx.intern(TyKind::Box(ty))
+        }
+
+        fn vec(&mut self, ty: Ty) -> Ty {
+            self.tcx.intern(TyKind::Vec(ty))
+        }
+
+        fn fields(&mut self, t: TemplateId, tys: &[Ty]) {
+            self.tcx.set_template_kind(t, AdtKind::Struct(defs(tys)));
+        }
+
+        fn plain_fields(&mut self, ty: Ty, tys: &[Ty]) {
+            let (id, _) = self.tcx.adt_of(ty).unwrap();
+            self.tcx.set_adt_kind(id, AdtKind::Struct(defs(tys)));
+        }
+
+        /// Whether `t` contains itself, after `finish_decls`.
+        fn infinite(&mut self, t: TemplateId) -> bool {
+            let ty = self.tcx.template_ty(t);
+            self.tcx.contains_itself(ty)
+        }
+    }
+
+    fn defs(tys: &[Ty]) -> Vec<FieldDef> {
+        tys.iter()
+            .map(|&ty| FieldDef {
+                name: "f".into(),
+                sym: Symbol(0),
+                ty,
+            })
+            .collect()
+    }
+
+    fn at(template: TemplateId, field: u32) -> EndlessField {
+        EndlessField {
+            template,
+            variant: None,
+            field,
+        }
+    }
+
+    #[test]
+    fn endless_template() {
+        // type D[T] struct { n: T, x: Option[Box[D[Vec[T]]]] }
+        let mut d = Decls::new();
+        let (dt, t) = d.template("D");
+        let vt = d.vec(t);
+        let inner = d.app(dt, vt);
+        let boxed = d.boxed(inner);
+        let opt = d.tcx.option(boxed);
+        d.fields(dt, &[t, opt]);
+        assert_eq!(d.tcx.finish_decls(), [at(dt, 1)]);
+        // What is left is an ordinary type, with no second error.
+        let ty = d.app(dt, Ty::I64);
+        let (_, def) = d.tcx.adt_of(ty).unwrap();
+        assert_eq!(def.all_field_tys(), [Ty::I64, Ty::ERROR]);
+        assert!(!d.infinite(dt));
+    }
+
+    #[test]
+    fn endless_through_another_template_or_an_enum() {
+        // type A[T] struct { b: Box[B[(T, T)]] }
+        // type B[T] enum { X, Y(int, Vec[A[T]]) }
+        let mut d = Decls::new();
+        let (a, ta) = d.template("A");
+        let (b, tb) = d.template("B");
+        let pair = d.tcx.intern(TyKind::Tuple(vec![ta, ta]));
+        let inner = d.app(b, pair);
+        let boxed = d.boxed(inner);
+        d.fields(a, &[boxed]);
+        let back = d.app(a, tb);
+        let vec = d.vec(back);
+        let variant = |fields| VariantDef {
+            name: "V".into(),
+            sym: Symbol(0),
+            span: Span::default(),
+            fields,
+        };
+        let kind = AdtKind::Enum(vec![variant(vec![]), variant(defs(&[Ty::I64, vec]))]);
+        d.tcx.set_template_kind(b, kind);
+        assert_eq!(d.tcx.finish_decls(), [at(a, 0)]);
+
+        // type E[T] enum { V(int, Box[E[Vec[T]]]) }
+        let mut d = Decls::new();
+        let (e, t) = d.template("E");
+        let vt = d.vec(t);
+        let inner = d.app(e, vt);
+        let boxed = d.boxed(inner);
+        let kind = AdtKind::Enum(vec![variant(vec![]), variant(defs(&[Ty::I64, boxed]))]);
+        d.tcx.set_template_kind(e, kind);
+        let found = EndlessField {
+            template: e,
+            variant: Some(1),
+            field: 1,
+        };
+        assert_eq!(d.tcx.finish_decls(), [found]);
+    }
+
+    #[test]
+    fn endless_only_in_a_type_argument() {
+        // type Id[T] struct {}
+        // type D[T] struct { x: Id[D[Id[T]]] }
+        let mut d = Decls::new();
+        let (id, _) = d.template("Id");
+        let (dt, t) = d.template("D");
+        let it = d.app(id, t);
+        let inner = d.app(dt, it);
+        let field = d.app(id, inner);
+        d.fields(dt, &[field]);
+        assert_eq!(d.tcx.finish_decls(), [at(dt, 0)]);
+    }
+
+    #[test]
+    fn templates_that_end() {
+        // type W[T] struct { x: T }
+        // type D[T] struct { a: Box[D[int]], b: Box[D[T]], c: W[W[Vec[T]]] }
+        let mut d = Decls::new();
+        let (w, tw) = d.template("W");
+        d.fields(w, &[tw]);
+        let (dt, t) = d.template("D");
+        let di = d.app(dt, Ty::I64);
+        let a = d.boxed(di);
+        let same = d.app(dt, t);
+        let b = d.boxed(same);
+        let vt = d.vec(t);
+        let wv = d.app(w, vt);
+        let c = d.app(w, wv);
+        d.fields(dt, &[a, b, c]);
+        assert!(d.tcx.finish_decls().is_empty());
+        assert!(!d.infinite(dt) && !d.infinite(w));
+        // Vectors of vectors of D are fine from outside.
+        let vd = d.vec(di);
+        assert!(!d.tcx.contains_itself(di));
+        assert_ne!(d.app(dt, vd), di);
+    }
+
+    #[test]
+    fn infinite_size() {
+        // type W[T] struct { x: T }
+        // type D[T] struct { x: Option[D[String]] }
+        // type A struct { x: W[A] }
+        // type B struct { x: (int, A), y: W[W[int]] }
+        // type C struct { x: W[Vec[C]], y: Box[C] }
+        let mut d = Decls::new();
+        let (w, tw) = d.template("W");
+        d.fields(w, &[tw]);
+        let (dt, _) = d.template("D");
+        let ds = d.app(dt, Ty::STRING);
+        let opt = d.tcx.option(ds);
+        d.fields(dt, &[opt]);
+        let a = d.plain("A");
+        let wa = d.app(w, a);
+        d.plain_fields(a, &[wa]);
+        let b = d.plain("B");
+        let ia = d.tcx.intern(TyKind::Tuple(vec![Ty::I64, a]));
+        let wi = d.app(w, Ty::I64);
+        let wwi = d.app(w, wi);
+        d.plain_fields(b, &[ia, wwi]);
+        let c = d.plain("C");
+        let vc = d.vec(c);
+        let wvc = d.app(w, vc);
+        let bc = d.boxed(c);
+        d.plain_fields(c, &[wvc, bc]);
+        // None of these grows, so filling them in ends.
+        assert!(d.tcx.finish_decls().is_empty());
+        assert!(d.infinite(dt) && d.tcx.contains_itself(a));
+        assert!(!d.infinite(w));
+        assert!(!d.tcx.contains_itself(b) && !d.tcx.contains_itself(c));
+    }
+
+    #[test]
+    fn infinite_size_through_two_templates() {
+        // type P[T] struct { q: Q[T], x: T }
+        // type Q[T] struct { p: Option[P[int]] }
+        let mut d = Decls::new();
+        let (p, tp) = d.template("P");
+        let (q, _) = d.template("Q");
+        let qt = d.app(q, tp);
+        d.fields(p, &[qt, tp]);
+        let pi = d.app(p, Ty::I64);
+        let opt = d.tcx.option(pi);
+        d.fields(q, &[opt]);
+        assert!(d.tcx.finish_decls().is_empty());
+        assert!(d.infinite(p) && d.infinite(q));
+    }
+}

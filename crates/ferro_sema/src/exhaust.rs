@@ -460,4 +460,35 @@ mod tests {
         let r = check_match(&tcx, Ty::CHAR, &arms);
         assert_eq!(r.missing[0], "'\\0'..='`'");
     }
+
+    /// Only `_` or a name covers a value of a parameter's type, also
+    /// inside an enum.
+    #[test]
+    fn parameters_are_opaque() {
+        let mut tcx = TyCtx::new();
+        let t = tcx.add_param(crate::ParamDef {
+            name: "T".into(),
+            span: Default::default(),
+            bounds: vec![],
+        });
+        let t = tcx.param_ty(t);
+        let r = check_match(&tcx, t, &[]);
+        assert_eq!(r.missing, vec!["_"]);
+        let r = check_match(&tcx, t, &[(DPat::wild(), true)]);
+        assert_eq!(r.missing, vec!["_"]);
+        let r = check_match(&tcx, t, &[(DPat::wild(), false), (DPat::wild(), false)]);
+        assert!(r.missing.is_empty());
+        assert_eq!(r.unreachable, vec![1]);
+        assert!(is_irrefutable(&tcx, t, &DPat::wild()));
+
+        let opt = tcx.option(t);
+        let some = DPat::new(Ctor::Variant(1), vec![DPat::wild()]);
+        let none = DPat::new(Ctor::Variant(0), vec![]);
+        let r = check_match(&tcx, opt, &[(some.clone(), false)]);
+        assert_eq!(r.missing, vec!["None"]);
+        let r = check_match(&tcx, opt, &[(none.clone(), false)]);
+        assert_eq!(r.missing, vec!["Some(_)"]);
+        let r = check_match(&tcx, opt, &[(some, false), (none, false)]);
+        assert!(r.missing.is_empty() && r.unreachable.is_empty());
+    }
 }
