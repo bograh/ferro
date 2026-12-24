@@ -1,0 +1,32 @@
+// Types that contain themselves with ever larger arguments, or by value.
+type Cell[T] struct { v: T }
+
+// Each level holds a longer type.
+type D[T] struct { x: Option[Box[D[Vec[T]]]] } // error: E0242 @ 5
+
+// By value through a generic type.
+type W[T] struct { x: T }
+type A struct { x: W[A] } // error: E0229 @ 9
+
+// Grows through a tuple.
+type D2[T] struct { x: Vec[D2[(T, T)]] } // error: E0242 @ 12
+
+// Grows through two types.
+type A2[T] struct { x: Vec[B[Box[T]]] } // error: E0242 @ 15
+type B[T] struct { x: Vec[A2[T]] }
+
+// In a variant.
+type D3[T] enum { A, A2(n: int), B(n: int, x: Box[D3[Option[T]]]) } // error: E0242 @ 19
+fn f(d: D3[int]) {}
+
+// By value with other arguments.
+type D4[T] struct { x: Option[D4[String]] } // error: E0229 @ 23
+
+// By value.
+type D5[T] struct { t: T, x: D5[T] } // error: E0229 @ 26
+
+// Through two templates.
+type A3[T] struct { x: Option[B2[T]] } // error: E0229 @ 29
+type B2[T] struct { x: Cell[A3[int]] } // error: E0229 @ 30
+
+fn main() {}

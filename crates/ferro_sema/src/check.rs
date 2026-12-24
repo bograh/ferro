@@ -1,16 +1,19 @@
 //! The type checker: items, function bodies, blocks and shared helpers.
 //! Expression checking lives in `expr.rs`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ferro_diag::{Diagnostic, Diagnostics, Span};
 use ferro_syntax::ast::*;
 use ferro_syntax::{Interner, Symbol};
 
+use crate::endless::EndlessField;
+use crate::generics::TypeRef;
+use crate::infer::RefArg;
 use crate::own::TypePos;
 use crate::{
-    AdtDef, AdtKind, FieldDef, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, Tables, Ty,
-    TyKind, VariantDef,
+    AdtDef, AdtKind, AdtTemplate, FieldDef, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo,
+    ParamId, Tables, TemplateId, Ty, TyKind, VariantDef,
 };
 
 pub fn check(module: &Module, interner: &Interner, diags: &mut Diagnostics) -> Tables {
@@ -36,16 +39,19 @@ pub fn check_with(
         },
         fn_by_name: HashMap::new(),
         type_by_name: HashMap::new(),
+        type_spans: HashMap::new(),
         methods: HashMap::new(),
         self_ty: None,
+        type_params: vec![],
+        fn_type_params: HashMap::new(),
+        bad_params: HashSet::new(),
+        type_exprs: HashSet::new(),
+        ref_args: HashMap::new(),
         scopes: vec![],
         ret_ty: Ty::UNIT,
         ret_span: Span::default(),
         loops: vec![],
     };
-    if crate::no_generics::reject(module, cx.diags) {
-        return cx.t;
-    }
     cx.collect_types();
     cx.collect_fns();
     if require_main {
@@ -91,11 +97,31 @@ pub(crate) struct Checker<'a> {
     pub(crate) t: Tables,
     pub(crate) fn_by_name: HashMap<Symbol, FnId>,
     /// User-defined types by name.
-    pub(crate) type_by_name: HashMap<Symbol, Ty>,
-    /// Methods and associated functions by (`impl` type, name).
-    pub(crate) methods: HashMap<(Ty, Symbol), FnId>,
+    pub(crate) type_by_name: HashMap<Symbol, TypeRef>,
+    /// The name of every user-defined type, where it is declared. Complete
+    /// before the first type parameter is declared.
+    pub(crate) type_spans: HashMap<Symbol, Span>,
+    /// Methods and associated functions by (`impl` type, name). See
+    /// `method_of`.
+    pub(crate) methods: HashMap<(TypeRef, Symbol), FnId>,
     /// The type `Self` refers to: the `impl` type, while checking one.
     pub(crate) self_ty: Option<Ty>,
+    /// The type parameters in scope. `Ty::ERROR` for one that an `impl`
+    /// header should have declared.
+    pub(crate) type_params: Vec<(Symbol, Ty)>,
+    /// `type_params` for the body of each generic function.
+    fn_type_params: HashMap<FnId, Vec<(Symbol, Ty)>>,
+    /// Parameters that no type can name, because of an error in their
+    /// declaration (E0212). Not finding their type isn't another error.
+    pub(crate) bad_params: HashSet<ParamId>,
+    /// Expressions that name a type or a function with type arguments:
+    /// the `Stack[int]` of `Stack[int].new()`. They have no value, so the
+    /// ownership checks skip them.
+    pub(crate) type_exprs: HashSet<ExprId>,
+    /// Type arguments of the current function's body that hold references,
+    /// by the call, struct literal or variant. `check_ref_escapes` reports
+    /// them, because an error inside the expression may cover it.
+    pub(crate) ref_args: HashMap<ExprId, RefArg>,
     pub(crate) scopes: Vec<HashMap<Symbol, LocalId>>,
     pub(crate) ret_ty: Ty,
     /// The return type as written, or the function's name if it has none.
@@ -148,24 +174,27 @@ impl Checker<'_> {
                 }
             },
             &TypeExprKind::Named(sym) => {
-                let Some(g) = Generic::named(self.name(sym)) else {
+                if let Some(ty) = self.type_param(sym) {
+                    return ty;
+                }
+                let Some(ctor) = self.type_ctor(sym) else {
                     return self.resolve_type_name(sym, t.span);
                 };
+                let arity = self.ctor_arity(ctor);
                 let msg = format!(
                     "missing {} for `{}`",
-                    plural(g.arity(), "type argument"),
-                    g.name()
+                    plural(arity, "type argument"),
+                    self.name(sym)
                 );
-                self.err(
-                    Diagnostic::error("E0236", msg)
-                        .primary(t.span, format!("expected {}", count(g.arity())))
-                        .hint(g.hint()),
-                );
+                let d = Diagnostic::error("E0236", msg)
+                    .primary(t.span, format!("expected {}", count(arity)))
+                    .hint(self.ctor_hint(ctor));
+                self.err(d);
                 Ty::ERROR
             }
             TypeExprKind::Generic(name, args) => {
-                let Some(g) = Generic::named(self.name(name.sym)) else {
-                    let ty = self.resolve_type_name(name.sym, name.span);
+                let Some(ctor) = self.type_ctor(name.sym) else {
+                    let ty = self.plain_type(*name);
                     for a in args {
                         self.resolve_type(a);
                     }
@@ -179,43 +208,97 @@ impl Checker<'_> {
                     }
                     return Ty::ERROR;
                 };
-                if args.len() != g.arity() {
+                let arity = self.ctor_arity(ctor);
+                if args.len() != arity {
                     let msg = format!(
                         "`{}` takes {} but {} were supplied",
-                        g.name(),
-                        count(g.arity()),
+                        self.name(name.sym),
+                        count(arity),
                         args.len()
                     );
-                    self.err(
-                        Diagnostic::error("E0236", msg)
-                            .primary(t.span, format!("expected {}", count(g.arity())))
-                            .hint(g.hint()),
-                    );
+                    let d = Diagnostic::error("E0236", msg)
+                        .primary(t.span, format!("expected {}", count(arity)))
+                        .hint(self.ctor_hint(ctor));
+                    self.err(d);
                     return Ty::ERROR;
                 }
                 let args: Vec<Ty> = args.iter().map(|a| self.resolve_type(a)).collect();
                 if args.contains(&Ty::ERROR) {
                     return Ty::ERROR;
                 }
-                match g {
-                    Generic::Box => self.t.tcx.intern(TyKind::Box(args[0])),
-                    Generic::Vec => self.t.tcx.intern(TyKind::Vec(args[0])),
-                    Generic::Option => self.t.tcx.option(args[0]),
-                    Generic::Result => self.t.tcx.result(args[0], args[1]),
+                match ctor {
+                    TypeCtor::Builtin(Generic::Box) => self.t.tcx.intern(TyKind::Box(args[0])),
+                    TypeCtor::Builtin(Generic::Vec) => self.t.tcx.intern(TyKind::Vec(args[0])),
+                    TypeCtor::Builtin(Generic::Option) => self.t.tcx.option(args[0]),
+                    TypeCtor::Builtin(Generic::Result) => self.t.tcx.result(args[0], args[1]),
+                    TypeCtor::Template(template) => {
+                        if !self.template_bounds_hold(template, &args, t.span) {
+                            return Ty::ERROR;
+                        }
+                        self.t.tcx.instance(template, args)
+                    }
                 }
             }
+        }
+    }
+
+    /// The type called `sym` if it takes type arguments.
+    fn type_ctor(&self, sym: Symbol) -> Option<TypeCtor> {
+        if self.type_param(sym).is_some() {
+            return None;
+        }
+        if let Some(g) = Generic::named(self.name(sym)) {
+            return Some(TypeCtor::Builtin(g));
+        }
+        match self.type_by_name.get(&sym) {
+            Some(&TypeRef::Template(t)) => Some(TypeCtor::Template(t)),
+            Some(TypeRef::Ty(_)) | None => None,
+        }
+    }
+
+    fn ctor_arity(&self, ctor: TypeCtor) -> usize {
+        match ctor {
+            TypeCtor::Builtin(g) => g.arity(),
+            TypeCtor::Template(t) => self.t.tcx.template(t).params.len(),
+        }
+    }
+
+    fn ctor_hint(&self, ctor: TypeCtor) -> String {
+        match ctor {
+            TypeCtor::Builtin(g) => g.hint().to_string(),
+            TypeCtor::Template(t) => {
+                let def = self.t.tcx.template(t);
+                let example = vec!["int"; def.params.len()].join(", ");
+                format!(
+                    "give each type parameter a type, e.g. `{}[{example}]`",
+                    def.name
+                )
+            }
+        }
+    }
+
+    /// The type called `name`, which isn't one that takes type arguments:
+    /// `Self`, a type parameter, or see `resolve_type_name`.
+    fn plain_type(&mut self, name: Ident) -> Ty {
+        if self.name(name.sym) == "Self"
+            && let Some(ty) = self.self_ty
+        {
+            return ty;
+        }
+        match self.type_param(name.sym) {
+            Some(ty) => ty,
+            None => self.resolve_type_name(name.sym, name.span),
         }
     }
 
     /// The type named `sym`, a user-defined type, a built-in scalar type
     /// or `String` (E0204 if there is none).
     fn resolve_type_name(&mut self, sym: Symbol, span: Span) -> Ty {
-        match self
-            .type_by_name
-            .get(&sym)
-            .copied()
-            .or_else(|| plain_builtin_type(self.name(sym)))
-        {
+        let user = match self.type_by_name.get(&sym) {
+            Some(&TypeRef::Ty(ty)) => Some(ty),
+            Some(TypeRef::Template(_)) | None => None,
+        };
+        match user.or_else(|| plain_builtin_type(self.name(sym))) {
             Some(ty) => ty,
             None => {
                 let msg = format!("cannot find type `{}` in this scope", self.name(sym));
@@ -242,11 +325,11 @@ impl Checker<'_> {
     /// sized types.
     fn collect_types(&mut self) {
         self.t.tcx.begin_decls();
-        let mut decls = vec![];
+        let mut items = vec![];
         for item in &self.m.items {
-            let (name, kind) = match item {
-                Item::Struct(st) => (st.name, AdtKind::Struct(vec![])),
-                Item::Enum(en) => (en.name, AdtKind::Enum(vec![])),
+            let name = match item {
+                Item::Struct(st) => st.name,
+                Item::Enum(en) => en.name,
                 Item::Fn(_) | Item::Impl(_) => continue,
             };
             if is_builtin_type_name(self.name(name.sym)) {
@@ -258,8 +341,7 @@ impl Checker<'_> {
                 );
                 continue;
             }
-            if let Some(&prev) = self.type_by_name.get(&name.sym) {
-                let prev_span = self.t.tcx.adt_of(prev).unwrap().1.span;
+            if let Some(&prev_span) = self.type_spans.get(&name.sym) {
                 let msg = format!(
                     "the type `{}` is defined multiple times",
                     self.name(name.sym)
@@ -271,38 +353,71 @@ impl Checker<'_> {
                 );
                 continue;
             }
-            let ty = self.t.tcx.add_adt(AdtDef {
-                name: self.name(name.sym).to_string(),
-                span: name.span,
-                kind,
-                builtin: None,
-                generic: None,
-            });
-            self.type_by_name.insert(name.sym, ty);
-            decls.push((ty, item));
+            self.type_spans.insert(name.sym, name.span);
+            items.push(item);
         }
-        for (ty, item) in &decls {
+        let mut decls = vec![];
+        for item in items {
+            let (name, generics, kind) = match item {
+                Item::Struct(st) => (st.name, &st.generics, AdtKind::Struct(vec![])),
+                Item::Enum(en) => (en.name, &en.generics, AdtKind::Enum(vec![])),
+                Item::Fn(_) | Item::Impl(_) => unreachable!(),
+            };
+            let params = self.declare_type_params(generics);
+            let text = self.name(name.sym).to_string();
+            let decl = if params.is_empty() {
+                TypeRef::Ty(self.t.tcx.add_adt(AdtDef {
+                    name: text,
+                    span: name.span,
+                    kind,
+                    builtin: None,
+                    generic: None,
+                }))
+            } else {
+                TypeRef::Template(self.t.tcx.add_template(AdtTemplate {
+                    name: text,
+                    span: name.span,
+                    params,
+                    kind,
+                    builtin: None,
+                }))
+            };
+            self.type_by_name.insert(name.sym, decl);
+            decls.push((decl, item, std::mem::take(&mut self.type_params)));
+        }
+        for (decl, item, type_params) in &mut decls {
+            self.type_params = std::mem::take(type_params);
             let kind = match item {
                 Item::Struct(st) => AdtKind::Struct(self.resolve_fields(&st.fields)),
                 Item::Enum(en) => AdtKind::Enum(self.resolve_variants(&en.variants)),
                 Item::Fn(_) | Item::Impl(_) => unreachable!(),
             };
-            let (id, _) = self.t.tcx.adt_of(*ty).unwrap();
-            self.t.tcx.set_adt_kind(id, kind);
+            match *decl {
+                TypeRef::Ty(ty) => {
+                    let (id, _) = self.t.tcx.adt_of(ty).unwrap();
+                    self.t.tcx.set_adt_kind(id, kind);
+                }
+                TypeRef::Template(t) => self.t.tcx.set_template_kind(t, kind),
+            }
         }
-        // Only the program's own templates can be endless, and it can't
-        // declare any yet.
-        let endless = self.t.tcx.finish_decls();
-        debug_assert!(endless.is_empty());
-        for (ty, _) in &decls {
-            let (_, def) = self.t.tcx.adt_of(*ty).unwrap();
-            if self.t.tcx.contains_itself(*ty) {
+        self.type_params.clear();
+        for f in self.t.tcx.finish_decls() {
+            let (_, item, _) = decls
+                .iter()
+                .find(|(decl, _, _)| *decl == TypeRef::Template(f.template))
+                .expect("only the program's templates can be endless");
+            self.endless_field(f, item);
+        }
+        for (decl, _, _) in &decls {
+            let ty = self.decl_ty(*decl);
+            if self.t.tcx.contains_itself(ty) {
+                let (_, def) = self.t.tcx.adt_of(ty).unwrap();
                 let msg = format!("recursive type `{}` has infinite size", def.name);
-                let hint = format!(
-                    "a type can't contain itself directly; hold the inner value in a box, `Box[{}]`, or in a vector, `Vec[{}]`",
-                    def.name, def.name
-                );
                 let span = def.span;
+                let name = self.ty_name(ty);
+                let hint = format!(
+                    "a type can't contain itself directly; hold the inner value in a box, `Box[{name}]`, or in a vector, `Vec[{name}]`",
+                );
                 self.err(
                     Diagnostic::error("E0229", msg)
                         .primary(span, "recursive without indirection")
@@ -310,6 +425,39 @@ impl Checker<'_> {
                 );
             }
         }
+    }
+
+    /// E0242 for the field `f` of the template declared by `item`.
+    fn endless_field(&mut self, f: EndlessField, item: &Item) {
+        let def = self.t.tcx.template(f.template);
+        // Fields and variants declared twice are left out of the template,
+        // so its indices aren't those of the declaration.
+        let field = |fields: &[FieldDef], decls: &[FieldDecl]| {
+            let sym = fields[f.field as usize].sym;
+            decls.iter().find(|d| d.name.sym == sym).map(|d| d.ty.span)
+        };
+        let span = match (&def.kind, item) {
+            (AdtKind::Struct(fields), Item::Struct(st)) => field(fields, &st.fields),
+            (AdtKind::Enum(variants), Item::Enum(en)) => {
+                let v = &variants[f.variant.expect("a field of an enum") as usize];
+                let decl = en.variants.iter().find(|d| d.name.sym == v.sym);
+                decl.and_then(|d| field(&v.fields, &d.fields))
+            }
+            _ => None,
+        };
+        let ty = self.t.tcx.template_ty(f.template);
+        let name = self.ty_name(ty);
+        let msg = format!("the type `{name}` would need endlessly many types");
+        self.err(
+            Diagnostic::error("E0242", msg)
+                .primary(
+                    span.expect("a declared field"),
+                    "the type arguments get larger each time around",
+                )
+                .hint(format!(
+                    "a type may contain itself only with type arguments that don't grow, e.g. `Box[{name}]`"
+                )),
+        );
     }
 
     /// Resolves variant declarations, reporting duplicate variant names
@@ -379,7 +527,7 @@ impl Checker<'_> {
                             .primary(r.span, "not a method"),
                         );
                     }
-                    let id = self.collect_fn(f, FnSource::Item(i), None);
+                    let id = self.collect_fn(f, FnSource::Item(i), None, &[]);
                     self.register_free_fn(f, id);
                 }
                 Item::Impl(imp) => self.collect_impl(i, imp),
@@ -389,29 +537,11 @@ impl Checker<'_> {
     }
 
     fn collect_impl(&mut self, item: usize, imp: &ImplDecl) {
-        let TypeExprKind::Named(sym) = imp.ty.kind else {
-            return; // see `no_generics`
-        };
-        let owner = match self.type_by_name.get(&sym) {
-            Some(&ty) => ty,
-            None => {
-                let name = self.name(sym).to_string();
-                let (code, msg) = if is_builtin_type_name(&name) {
-                    (
-                        "E0230",
-                        format!("cannot define methods for the built-in type `{name}`"),
-                    )
-                } else {
-                    ("E0204", format!("cannot find type `{name}` in this scope"))
-                };
-                let d = Diagnostic::error(code, msg).primary(imp.ty.span, "");
-                self.err(self.similar_name_hint(d, sym, self.type_names()));
-                Ty::ERROR
-            }
-        };
+        let params = self.declare_type_params(&imp.generics);
+        let owner = self.impl_owner(imp, &params);
         self.self_ty = Some(owner);
         for (index, f) in imp.fns.iter().enumerate() {
-            let id = self.collect_fn(f, FnSource::Method { item, index }, Some(owner));
+            let id = self.collect_fn(f, FnSource::Method { item, index }, Some(owner), &params);
             if owner == Ty::ERROR {
                 continue;
             }
@@ -429,7 +559,7 @@ impl Checker<'_> {
                         .primary(f.name.span, "redefined here")
                         .secondary(prev_span, "the variant is defined here"),
                 );
-            } else if let Some(&prev) = self.methods.get(&(owner, f.name.sym)) {
+            } else if let Some(prev) = self.method_of(owner, f.name.sym) {
                 let prev_span = self.t.fns[prev.0 as usize].span;
                 let msg = format!(
                     "`{}` is defined multiple times for `{}`",
@@ -442,10 +572,12 @@ impl Checker<'_> {
                         .secondary(prev_span, "first defined here"),
                 );
             } else {
-                self.methods.insert((owner, f.name.sym), id);
+                let decl = self.decl_of(owner).expect("a struct or enum");
+                self.methods.insert((decl, f.name.sym), id);
             }
         }
         self.self_ty = None;
+        self.type_params.clear();
     }
 
     fn register_free_fn(&mut self, f: &FnDecl, id: FnId) {
@@ -466,8 +598,18 @@ impl Checker<'_> {
     }
 
     /// Resolves a function's signature and creates its parameter locals.
-    /// `owner` is the `impl` type for methods and associated functions.
-    fn collect_fn(&mut self, f: &FnDecl, source: FnSource, owner: Option<Ty>) -> FnId {
+    /// `owner` is the `impl` type for methods and associated functions, and
+    /// `impl_params` are the type parameters of the `impl` block.
+    fn collect_fn(
+        &mut self,
+        f: &FnDecl,
+        source: FnSource,
+        owner: Option<Ty>,
+        impl_params: &[ParamId],
+    ) -> FnId {
+        let outer = self.type_params.len();
+        let mut generics = impl_params.to_vec();
+        generics.extend(self.declare_type_params(&f.generics));
         let mut params = vec![];
         let mut param_locals = vec![];
         let receiver = f.receiver.filter(|_| owner.is_some());
@@ -513,11 +655,15 @@ impl Checker<'_> {
             sig: FnSig { params, ret },
             params: param_locals,
             owner,
-            generics: vec![],
+            generics,
             receiver: receiver.map(|r| r.kind),
             source,
             span: f.name.span,
         });
+        if !self.type_params.is_empty() {
+            self.fn_type_params.insert(id, self.type_params.clone());
+            self.type_params.truncate(outer);
+        }
         id
     }
 
@@ -535,7 +681,13 @@ impl Checker<'_> {
             return;
         };
         let info = &self.t.fns[id.0 as usize];
-        if !info.sig.params.is_empty() || !matches!(info.sig.ret, Ty::UNIT | Ty::ERROR) {
+        if !info.generics.is_empty() {
+            let span = info.span;
+            self.err(
+                Diagnostic::error("E0211", "`main` can't have type parameters")
+                    .primary(span, "nothing says what they are when the program starts"),
+            );
+        } else if !info.sig.params.is_empty() || !matches!(info.sig.ret, Ty::UNIT | Ty::ERROR) {
             let span = info.span;
             self.err(
                 Diagnostic::error("E0211", "`main` must take no parameters and return `()`")
@@ -549,6 +701,7 @@ impl Checker<'_> {
         let info = self.t.fns[id.0 as usize].clone();
         let f = info.source.decl(self.m);
         self.self_ty = info.owner;
+        self.type_params = self.fn_type_params.remove(&id).unwrap_or_default();
         self.ret_ty = info.sig.ret;
         self.ret_span = f.ret.as_ref().map(|t| t.span).unwrap_or(info.span);
         let mut scope = HashMap::new();
@@ -587,7 +740,7 @@ impl Checker<'_> {
         false
     }
 
-    fn mismatch(&mut self, found: Ty, expected: Ty, span: Span, hint: Option<String>) {
+    pub(crate) fn mismatch(&mut self, found: Ty, expected: Ty, span: Span, hint: Option<String>) {
         let msg = format!(
             "expected `{}`, found `{}`",
             self.ty_name(expected),
@@ -693,6 +846,13 @@ fn plain_builtin_type(name: &str) -> Option<Ty> {
     }
 }
 
+/// A name that makes a type from type arguments.
+#[derive(Clone, Copy)]
+enum TypeCtor {
+    Builtin(Generic),
+    Template(TemplateId),
+}
+
 /// The built-in types that take type arguments.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Generic {
@@ -719,15 +879,6 @@ impl Generic {
             "Result" => Generic::Result,
             _ => return None,
         })
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Generic::Box => "Box",
-            Generic::Vec => "Vec",
-            Generic::Option => "Option",
-            Generic::Result => "Result",
-        }
     }
 
     fn arity(self) -> usize {
@@ -759,12 +910,12 @@ impl Generic {
 }
 
 /// `1 type argument`, `2 type arguments`.
-fn count(n: usize) -> String {
+pub(crate) fn count(n: usize) -> String {
     format!("{n} {}", plural(n, "type argument"))
 }
 
 /// `what`, with an `s` unless there is exactly one.
-fn plural(n: usize, what: &str) -> String {
+pub(crate) fn plural(n: usize, what: &str) -> String {
     if n == 1 {
         what.to_string()
     } else {

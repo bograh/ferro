@@ -1,0 +1,100 @@
+// What a body can't do with a `T` it knows nothing about.
+type Cell[T] struct { v: T }
+impl[T] Cell[T] {
+    fn new(v: T) -> Self { Self { v } }
+}
+
+// `v[0, 1]` isn't an index.
+fn f(v: Vec[int]) { v[0, 1]; } // error: E0219 @ 8
+
+// A `T` can't be cloned.
+fn f2[T](x: &T) { x.clone(); } // error: E0225 @ 11
+
+// Nor a vector of them.
+fn f3[T](x: &Vec[T]) { x.clone(); } // error: E0225 @ 14
+
+// Nor a struct with one.
+fn f4[T](x: &Cell[T]) { x.clone(); } // error: E0225 @ 17
+
+// Nor a box.
+fn f5[T](x: &Box[T]) { x.clone(); } // error: E0225 @ 20
+
+// Nor a tuple.
+fn f6[T](x: &(int, T)) { x.clone(); } // error: E0225 @ 23
+
+// `Eq` doesn't help.
+fn f7[T: Eq](x: &T) { x.clone(); } // error: E0225 @ 26
+
+// A `T` has no methods of its own.
+fn f8[T: Clone](x: &T) { x.len(); } // error: E0225 @ 29
+
+// Nor associated functions.
+fn f9[T](x: &T) { T.new(); } // error: E0225 @ 32
+
+// `==` without a bound.
+fn f10[T](a: T, b: T) { a == b; } // error: E0219 @ 35
+
+// `!=` with the wrong bound.
+fn f11[T: Clone](a: T, b: T) { a != b; } // error: E0219 @ 38
+
+// `<` with only `Eq`.
+fn f12[T: Eq](a: T, b: T) { a < b; } // error: E0219 @ 41
+
+// `==` with only `Ord`.
+fn f13[T: Ord](a: T, b: T) { a == b; } // error: E0219 @ 44
+
+// No bound gives `+`.
+fn f14[T: Copy + Ord](a: T, b: T) { a + b; } // error: E0219 @ 47
+
+// Nor `+=`.
+fn f15[T: Copy + Ord](a: T, b: T) { var a = a; a += b } // error: E0219 @ 50
+
+// Nor `-`.
+fn f16[T: Copy](a: T) { -a; } // error: E0219 @ 53
+
+// Nor `!`.
+fn f17[T: Copy](a: T) { !a; } // error: E0219 @ 56
+
+// Nor `<<`.
+fn f18[T: Copy](a: T) { a << 1; } // error: E0219 @ 59
+
+// `contains` compares.
+fn f19[T](v: &Vec[T], x: &T) { v.contains(x); } // error: E0219 @ 62
+
+// Structs have no `==`.
+fn f20[T: Eq](a: Cell[T], b: Cell[T]) { a == b; } // error: E0219 @ 65
+
+// `{}` can't print a `T`.
+fn f21[T: Copy](a: T) { println("{}", a) } // error: E0218 @ 68
+
+// Nor a `&T`.
+fn f22[T](a: &T) { println("{}", a) } // error: E0218 @ 71
+
+// A `T` has no fields.
+fn f23[T](a: T) { a.x; } // error: E0224 @ 74
+
+// Nor numbered ones.
+fn f24[T](a: T) { a.0; } // error: E0224 @ 77
+
+// Nor an index.
+fn f25[T](a: T) { a[0]; } // error: E0219 @ 80
+
+// Nor contents.
+fn f26[T](a: T) { *a; } // error: E0219 @ 83
+
+// Nor can it be looped over.
+fn f27[T](a: &T) { for x in a {} } // error: E0239 @ 86
+
+// `?` on a `T`.
+fn f28[T](a: T) -> Option[int] { a?; None } // error: E0238 @ 89
+
+// No conversions.
+fn f29[T: Copy](a: T) { a.as_int(); } // error: E0226 @ 92
+
+// Unknown function.
+fn f30() { Cell[int].nope(); } // error: E0225 @ 95
+
+// Unknown field.
+fn f31() { Cell { v: 1, w: 2 }; } // error: E0224 @ 98
+
+fn main() {}

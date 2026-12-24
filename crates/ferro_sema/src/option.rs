@@ -12,6 +12,7 @@ use ferro_syntax::Symbol;
 use ferro_syntax::ast::*;
 
 use crate::check::{Checker, Generic};
+use crate::generics::TypeRef;
 use crate::{BuiltinEnum, MethodRes, Ty};
 
 impl Checker<'_> {
@@ -42,7 +43,7 @@ impl Checker<'_> {
             // `Some` without arguments, or with too many: the errors for
             // an `Option` that was expected.
             let ty = self.t.tcx.option(Ty::ERROR);
-            self.variant_ctor(e, ty, BuiltinEnum::SOME, args, span);
+            self.variant_ctor(e, TypeRef::Ty(ty), BuiltinEnum::SOME, args, span, None);
             return Ty::ERROR;
         }
         if let Some(args) = args {

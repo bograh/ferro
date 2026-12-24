@@ -296,6 +296,14 @@ impl AdtKind {
         }
     }
 
+    /// An enum's variants; empty for a struct.
+    pub fn variants(&self) -> &[VariantDef] {
+        match self {
+            AdtKind::Struct(_) => &[],
+            AdtKind::Enum(variants) => variants,
+        }
+    }
+
     /// Calls `f` on every field, over all variants.
     fn for_each_field(&mut self, f: impl FnMut(&mut FieldDef)) {
         match self {
@@ -332,10 +340,7 @@ impl AdtDef {
 
     /// An enum's variants; empty for a struct.
     pub fn variants(&self) -> &[VariantDef] {
-        match &self.kind {
-            AdtKind::Struct(_) => &[],
-            AdtKind::Enum(variants) => variants,
-        }
+        self.kind.variants()
     }
 
     /// The index of the struct field called `sym`.

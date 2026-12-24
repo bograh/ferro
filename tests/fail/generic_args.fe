@@ -1,0 +1,280 @@
+// Inferred and written type arguments that don't fit.
+fn id[T](x: T) -> T { x }
+fn none[T]() -> Option[T] { None }
+fn pick[T](a: T, b: T) -> T { a }
+fn two[A, B](a: A, b: B) -> (A, B) { (a, b) }
+type Pair[A, B] struct { a: A, b: B }
+type Opt[T] enum { No, Yes(x: T) }
+type Pt struct { x: int }
+fn gstr(r: &String) {}
+type Cell[T] struct { v: T }
+impl[T] Cell[T] {
+    fn new(v: T) -> Self { Self { v } }
+    fn get(&self) -> int { 1 }
+    fn set(&mut self, v: T) { self.v = v }
+}
+
+// The type arguments follow from the fields, not from the parameter.
+type Both[T] struct { a: T, b: T }
+fn f(a: Both[int]) {}
+fn bad() { f(Both { a: "x", b: "y" }) } // error: E0202 @ 20
+
+// A `T` can't be guessed to be a reference.
+fn mk[T]() -> T { panic("no") }
+fn f2() { gstr(mk()) } // error: E0237 @ 24
+
+// The receiver fixes `T`.
+fn f3(r: &int, c: Cell[int]) { var c = c; c.set(r) } // error: E0202 @ 27
+
+// No value has the type `Option[!]`.
+fn f4() { id(Some(panic("x"))); } // error: E0236 @ 30
+
+// Nor `(int, !)`.
+fn f5() { id((1, panic("x"))); } // error: E0236 @ 33
+
+// Numbers don't mix.
+fn f6(x: u8, y: i32) { pick(x, y); } // error: E0202 @ 36
+
+// Literal kinds don't mix.
+fn f7() { pick(1, 2.5); } // error: E0202 @ 39
+
+// `T` gives the literal its range.
+fn f8(x: u8) { pick(x, 256); } // error: E0205 @ 42
+
+// An `int` isn't a vector.
+fn g[T](v: Vec[T]) {}
+fn f9() { g(1) } // error: E0202 @ 46
+
+// A reference to another type.
+fn g2[T](v: &Vec[T]) {}
+fn f10(o: Option[int]) { g2(&o) } // error: E0202 @ 50
+
+// Missing `&`.
+fn g3[T](v: &Vec[T]) {}
+fn f11(v: Vec[int]) { g3(v) } // error: E0202 @ 54
+
+// `&` where `&mut` is needed.
+fn g4[T](v: &mut Vec[T]) {}
+fn f12(v: &Vec[int]) { g4(v) } // error: E0202 @ 58
+
+// A reference where a vector is needed.
+fn g5[T](v: Vec[T]) {}
+fn f13(v: &Vec[int]) { g5(v) } // error: E0202 @ 62
+
+// The result has another type.
+fn f14() { let x: String = id(1) } // error: E0202 @ 65
+
+// The result is a struct.
+fn f15() { let x: int = Cell { v: 1 } } // error: E0202 @ 68
+
+// The result has another type argument.
+fn f16(s: String) { let x: Cell[int] = Cell { v: s } } // error: E0202 @ 71
+
+// One operand gives two types for `T`.
+fn g6[T](p: (T, T)) {}
+fn f17(p: (int, bool)) { g6(p) } // error: E0202 @ 75
+
+// Two types of the same shape.
+type Cell2[T] struct { v: T }
+fn g7[T](c: Cell2[T]) {}
+fn f18() { g7(Cell { v: 1 }) } // error: E0202 @ 80
+
+// Too many operands.
+fn f19() { id(1, 2); } // error: E0203 @ 83
+
+// No operands.
+fn f20() { id(); } // error: E0203 @ 86
+
+// Extra operand is checked once.
+fn f21() { id(1, id(2)); } // error: E0203 @ 89
+
+// An unknown name: one error.
+fn f22() { pick(nope, 1); } // error: E0201 @ 92
+
+// An unknown name and a `None`: one error.
+fn f23() { pick(nope(), None); } // error: E0201 @ 95
+
+// Two unknown names.
+fn f24() { two(nope, nope2); } // error: E0201 @ 98
+
+// Nothing says what `T` is.
+fn f25() { none(); } // error: E0237 @ 101
+
+// Nor does a `None`.
+fn f26() { id(None); } // error: E0237 @ 104
+
+// Nor an empty vector.
+fn f27() { id(vec[]); } // error: E0237 @ 107
+
+// Nor a variant without fields.
+fn f28() { let x = Opt.No } // error: E0237 @ 110
+
+// A variant that uses one of two parameters.
+fn f29() { let x = Ei.L(1) } // error: E0237 @ 113
+type Ei[A, B] enum { L(a: A), R(b: B) }
+
+// Later use doesn't count.
+type S[T] struct { items: Vec[T] }
+impl[T] S[T] { fn new() -> Self { Self { items: vec[] } } fn push(&mut self, x: T) { self.items.push(x) } }
+fn f30() { var s = S.new(); s.push(1) } // error: E0237 @ 119
+
+// Struct literal with an empty vector.
+type S2[T] struct { items: Vec[T] }
+fn f31() { let s = S2 { items: vec[] } } // error: E0237 @ 123
+
+// A parameter no field uses.
+type Id[T] struct { n: int }
+fn f32() { let s = Id { n: 1 } } // error: E0237 @ 127
+
+// Phantom parameters differ.
+type Id2[T] struct { n: int }
+fn f33() { let t: Id2[int] = Id2[bool] { n: 1 } } // error: E0202 @ 131
+
+// Too many type arguments.
+fn f34() { id[int, int](1); } // error: E0236 @ 134
+
+// Too few type arguments.
+fn f35() { two[int](1, 2); } // error: E0236 @ 137
+
+// A function without type parameters.
+fn g8(x: int) {}
+fn f36() { g8[int](1) } // error: E0236 @ 141
+
+// A value where a type is needed.
+fn f37() { id[1](1); } // error: E0236 @ 144
+
+// The same with two arguments.
+fn f38() { two[int, 1 + 2](1, 1); } // error: E0236 @ 147
+
+// A type without its arguments.
+fn f39(c: Cell) {} // error: E0236 @ 150
+
+// A type argument without its own arguments.
+fn f40() { none[Cell](); } // error: E0236 @ 153
+
+// A type with too many arguments.
+fn f41(c: Cell[int, int]) {} // error: E0236 @ 156
+
+// `T` takes no arguments.
+fn f42[T](c: T[int]) {} // error: E0236 @ 159
+
+// Nor does `println`.
+fn f43() { println[int]("x") } // error: E0236 @ 162
+
+// Nor `Some`.
+fn f44() { Some[int](1); } // error: E0236 @ 165
+
+// Indexing a local variable, and calling the result.
+fn f45(id: Vec[int]) { id[0](1) } // error: E0214 @ 168
+
+// The same with an index called `T`.
+fn f46(id: Vec[int], T: int) { id[T](1) } // error: E0214 @ 171
+
+// A function is no value.
+fn f47() { let x = id[int] } // error: E0207 @ 174
+
+// Nor is one with two arguments.
+fn f48() { let x = two[int, int] } // error: E0207 @ 177
+
+// Nor is a type.
+fn f49() { let x = Cell[int] } // error: E0201 @ 180
+
+// A type has no fields.
+fn f50() { Cell[int].v; } // error: E0201 @ 183
+
+// Typo in type.
+fn f51() { Cel[int].new(1); } // error: E0201 @ 186
+
+// Typo in function.
+fn f52() { idd[int](1); } // error: E0201 @ 189
+
+// A type isn't a function.
+fn f53() { Cell[int](1); } // error: E0214 @ 192
+
+// Two parameters.
+fn f54[A: Eq, B: Eq](a: A, b: B) { a == b; } // error: E0202 @ 195
+
+// A `T` isn't an `int`.
+fn f55[T: Copy](a: T) -> int { a } // error: E0202 @ 198
+
+// An `int` isn't a `T`.
+fn f56[T: Copy](a: T) -> T { 1 } // error: E0202 @ 201
+
+// A `T` isn't a `bool`.
+fn f57[T: Copy](a: T) { if a {} } // error: E0202 @ 204
+
+// An `int` pattern for a `T`.
+fn f58[T: Copy](a: T) { match a { 1 => {}, _ => {} } } // error: E0202 @ 207
+
+// A variant pattern for a `T`.
+fn f59[T](a: T) { match a { Some(x) => {}, _ => {} } } // error: E0202 @ 210
+
+// A struct pattern for a `T`.
+fn f60[T](a: T) { match a { Pt { x } => {}, _ => {} } } // error: E0202 @ 213
+
+// Inside `impl[T] Cell[T]`, `Self` isn't `Cell[int]`.
+impl[T] Cell[T] { fn bad2(&self) -> Cell[int] { Cell[T].new(panic("")) } } // error: E0202 @ 216
+
+// Nor the other way round.
+impl[T] Cell[T] { fn bad3(&self, o: Cell[int]) -> Self { o } } // error: E0202 @ 219
+
+// A pattern of another struct.
+fn f61[T](p: Pair[T, T]) { match p { Cell { v } => {} } } // error: E0202 @ 222
+
+// A variant of another enum.
+type Opt2[T] enum { No2, Yes2(x: T) }
+fn f62[T](p: Opt[T]) { match p { Opt2.No2 => {}, _ => {} } } // error: E0202 @ 226
+
+// The same without the enum's name.
+type Opt22[T] enum { No2, Yes2(x: T) }
+fn f63[T](p: Opt[T]) { match p { No2 => {}, _ => {} } } // error: E0202 @ 230
+
+// `Self` as a pattern for another instance.
+impl[T] Cell[T] { fn bad4(o: Cell[int]) { let Self { v } = o } } // error: E0202 @ 233
+
+// A method called like a function.
+fn f64() { Cell[int].get(); } // error: E0232 @ 236
+
+// A function called like a method.
+fn f65(c: Cell[int]) { c.new(1); } // error: E0232 @ 239
+
+// Unknown variant.
+fn f66() { Opt[int].Nope; } // error: E0234 @ 242
+
+// `None` is written alone.
+fn f67() { Option[int].None; } // error: E0234 @ 245
+
+// An enum isn't written like a struct.
+fn f68() { Opt[int] { x: 1 }; } // error: E0235 @ 248
+
+// Nor is a vector.
+fn f69() { Vec[int] { x: 1 }; } // error: E0235 @ 251
+
+// Variant without arguments.
+fn f70() { let x: Opt[int] = Opt.Yes } // error: E0235 @ 254
+
+// Variant with arguments.
+fn f71() { let x: Opt[int] = Opt.No(1) } // error: E0235 @ 257
+
+// Missing field.
+fn f72() { Pair { a: 1 }; } // error: E0221 @ 260
+
+// Field twice.
+fn f73() { Cell { v: 1, v: 2 }; } // error: E0223 @ 263
+
+// Box with the wrong contents.
+fn f74() { Box[u8].new("s"); } // error: E0202 @ 266
+
+// A box with other contents.
+fn f75(b: Box[int]) { Box[u8].into_inner(b); } // error: E0202 @ 269
+
+// A `String` takes no arguments.
+fn f76() { String[int].new(); } // error: E0236 @ 272
+
+// A type parameter is no value.
+fn f77[T]() { let x = T } // error: E0201 @ 275
+
+fn main() {}
+
+// Second errors on a line.
+// error: E0201 @ 98

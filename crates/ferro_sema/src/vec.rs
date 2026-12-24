@@ -12,7 +12,7 @@ use ferro_diag::{Diagnostic, Span};
 use ferro_syntax::ast::*;
 
 use crate::check::Checker;
-use crate::{MethodRes, Ty, TyKind, VecMethod};
+use crate::{Bound, MethodRes, Ty, TyKind, VecMethod};
 
 /// The methods of `Vec`, for hints.
 const VEC_METHODS: &str =
@@ -76,6 +76,8 @@ impl Checker<'_> {
         expected: Option<Ty>,
     ) -> Ty {
         let method = self.name(name.sym).to_string();
+        // The type is the expected one, or the `Vec[int]` of
+        // `Vec[int].new()`.
         if method != "new" {
             self.check_args_only(args);
             let msg = format!("no associated function named `{method}` found for type `Vec`");
@@ -103,6 +105,11 @@ impl Checker<'_> {
     /// `base[index]`: an element of the vector `base`, reached through any
     /// references and boxes. The index is an `int`.
     pub(crate) fn index_expr(&mut self, e: ExprId, base: ExprId, index: ExprId) -> Ty {
+        if let Some((name, items)) = self.bracketed(e)
+            && items.iter().all(|&i| self.looks_like_type(i))
+        {
+            return self.type_args_as_value(name, self.span(e));
+        }
         let base_ty = self.expr(base);
         let vec_ty = self.t.tcx.auto_deref(base_ty);
         let index_ty = self.expr_with(index, Some(Ty::I64));
@@ -169,14 +176,16 @@ impl Checker<'_> {
                 "`contains` needs elements that can be compared with `==`, which `{}` can't",
                 self.ty_name(elem)
             );
-            self.err(
-                Diagnostic::error("E0219", msg)
-                    .primary(name.span, format!("this is a `{}`", self.ty_name(vec_ty)))
+            let d = Diagnostic::error("E0219", msg)
+                .primary(name.span, format!("this is a `{}`", self.ty_name(vec_ty)));
+            self.err(match self.t.tcx.kind(elem) {
+                TyKind::Param(_) => self.with_bound_hint(d, elem, Bound::Eq),
+                _ => d
                     .note("`==` works on numbers, `bool`, `char`, `()` and `String`")
                     .hint(
                         "look for the element with a loop that compares what matters, e.g. a field",
                     ),
-            );
+            });
             return Ty::BOOL;
         }
         if m.receiver() == ReceiverKind::RefMut {
