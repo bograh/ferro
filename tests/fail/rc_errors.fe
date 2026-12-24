@@ -1,0 +1,82 @@
+// Misuse of `Rc` and its functions found by the type checker.
+type Shape enum { Circle(r: int), Empty }
+type Holder struct {
+    a: Rc // error: E0236 @ 4
+    b: Rc[int, int] // error: E0236 @ 5
+    c: Rc[&int] // error: E0310 @ 6
+}
+
+// Something must end the type: an `Rc` does, a tuple doesn't.
+type Loop struct { next: (int, Loop) } // error: E0229 @ 10
+type Chain struct { next: Option[Rc[Chain]], others: Vec[Rc[Chain]] }
+
+impl Rc {} // error: E0230 @ 13
+
+fn functions(r: Rc[int], s: Rc[String], n: &int) {
+    let a = Rc.new() // error: E0203 @ 16
+    let b = Rc.new(1, 2) // error: E0203 @ 17
+    let c = Rc.count(r) // error: E0202 @ 18
+    let d = Rc.count(&n) // error: E0202 @ 19
+    let e = Rc.count(1) // error: E0202 @ 20
+    let f = Rc.count(&1) // error: E0202 @ 21
+    let g = Rc.ptr_eq(&r, &s) // error: E0202 @ 22
+    let h = Rc.ptr_eq(&r, s) // error: E0202 @ 23
+    let i = Rc.ptr_eq(&r) // error: E0203 @ 24
+    let j = Rc.try_unwrap(n) // error: E0202 @ 25
+    let k = Rc.try_unwrap(1) // error: E0202 @ 26
+    let l = Rc.try_unwrap(r, r) // error: E0203 @ 27
+    let m = Rc.clone(&r) // error: E0225 @ 28
+    let o = r.count() // error: E0225 @ 29
+    let p = s.ptr_eq(&s) // error: E0225 @ 30
+    let q = r.try_unwrap() // error: E0225 @ 31
+    let t: Rc[u8] = Rc.new(256) // error: E0205 @ 32
+    let u: Rc[u8] = r // error: E0202 @ 33
+    let v = Rc // error: E0201 @ 34
+    let w = r.clone(1) // error: E0203 @ 35
+}
+
+// Handles aren't compared; what they hold is.
+fn operators(a: Rc[int], b: Rc[int], s: Rc[String], v: Vec[Rc[int]], p: Rc[Shape]) {
+    let same = a == b // error: E0219 @ 40
+    let less = a < b // error: E0219 @ 41
+    let sum = a + b // error: E0219 @ 42
+    let fine = *a == *b && *s == "x" && *a < *b
+    let found = v.contains(&a) // error: E0219 @ 44
+    println("{}", p) // error: E0218 @ 45
+}
+
+// Patterns don't look into an `Rc`.
+fn patterns(s: Rc[Shape], r: &Rc[Shape]) -> int {
+    match &s {
+        Empty => 0 // error: E0202 @ 51
+    }
+    match r {
+        Circle(n) => n // error: E0202 @ 54
+        _ => 0
+    }
+    match s {
+        Empty => 0 // error: E0202 @ 58
+    }
+}
+
+// An `Rc` holds a value, never a reference.
+fn references(n: &int, m: &mut int, v: Vec[int]) {
+    let a = Rc.new(&1) // error: E0310 @ 64
+    let b = Rc.new(n) // error: E0310 @ 65
+    match Rc.new(n) { r => println("{}", r) } // error: E0310 @ 66
+    match Rc.new(m) { r => {} } // error: E0310 @ 67
+    for r in &vec[Rc.new(n)] {} // error: E0310 @ 68
+    let c = &Rc.new(1) // error: E0310 @ 69
+}
+
+fn loops(v: Rc[Vec[int]], n: Rc[int]) {
+    for x in v {} // error: E0239 @ 73
+    for x in Rc.new(vec[1]) {} // error: E0239 @ 74
+    for x in &n {} // error: E0239 @ 75
+}
+
+fn take(r: Rc[int], m: &mut Rc[int]) {
+    let empty = std.mem.take(m) // error: E0240 @ 79
+}
+
+fn main() {}

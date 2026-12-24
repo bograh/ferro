@@ -1,0 +1,59 @@
+// The value in an `Rc` can't be moved out (E0305): other owners may still
+// need it.
+type Point struct { x: int }
+type Shape struct { name: String, at: Point, inner: Box[Point], tags: Vec[String] }
+type Tree enum { Leaf(name: String), Node(left: Rc[Tree], right: Rc[Tree]) }
+
+impl Point {
+    fn into_x(self) -> int { self.x }
+}
+
+fn take(p: Point) {}
+
+fn moves(r: Rc[Point], s: Rc[Shape], b: Box[Rc[Point]], n: Rc[Box[Point]], q: &Rc[Point]) {
+    let a = *r // error: E0305 @ 14
+    take(*r) // error: E0305 @ 15
+    take(**b) // error: E0305 @ 16
+    take(**n) // error: E0305 @ 17
+    let c = *n // error: E0305 @ 18
+    take(**q) // error: E0305 @ 19
+    let x = r.into_x() // error: E0305 @ 20
+    r.into_x() // error: E0305 @ 21
+    b.into_x() // error: E0305 @ 22
+    n.into_x() // error: E0305 @ 23
+    q.into_x() // error: E0305 @ 24
+    let d = s.name // error: E0305 @ 25
+    let e = s.at // error: E0305 @ 26
+    s.at.into_x() // error: E0305 @ 27
+    let f = *s.inner // error: E0305 @ 28
+    s.inner.into_x() // error: E0305 @ 29
+    let g = s.tags[0] // error: E0306 @ 30
+    let h = Box.into_inner(s.inner) // error: E0305 @ 31
+    let Shape { name, .. } = *s // error: E0305 @ 32
+    take(*Rc.new(Point { x: 1 })) // error: E0305 @ 33
+    Rc.new(Point { x: 1 }).into_x() // error: E0305 @ 34
+    let i = r.clone().into_x() // error: E0305 @ 35
+    let j = Rc.new(Shape { name: "", at: Point { x: 1 }, inner: Box.new(Point { x: 1 }), tags: vec[] }).name // error: E0305 @ 36
+}
+
+fn patterns(t: Rc[Tree], o: Rc[Option[String]], pair: &(Rc[Tree], int)) -> Option[int] {
+    match *t { // error: E0305 @ 40
+        Leaf(name) => println("{}", name)
+        Node(l, r) => {}
+    }
+    match &*t {
+        Leaf(name) => println("{}", name)
+        Node(l, r) => {
+            let mine = *l // error: E0305 @ 47
+        }
+    }
+    if let Some(s) = *o { println("{}", s) } // error: E0305 @ 50
+    let a = o.unwrap() // error: E0305 @ 51
+    let b = o.unwrap_or("") // error: E0305 @ 52
+    let c = pair.0 // error: E0305 @ 53
+    let d = o? // error: E0238 @ 54
+    let e = (*o)? // error: E0305 @ 55
+    None
+}
+
+fn main() {}

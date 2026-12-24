@@ -1,0 +1,32 @@
+// `Rc` isn't a reserved name: a program can have a type of its own called
+// that, with its own `new`, `clone` and `count`.
+type Rc struct { count: int }
+type Kind enum { Rc(n: int), Other }
+
+impl Rc {
+    fn new(n: int) -> Rc { Rc { count: n } }
+    fn count(&self) -> int { self.count }
+    fn try_unwrap(self) -> int { self.count }
+    fn bump(&mut self) { self.count += 1 }
+}
+
+fn double(r: &Rc) -> Rc { Rc.new(r.count() * 2) }
+
+fn main() {
+    var a = Rc.new(1)
+    a.bump()
+    let b = double(&a)
+    let list: Vec[Rc] = vec[a.clone(), b]
+    println("{:?} {}", list, a.try_unwrap())
+    match Kind.Rc(3) {
+        Rc(n) => println("{}", n)
+        Other => {}
+    }
+    let Rc { count } = Rc { count: 7 }
+    println("{}", count)
+}
+
+// expect:
+// [Rc { count: 2 }, Rc { count: 4 }] 2
+// 3
+// 7

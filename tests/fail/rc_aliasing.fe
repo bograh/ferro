@@ -1,0 +1,96 @@
+// While something is borrowed from the value in an `Rc`, that handle stays
+// where it is, so the value can't be freed. Whether other handles exist
+// makes no difference.
+type Node enum { Cons(head: String, tail: Rc[Node]), Nil }
+type Holder struct { rc: Rc[Node], list: Rc[Vec[String]] }
+
+fn first(s: &String, r: Rc[Vec[String]]) {}
+
+fn second(s: &String, r: &mut Rc[Vec[String]]) {}
+
+fn consume(r: Rc[Node]) {}
+
+fn arms(h: &mut Holder) {
+    var a = Rc.new(Node.Cons("x", Rc.new(Node.Nil)))
+    let other = a.clone()
+    match &*a {
+        Cons(_, next) => {
+            a = other // error: E0304 @ 18
+            println("{:?}", next)
+        }
+        Nil => {}
+    }
+    var b = Rc.new(Node.Nil)
+    match &*b {
+        Cons(name, _) => {
+            let r = Rc.try_unwrap(b) // error: E0304 @ 26
+            println("{}", name)
+        }
+        Nil => {}
+    }
+    var c = Rc.new(Node.Nil)
+    if let Cons(name, _) = &*c {
+        consume(c) // error: E0304 @ 33
+        std.mem.swap(&mut c, &mut h.rc) // error: E0304 @ 34
+        let old = std.mem.replace(&mut c, Rc.new(Node.Nil)) // error: E0304 @ 35
+        c = c.clone() // error: E0304 @ 36
+    }
+    match &*h.rc {
+        Cons(name, rest) => {
+            h.rc = rest.clone() // error: E0304 @ 40
+            println("{}", name)
+        }
+        Nil => {}
+    }
+    while let Cons(name, rest) = &*h.rc {
+        h.rc = rest.clone() // error: E0304 @ 46
+        println("{}", name)
+    }
+}
+
+fn loops(h: &mut Holder) {
+    var v = Rc.new(vec["a"])
+    for s in &*v {
+        v = Rc.new(vec["b"]) // error: E0304 @ 54
+        println("{}", s)
+    }
+    for s in &v {
+        let u = Rc.try_unwrap(v) // error: E0304 @ 58
+        println("{}", s)
+    }
+    for s in &*h.list {
+        h.list = Rc.new(vec["b"]) // error: E0304 @ 62
+        println("{}", s)
+    }
+    var many = vec[Rc.new(vec["a"])]
+    for s in &*many[0] {
+        many.clear() // error: E0304 @ 67
+        many[0] = Rc.new(vec["a"]) // error: E0304 @ 68
+        println("{}", s)
+    }
+}
+
+fn calls() {
+    var v = Rc.new(vec["a"])
+    first(&v[0], v) // error: E0303 @ 75
+    var w = Rc.new(vec["a"])
+    second(&w[0], &mut w) // error: E0303 @ 77
+    second(&(*w)[0], &mut w) // error: E0303 @ 78
+    println("{} {}", w[0], { w = Rc.new(vec["c"]) // error: E0303 @ 79
+        1 })
+    let same = w[0] == { w = Rc.new(vec["c"]) // error: E0303 @ 81
+        "c" }
+    let eq = Rc.ptr_eq(&w, { w = Rc.new(vec["c"]) // error: E0303 @ 83
+        &w }) // error: E0310 @ 84
+}
+
+fn guards(a: Rc[Node], b: Rc[Node]) {
+    var r = a
+    match &*r {
+        Cons(name, _) if { r = b // error: E0308 @ 90
+            true } => println("{}", name)
+        _ => {}
+    }
+}
+
+fn main() {}

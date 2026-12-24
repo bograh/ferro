@@ -1,0 +1,180 @@
+// When handles are dropped: the count goes up and down with scopes, moves
+// and assignments, on every path. The sanitized run checks that the value
+// is freed with the last handle, once.
+type Node struct { name: String, next: Option[Rc[Node]] }
+
+fn note(what: String, r: &Rc[Node]) { println("{}: {}", what, Rc.count(r)) }
+
+fn keep(r: Rc[Node]) -> Rc[Node] { r }
+
+fn give_up(r: Rc[Node]) {}
+
+fn node(name: String) -> Rc[Node] { Rc.new(Node { name, next: None }) }
+
+fn scopes(r: &Rc[Node]) {
+    let a = r.clone()
+    {
+        let b = r.clone()
+        note("inner", r)
+        let c = (b, r.clone())
+        note("inner", r)
+    }
+    note("outer", r)
+    let _ = r.clone()
+    note("dropped at once", r)
+    r.clone()
+    note("never used", r)
+    let _kept = r.clone()
+    note("kept", r)
+}
+
+// A handle that is moved on some paths only.
+fn sometimes(r: &Rc[Node], how: int) {
+    let a = r.clone()
+    let b = r.clone()
+    if how == 1 { give_up(a) } else if how == 2 {
+        let c = keep(b)
+        note("kept", r)
+    }
+    note("after", r)
+}
+
+fn early(r: &Rc[Node], n: int) -> Option[Rc[Node]] {
+    let a = r.clone()
+    for i in 0..5 {
+        let b = a.clone()
+        if i == n { return Some(b) }
+        if i % 2 == 0 { continue }
+        let c = b
+        if i > n + 2 { break }
+    }
+    let d = early_none()?
+    Some(d)
+}
+
+fn early_none() -> Option[Rc[Node]] { None }
+
+fn assign(r: &Rc[Node]) {
+    var a = r.clone()
+    a = a.clone()
+    note("a = a.clone()", &a)
+    a = a
+    note("a = a", &a)
+    a = keep(a)
+    note("a = keep(a)", &a)
+    a = { let b = a
+        b }
+    note("a = { b }", &a)
+    var only = node("only")
+    only = only.clone()
+    only = Rc.new((*only).clone())
+    println("{} {}", only.name, Rc.count(&only))
+    a = only.clone()
+    note("a = only.clone()", r)
+    a = Rc.new(Node { name: "wraps", next: Some(a) })
+    println("{} {}", a.name, Rc.count(&only))
+    // The list lets go of its first node.
+    a = match &a.next {
+        Some(next) => next.clone()
+        None => node("none")
+    }
+    println("{} {}", a.name, Rc.count(&only))
+    var late: Rc[Node] = node("late")
+    if a.name == "only" { late = a } else { give_up(a) }
+    println("{} {}", late.name, Rc.count(&only))
+}
+
+fn unwraps(r: Rc[Node], share: bool) -> Rc[Node] {
+    var held: Option[Rc[Node]] = None
+    if share { held = Some(r.clone()) }
+    match Rc.try_unwrap(r) {
+        Ok(n) => {
+            var n = n
+            n.name.push('!')
+            Rc.new(n)
+        }
+        Err(r) => {
+            note("shared", &r)
+            r
+        }
+    }
+}
+
+fn pick(a: Rc[Node], b: Rc[Node], first: bool) -> Rc[Node] { if first { a } else { b } }
+
+fn main() {
+    let r = node("r")
+    note("start", &r)
+    scopes(&r)
+    note("after scopes", &r)
+    for how in 0..3 { sometimes(&r, how) }
+    note("after sometimes", &r)
+    for n in 0..7 {
+        let got = early(&r, n)
+        print("{} ", Rc.count(&r))
+    }
+    println("|")
+    assign(&r)
+    note("after assign", &r)
+    let r = unwraps(r, true)
+    let r = unwraps(r, false)
+    println("{}", r.name)
+    let p = pick(r.clone(), node("other"), true)
+    let q = pick(node("other"), r.clone(), true)
+    println("{} {} {}", p.name, q.name, Rc.count(&r))
+    // Temporaries live until the end of their statement.
+    println("{} {}", Rc.count(&r.clone()), Rc.count(&r))
+    println("{}", match &*r.clone() { n => Rc.count(&r) })
+    for x in &vec[r.clone(), r.clone()] { print("{} ", Rc.count(x)) }
+    note("end", &r)
+    // Ends of loops that own handles.
+    var chain = r
+    var i = 0
+    while i < 100 {
+        chain = Rc.new(Node { name: "link", next: Some(chain) })
+        i += 1
+    }
+    var steps = 0
+    loop {
+        let next = match &chain.next {
+            Some(next) => next.clone()
+            None => break
+        }
+        chain = next
+        steps += 1
+    }
+    println("{} {} {}", steps, chain.name, Rc.count(&chain))
+}
+
+// expect:
+// start: 1
+// inner: 3
+// inner: 4
+// outer: 2
+// dropped at once: 2
+// never used: 2
+// kept: 3
+// after scopes: 1
+// after: 3
+// after: 2
+// kept: 3
+// after: 2
+// after sometimes: 1
+// 2 2 2 2 2 1 1 |
+// a = a.clone(): 2
+// a = a: 2
+// a = keep(a): 2
+// a = { b }: 2
+// only 1
+// a = only.clone(): 1
+// wraps 2
+// only 2
+// only 2
+// after assign: 1
+// shared: 2
+// r!
+// r! other 2
+// 3 3
+// 3
+// 4 4 end: 2
+// 100 r! 2

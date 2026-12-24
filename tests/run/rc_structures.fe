@@ -1,0 +1,171 @@
+// Values that hold `Rc`s: structs, vectors, enums, tuples and boxes.
+// Cloning them shares what the `Rc`s hold and copies the rest.
+type Config struct { name: String, limits: Vec[int] }
+type Server struct { id: int, config: Rc[Config], tags: Vec[String] }
+type Tree enum { Leaf(label: String), Node(left: Rc[Tree], right: Rc[Tree]) }
+type List enum { Cons(head: int, tail: Rc[List]), Nil }
+type Item enum { Shared(v: Rc[Vec[int]]), Owned(v: Vec[int]), Pair(a: Rc[String], b: Box[Rc[String]]), Nothing }
+
+impl Tree {
+    fn leaves(&self) -> int {
+        match self {
+            Leaf(_) => 1
+            Node(l, r) => l.leaves() + r.leaves()
+        }
+    }
+}
+
+impl List {
+    fn push(list: &Rc[List], x: int) -> Rc[List] { Rc.new(List.Cons(x, list.clone())) }
+
+    // Walks a shared list with a handle of its own.
+    fn sum(list: &Rc[List]) -> int {
+        var total = 0
+        var cur = list.clone()
+        loop {
+            cur = match &*cur {
+                Cons(x, tail) => {
+                    total += x
+                    tail.clone()
+                }
+                Nil => return total
+            }
+        }
+    }
+
+    // Takes a list apart, copying only the parts that others still use.
+    fn doubled(list: Rc[List]) -> Rc[List] {
+        let node = match Rc.try_unwrap(list) {
+            Ok(node) => node
+            Err(shared) => (*shared).clone()
+        }
+        match node {
+            Cons(x, tail) => Rc.new(List.Cons(x * 2, List.doubled(tail)))
+            Nil => Rc.new(List.Nil)
+        }
+    }
+
+    // Walks and consumes: each step lets go of the node behind it.
+    fn drain(list: Rc[List]) -> int {
+        var steps = 0
+        var cur = list
+        while let Cons(_, tail) = &*cur.clone() {
+            cur = tail.clone()
+            steps += 1
+        }
+        steps
+    }
+}
+
+fn describe(item: &Item) -> String {
+    match item {
+        Shared(v) if v.len() > 2 => "a long shared vector"
+        Shared(v) => "a shared vector"
+        Owned(v) => "a vector"
+        Pair(a, b) => **a + "&" + ***b
+        Nothing => "nothing"
+    }
+}
+
+fn main() {
+    // A struct's clone has its own id and tags, and the same config.
+    let first = Server { id: 1, config: Rc.new(Config { name: "main", limits: vec[1, 2] }), tags: vec["a"] }
+    var second = first.clone()
+    second.id = 2
+    second.tags.push("b")
+    println("{:?}", first)
+    println("{:?}", second)
+    println("{} {}", Rc.ptr_eq(&first.config, &second.config), Rc.count(&first.config))
+    second.config = Rc.new(Config { name: "backup", limits: first.config.limits.clone() })
+    println("{} {} {}", first.config.name, second.config.name, Rc.count(&first.config))
+    let Server { config: taken, .. } = first
+    println("{} {}", taken.limits[1], Rc.count(&taken))
+
+    // Vectors of handles.
+    let shared = Rc.new("x")
+    var handles = vec[shared.clone(), shared.clone(), Rc.new("y")]
+    let copies = handles.clone()
+    println("{} {:?}", Rc.count(&shared), copies)
+    let last = handles.remove(0)
+    handles.pop()
+    handles.push(last.clone())
+    handles.insert(0, last)
+    handles.swap(0, 1)
+    println("{} {:?}", Rc.count(&shared), handles)
+    for h in &handles { print("{} ", Rc.ptr_eq(h, &shared)) }
+    for h in &mut handles { *h = Rc.new("z") }
+    println("{} {:?}", Rc.count(&shared), handles)
+    handles.clear()
+    println("{}", Rc.count(&shared))
+
+    // A tree that uses one branch many times.
+    var tree = Rc.new(Tree.Leaf("l"))
+    let leaf = tree.clone()
+    for i in 0..10 { tree = Rc.new(Tree.Node(tree.clone(), tree)) }
+    println("{} {}", tree.leaves(), Rc.count(&leaf))
+    let small = Tree.Node(leaf.clone(), Rc.new(Tree.Node(leaf.clone(), leaf)))
+    println("{:?} {:?}", small, small.clone())
+
+    // Lists that share their ends.
+    let base = List.push(&List.push(&Rc.new(List.Nil), 1), 2)
+    let a = List.push(&base, 10)
+    let b = List.push(&base, 20)
+    println("{} {} {} {}", List.sum(&base), List.sum(&a), List.sum(&b), Rc.count(&base))
+    let d = List.doubled(a)
+    println("{:?} {:?} {}", d, b, Rc.count(&base))
+    println("{} {}", List.drain(b), List.drain(d))
+    println("{}", Rc.count(&base))
+
+    // Enums, boxes, tuples and options.
+    let v = Rc.new(vec[1, 2, 3])
+    let s = Rc.new("s")
+    var items = vec[Item.Shared(v.clone()), Item.Owned((*v).clone()), Item.Nothing]
+    items.push(Item.Pair(s.clone(), Box.new(s.clone())))
+    let again = items.clone()
+    for i in &again { print("{}; ", describe(i)) }
+    println("{} {}", Rc.count(&v), Rc.count(&s))
+    items[0] = Item.Nothing
+    items.swap(1, 3)
+    println("{:?} {} {}", items, Rc.count(&v), Rc.count(&s))
+    let pair = (v.clone(), 1)
+    let (v2, _) = pair.clone()
+    println("{} {}", Rc.count(&v), Rc.ptr_eq(&v2, &pair.0))
+    var slot = Some(v.clone())
+    println("{}", Rc.count(&v))
+    let got = std.mem.take(&mut slot)
+    println("{} {:?} {}", Rc.count(&v), slot, got.is_some())
+    slot = got
+    slot = None
+    println("{}", Rc.count(&v))
+    let nested = Rc.new(Rc.new(v.clone()))
+    let nested2 = nested.clone()
+    println("{} {} {}", Rc.count(&v), Rc.count(&nested), Rc.count(&**nested2))
+    println("{}", Rc.try_unwrap(nested).is_err())
+    println("{:?} {}", Rc.try_unwrap(nested2), Rc.count(&v))
+}
+
+// expect:
+// Server { id: 1, config: Config { name: "main", limits: [1, 2] }, tags: ["a"] }
+// Server { id: 2, config: Config { name: "main", limits: [1, 2] }, tags: ["a", "b"] }
+// true 2
+// main backup 1
+// 2 1
+// 5 ["x", "x", "y"]
+// 6 ["x", "x", "x"]
+// true true true 3 ["z", "z", "z"]
+// 3
+// 1024 3
+// Node(Leaf("l"), Node(Leaf("l"), Leaf("l"))) Node(Leaf("l"), Node(Leaf("l"), Leaf("l")))
+// 3 13 23 3
+// Cons(20, Cons(4, Cons(2, Nil))) Cons(20, Cons(2, Cons(1, Nil))) 2
+// 3 3
+// 1
+// a long shared vector; a vector; nothing; s&s; 3 5
+// [Nothing, Pair("s", "s"), Nothing, Owned([1, 2, 3])] 2 5
+// 4 true
+// 5
+// 5 None true
+// 4
+// 5 2 5
+// true
+// Ok([1, 2, 3]) 5

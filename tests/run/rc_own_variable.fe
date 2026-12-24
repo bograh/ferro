@@ -1,0 +1,25 @@
+// A variable or a function called `Rc` hides the built-in type, but only
+// where it is in scope, and only as a value.
+type Maker struct { base: int }
+
+impl Maker {
+    fn new(&self, x: int) -> int { self.base + x }
+}
+
+fn twice(Rc: Maker) -> int { Rc.new(1) + Rc.new(2) }
+
+fn main() {
+    let a = Rc.new(1)
+    {
+        let Rc = Maker { base: 10 }
+        let b: Rc[int] = a.clone()
+        println("{} {}", Rc.new(1), b)
+        println("{}", twice(Rc))
+    }
+    println("{} {}", Rc.new(1), Rc.count(&a))
+}
+
+// expect:
+// 11 1
+// 23
+// 1 1
