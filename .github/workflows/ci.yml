@@ -2,17 +2,14 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main]
 
 permissions:
   contents: read
 
-# A new push to a pull request cancels the run it replaces. Runs on main
-# always finish.
+# A new push to a pull request cancels the run it replaces.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -37,9 +34,6 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo --version && cargo clippy --version
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
         if: ${{ !cancelled() }}
@@ -59,9 +53,6 @@ jobs:
       - name: Install tcc
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tcc
       - run: rustc --version && gcc --version && tcc -v && python3 --version
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --workspace --locked -- --show-output | tee "$RUNNER_TEMP/test.log"
       - name: Check that no test was skipped
         run: |
@@ -78,9 +69,6 @@ jobs:
         with:
           persist-credentials: false
       - run: rustc --version && clang --version && python3 --version
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The tcc pass doesn't depend on CC; the job above runs it.
       - run: cargo test -p ferro_tests --locked -- --show-output --skip run_tests_tcc | tee "$RUNNER_TEMP/test.log"
       - name: Check that no test was skipped
@@ -100,9 +88,6 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       - run: rustc --version
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --workspace --all-targets --locked
 
   web:
