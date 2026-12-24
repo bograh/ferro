@@ -1,0 +1,272 @@
+---
+import '../styles/tokens.css';
+import '../styles/landing.css';
+import BarChart from '../components/BarChart.astro';
+import CodeSheet from '../components/CodeSheet.astro';
+import Terminal from '../components/Terminal.astro';
+import { buildRows, data, duration, programRows } from '../lib/benchmarks';
+import { REPO_URL } from '../lib/repo.mjs';
+
+const title = 'Ferro: memory safety, minus the lifetimes';
+const description =
+  'Ferro is a compiled language with Go’s plain syntax and Rust’s ownership. No garbage collector, no nil, and no lifetime annotations.';
+const canonical = Astro.site && new URL('/', Astro.site).href;
+
+const install = `git clone ${REPO_URL}.git
+cd ferro
+cargo install --path crates/ferro_driver`;
+
+const compare = [
+  ['Freeing memory', 'Garbage collector', 'Ownership', 'Ownership'],
+  ['Lifetime annotations', 'None', 'Where the compiler can’t infer them', 'None: references can’t be stored or returned'],
+  ['A missing value', 'nil', 'Option', 'Option'],
+  ['An operation that fails', 'if err != nil', 'Result and ?', 'Result and ?'],
+  ['A value of several shapes', 'Interfaces', 'Enums with data', 'Enums with data'],
+  ['Your own generic types', 'Yes', 'Yes', 'Not yet, planned for v0.2'],
+  ['Concurrency', 'Goroutines', 'Threads and async', 'Not yet, planned for v0.4'],
+];
+
+const roadmap = [
+  ['v0.2', 'Traits, generics, closures and Rc'],
+  ['v0.3', 'Packages, ferro test and ferro fmt'],
+  ['v0.4', 'Goroutines and channels'],
+  ['v0.5', 'A native backend, aiming for debug builds faster than go build'],
+];
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <meta name="theme-color" content="#0c3157" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    {canonical && <link rel="canonical" href={canonical} />}
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    {canonical && <meta property="og:url" content={canonical} />}
+    {Astro.site && <meta property="og:image" content={new URL('/og.png', Astro.site).href} />}
+    <meta name="twitter:card" content="summary_large_image" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="wrap top">
+      <a class="wordmark" href="/">Ferro</a>
+      <nav aria-label="Main">
+        <a href="/docs/">Docs</a>
+        <a href={`${REPO_URL}/tree/main/examples`}>Examples</a>
+        <a href={REPO_URL}>GitHub</a>
+      </nav>
+    </header>
+
+    <main id="main">
+      <section class="wrap hero">
+        <h1>Memory safety, minus the lifetimes.</h1>
+        <div class="pitch">
+          <p>
+            Ferro is a compiled language with Go’s plain syntax and Rust’s ownership. No garbage
+            collector, no nil, and no lifetime annotations.
+          </p>
+          <div class="actions">
+            <a class="button solid" href="/docs/">Read the docs</a>
+            <a class="button" href="#install">Install v0.1</a>
+          </div>
+        </div>
+
+        <div class="drawing">
+          <CodeSheet
+            name="ownership"
+            from={6}
+            animate
+            label="A Ferro program where one value is lent and another is moved"
+            lives={[
+              { name: 'a', start: 15, end: 20, lent: [17] },
+              { name: 'b', start: 16, end: 18 },
+            ]}
+            notes={[
+              { line: 6, text: '& means weigh only borrows the crate' },
+              { line: 10, text: 'No &, so ship takes the crate for good' },
+              { line: 17, text: 'a is lent, and comes straight back' },
+              { line: 18, text: 'b moves into ship, which frees it on return' },
+              { line: 20, text: 'a is freed here, with no collector running' },
+            ]}
+          />
+          <dl class="titleblock">
+            <div><dt>Version</dt><dd>0.1, an early learning project</dd></div>
+            <div><dt>Compiles to</dt><dd>A native executable, by way of C</dd></div>
+            <div><dt>Runs on</dt><dd>Linux, x86-64</dd></div>
+          </dl>
+        </div>
+      </section>
+
+      <section class="wrap split" aria-labelledby="ownership">
+        <div class="prose">
+          <h2 id="ownership">Use a value after it’s gone, and the program doesn’t compile</h2>
+          <p>
+            Every value has one owner. When <code>b</code> goes into <code>ship</code>, it belongs to
+            <code>ship</code>, and using it again is an error. The compiler marks both places and
+            suggests a fix.
+          </p>
+          <p>
+            Rust needs lifetimes because references can be stored and returned. Ferro’s can’t: you
+            pass a reference to a function, loop over it or match on it, and then it is over. That
+            costs some flexibility, and in return there is nothing to annotate.
+          </p>
+          <p><a href="/docs/ownership/">How ownership works</a></p>
+        </div>
+        <div class="evidence">
+          <CodeSheet
+            name="moved"
+            from={10}
+            label="A Ferro program that uses a value after it has moved"
+            lives={[{ name: 'b', start: 11, end: 12, misused: 13 }]}
+          />
+          <Terminal name="moved" command="ferro check moved.fe" label="The compiler’s error" />
+        </div>
+      </section>
+
+      <section class="wrap pair">
+        <article aria-labelledby="enums">
+          <h2 id="enums">Add a case, and the compiler finds every match that misses it</h2>
+          <p>
+            Enum variants carry their own data, and <code>match</code> has to cover all of them. Give
+            <code>Shape</code> a <code>Square</code> and this is what you see until
+            <code>area</code> handles it.
+          </p>
+          <CodeSheet name="missing" label="An enum with a variant that the match forgets" />
+          <div class="result">
+            <Terminal name="missing" command="ferro check missing.fe" label="The compiler’s error" />
+            <p><a href="/docs/pattern-matching/">Pattern matching</a></p>
+          </div>
+        </article>
+        <article aria-labelledby="errors">
+          <h2 id="errors">Errors are ordinary values, and ? passes them up</h2>
+          <p>
+            A function that can fail returns a <code>Result</code>. Put <code>?</code> after a call
+            and you get the value, or your function returns the error. Missing values work the same
+            way with <code>Option</code>.
+          </p>
+          <CodeSheet name="results" label="A Ferro program that handles errors with Result and ?" />
+          <div class="result">
+            <Terminal name="results" command="ferro run results.fe" label="The program’s output" />
+            <p><a href="/docs/option-and-result/">Option and Result</a></p>
+          </div>
+        </article>
+      </section>
+
+      <section class="paper" aria-labelledby="compare">
+        <div class="wrap">
+          <h2 id="compare">What it takes from Go, and what it takes from Rust</h2>
+          <table>
+              <thead>
+                <tr><td></td><th scope="col">Go</th><th scope="col">Rust</th><th scope="col">Ferro</th></tr>
+              </thead>
+              <tbody>
+                {
+                  compare.map(([what, go, rust, ferro]) => (
+                    <tr>
+                      <th scope="row">{what}</th>
+                      <td data-in="Go">{go}</td>
+                      <td data-in="Rust">{rust}</td>
+                      <td data-in="Ferro">{ferro}</td>
+                    </tr>
+                  ))
+                }
+              </tbody>
+            </table>
+
+          <div class="speed">
+            <div class="intro">
+              <h2 id="speed">Level with Go and Rust on floats, behind on text and builds</h2>
+              <p>
+                The same programs, written the same way in each language and timed on one laptop.
+                Shorter bars are better. <a href="/docs/benchmarks/">How this was measured</a>
+              </p>
+            </div>
+            <section aria-labelledby="running">
+              <h3 id="running">Running a program</h3>
+              <BarChart rows={programRows} />
+              <p class="why">
+                Text is slow because Ferro has no string slices yet, so splitting a line copies every
+                word.
+              </p>
+            </section>
+            <section aria-labelledby="building">
+              <h3 id="building">Building one large program</h3>
+              <BarChart rows={buildRows} />
+              <p class="why">
+                Ferro checks all {data.builds.lines.ferro.toLocaleString('en')} lines in {duration(data.builds.check.ferro.median_ms)}. A
+                full build then waits for a C compiler, which takes
+                {duration(data.builds.debug.ferro.cc_ms)} of the debug build. The native backend
+                planned for v0.5 is meant to remove that wait.
+              </p>
+            </section>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap split" aria-labelledby="install">
+        <div class="prose">
+          <h2 id="install">Install it from source</h2>
+          <p>
+            You need Linux on x86-64, Rust 1.88 or newer to build the compiler, and a C compiler such
+            as gcc or clang. If <code>tcc</code> is installed, debug builds use it and get faster.
+          </p>
+          <p><a href="/docs/the-ferro-tool/">Commands and flags</a></p>
+        </div>
+        <div class="evidence">
+          <div class="commands">
+            <pre tabindex="0" aria-label="Install commands"><code id="install-code">{install}</code></pre>
+            <button type="button" data-copy="install-code">Copy</button>
+          </div>
+          <CodeSheet name="hello" label="hello.fe" />
+          <Terminal name="hello" command="ferro run hello.fe" label="The program’s output" />
+        </div>
+      </section>
+
+      <section class="wrap split roadmap" aria-labelledby="roadmap">
+        <div class="prose">
+          <h2 id="roadmap">Not ready for production</h2>
+          <p>
+            Ferro is at v0.1. It compiles single-file programs, and the parts in the
+            <a href="/docs/">language guide</a> work today. The syntax and the library will still
+            change. This is what comes next.
+          </p>
+        </div>
+        <dl class="versions">
+          {roadmap.map(([version, what]) => <div><dt>{version}</dt><dd>{what}</dd></div>)}
+        </dl>
+      </section>
+    </main>
+
+    <footer class="wrap foot">
+      <span class="wordmark">Ferro</span>
+      <nav aria-label="Footer">
+        <a href="/docs/">Language guide</a>
+        <a href="/docs/errors/">Error reference</a>
+        <a href={`${REPO_URL}/tree/main/examples`}>Examples</a>
+        <a href={`${REPO_URL}/issues`}>Report a bug</a>
+      </nav>
+    </footer>
+
+    <script>
+      for (const button of document.querySelectorAll<HTMLButtonElement>('[data-copy]')) {
+        button.addEventListener('click', async () => {
+          const code = document.getElementById(button.dataset.copy!)!;
+          try {
+            await navigator.clipboard.writeText(code.textContent!);
+            button.textContent = 'Copied';
+          } catch {
+            // No clipboard access: select the text so it can be copied by hand.
+            getSelection()?.selectAllChildren(code);
+            button.textContent = 'Selected';
+          }
+          setTimeout(() => (button.textContent = 'Copy'), 2000);
+        });
+      }
+    </script>
+  </body>
+</html>

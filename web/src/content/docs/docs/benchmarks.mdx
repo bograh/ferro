@@ -1,0 +1,53 @@
+---
+title: Benchmarks
+description: "How Ferro compares with Go and Rust at running and building programs, and how that was measured."
+---
+
+import BenchmarkTables from '../../../components/BenchmarkTables.astro';
+
+These benchmarks compare Ferro with Go and Rust on two things: how fast programs run, and how long they take to build. They are small, and they come from one laptop, so read them as a rough position and not as a ranking.
+
+## Running programs
+
+Five programs, each written the same way in the three languages: the same algorithm, the same data structures and the same bounds checks, using what each language offers by default. Times are the median, with the fastest and slowest run below, and include starting the process.
+
+<BenchmarkTables show="programs" />
+
+- **Mandelbrot and matrix multiply** are plain loops over floats. Ferro hands them to gcc's optimizer, Rust uses LLVM and Go has its own compiler, so the differences here probably come from those three.
+- **Fannkuch** shuffles integers inside a short vector, so it leans on indexing and bounds checks.
+- **Binary trees** builds and frees about 4.6 million nodes. In Ferro, an `Option[Box[T]]` stores a tag next to the pointer, which makes each node twice the size it is in Rust, where `None` is a null pointer.
+- **Text parsing** is Ferro's weak spot. `split_whitespace` copies every word into a new `String`, because Ferro has no string slices yet. Go's `strings.Fields` and Rust's `split_whitespace` point into the original line.
+
+## Memory
+
+The most memory each program held at once.
+
+<BenchmarkTables show="size" />
+
+## Building programs
+
+One generated program, with the same structs, enums, `match`es, vectors and error handling in each language. Every build starts from changed source, so nothing comes from a cache except each language's own standard library.
+
+<BenchmarkTables show="builds" />
+
+Ferro's own work, from reading the source to checking ownership, is the first row. A full build then generates C and waits for the C compiler, and that wait is nearly all of the time. A native backend that skips C for debug builds is planned for v0.5.
+
+If `tcc` is installed, Ferro uses it for debug builds, which makes them faster. It wasn't installed for these runs.
+
+## Setup
+
+<BenchmarkTables show="setup" />
+
+Optimized builds use `ferro build --release`, `go build` and `rustc -C opt-level=3`. Debug builds use `ferro build` and `rustc -g`. Go has only one mode. In optimized builds, integer overflow wraps in all three languages.
+
+Only one program ran at a time. Each round ran every language once, in a random order, so that heat and background work affected them alike.
+
+## Running them yourself
+
+You need Go, Rust, a C compiler and Python 3. From the root of the repository:
+
+```console
+$ python3 bench/compare/run.py
+```
+
+The programs are in [`bench/compare/programs/`](../../../../../bench/compare/programs/). If one of them is unfair to a language, please [open an issue](https://github.com/bograh/ferro/issues).

@@ -17,7 +17,7 @@ Ferro is a compiled programming language for people who like Go's simple syntax 
 - Runs programs with `ferro run`, builds them with `ferro build`, and type-checks them without generating code with `ferro check`.
 - Comes with example programs in [`examples/`](examples/README.md).
 
-The [language guide](docs/language/README.md) covers every feature, and the [error reference](docs/language/17-errors.md) explains each error code.
+The [language guide](web/src/content/docs/docs/index.md) covers every feature, and the [error reference](web/src/content/docs/docs/17-errors.md) explains each error code.
 
 ## Install
 

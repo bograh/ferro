@@ -26,4 +26,4 @@ Fizz
 $ echo notes.txt | ferro run examples/wordfreq.fe
 ```
 
-The [language guide](../docs/language/README.md) explains every feature the examples use.
+The [language guide](../web/src/content/docs/docs/index.md) explains every feature the examples use.

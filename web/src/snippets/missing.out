@@ -1,0 +1,8 @@
+error[E0401]: non-exhaustive patterns: `Shape.Square(_)` not covered
+ --> missing.fe:8:11
+  |
+8 |     match s {
+  |           ^ no arm matches these values
+  = hint: add arms for the missing cases, or a `_ =>` arm to match everything else
+
+error: could not compile `missing.fe` due to 1 previous error(s)

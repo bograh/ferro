@@ -1,0 +1,443 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html {
+  color-scheme: dark;
+  scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
+}
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+body {
+  margin: 0;
+  background: var(--iron-ground);
+  color: var(--iron-text);
+  font: 420 1.125rem/1.55 var(--font-text);
+}
+::selection {
+  background: #2f6ba5;
+  color: #fff;
+}
+:focus-visible {
+  outline: 2px solid var(--iron-type);
+  outline-offset: 3px;
+}
+a {
+  color: inherit;
+  text-decoration-color: var(--iron-line);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+}
+a:hover {
+  text-decoration-color: currentColor;
+}
+
+.wrap {
+  width: min(100% - 2 * clamp(1rem, 4vw, 3rem), 76rem);
+  margin-inline: auto;
+}
+.skip {
+  position: absolute;
+  left: 1rem;
+  top: -4rem;
+  z-index: 1;
+  padding: 0.6rem 1rem;
+  background: var(--iron-text);
+  color: var(--iron-ground);
+}
+.skip:focus {
+  top: 1rem;
+}
+
+h1,
+h2 {
+  margin: 0;
+  text-wrap: balance;
+}
+h1 {
+  max-width: 13ch;
+  font-size: clamp(2.75rem, 1.2rem + 6.4vw, 6rem);
+  font-weight: 300;
+  line-height: 0.98;
+  letter-spacing: -0.025em;
+}
+h2 {
+  font-size: clamp(1.625rem, 1.3rem + 1.3vw, 2.25rem);
+  font-weight: 500;
+  line-height: 1.14;
+  letter-spacing: -0.012em;
+}
+p {
+  margin: 0;
+  text-wrap: pretty;
+}
+p code {
+  font: 500 0.88em var(--font-mono);
+  color: var(--iron-type);
+}
+
+/* Header */
+.top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 1.5rem;
+  padding-block: 1.25rem;
+}
+.wordmark {
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+}
+nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1.5rem;
+}
+nav a {
+  padding-block: 0.5rem;
+  text-decoration: none;
+}
+nav a:hover {
+  text-decoration: underline;
+}
+
+/* Opening */
+.hero {
+  padding-top: clamp(2.5rem, 6vw, 5rem);
+}
+.pitch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 1.75rem 3rem;
+  margin-top: clamp(1.5rem, 3vw, 2.25rem);
+}
+.pitch p {
+  max-width: 36em;
+  color: var(--iron-soft);
+  font-size: 1.25rem;
+  line-height: 1.5;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+.button {
+  padding: 0.7rem 1.35rem;
+  border: 1px solid var(--iron-line);
+  font-weight: 600;
+  text-decoration: none;
+  transition: background-color 0.15s, border-color 0.15s;
+}
+.button:hover {
+  border-color: var(--iron-text);
+  background: #164371;
+}
+.button.solid {
+  border-color: var(--iron-text);
+  background: var(--iron-text);
+  color: var(--iron-ground);
+}
+.button.solid:hover {
+  border-color: #cfe3f3;
+  background: #cfe3f3;
+}
+
+/* The drawing, with its title block along the bottom edge */
+.drawing {
+  margin-top: clamp(2.5rem, 5vw, 4rem);
+  border: 1px solid var(--iron-line);
+}
+.titleblock {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 1px;
+  margin: 0;
+  border-top: 1px solid var(--iron-line);
+  background: var(--iron-line);
+}
+.titleblock div {
+  padding: 0.75rem 1.125rem 0.85rem;
+  background: var(--iron-ground);
+}
+.titleblock dt {
+  color: var(--iron-soft);
+  font-size: 0.9375rem;
+}
+.titleblock dd {
+  margin: 0;
+  font-weight: 550;
+}
+
+/* Text beside evidence */
+.split {
+  display: grid;
+  gap: 2rem clamp(2rem, 5vw, 4.5rem);
+  padding-top: clamp(5rem, 10vw, 8.5rem);
+}
+.prose {
+  display: grid;
+  align-content: start;
+  gap: 1.1rem;
+  max-width: 34em;
+}
+.prose p,
+.pair p {
+  color: var(--iron-soft);
+}
+.prose p a,
+.pair p a {
+  color: var(--iron-text);
+}
+.evidence {
+  min-width: 0;
+  border: 1px solid var(--iron-line);
+}
+.evidence > * + *,
+.pair .terminal {
+  border-top: 1px solid var(--iron-hair);
+}
+@media (min-width: 60rem) {
+  .split {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  }
+}
+
+/* Two features side by side; rows line up across the pair */
+.pair {
+  display: grid;
+  gap: 4rem clamp(1.5rem, 4vw, 3.5rem);
+  padding-top: clamp(5rem, 10vw, 8.5rem);
+}
+.pair article {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+}
+.pair article > * {
+  min-width: 0;
+}
+.pair h2 + p {
+  margin: 1.1rem 0 1.75rem;
+}
+.pair .terminal + p {
+  margin-top: 1.1rem;
+}
+.pair .sheet,
+.pair .terminal {
+  border: 1px solid var(--iron-line);
+}
+.pair .sheet {
+  border-bottom: 0;
+}
+.pair .terminal {
+  border-top-color: var(--iron-hair);
+}
+@media (min-width: 60rem) {
+  .pair {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(4, auto);
+    row-gap: 0;
+  }
+  .pair article {
+    grid-row: span 4;
+    grid-template-rows: subgrid;
+  }
+}
+
+/* The comparison, on paper */
+.paper {
+  margin-top: clamp(5rem, 10vw, 8.5rem);
+  padding-block: clamp(3.5rem, 7vw, 6rem);
+  background: var(--paper);
+  color: var(--paper-ink);
+}
+.paper :focus-visible {
+  outline-color: var(--paper-link);
+}
+table {
+  width: 100%;
+  margin-top: 2rem;
+  border-collapse: collapse;
+  font-size: 1.0625rem;
+  line-height: 1.4;
+}
+thead td,
+thead th {
+  padding: 0 1.25rem 0.7rem 0;
+  border-bottom: 2px solid var(--paper-ink);
+  font-size: 1.25rem;
+  font-weight: 650;
+  text-align: left;
+}
+tbody :is(td, th) {
+  width: 24%;
+  padding: 0.85rem 1.25rem 0.85rem 0;
+  border-bottom: 1px solid var(--paper-line);
+  color: var(--paper-soft);
+  font-weight: 420;
+  text-align: left;
+  vertical-align: top;
+}
+tbody th {
+  color: var(--paper-ink);
+}
+tbody td:last-child {
+  width: 28%;
+  padding-right: 0;
+  color: var(--paper-ink);
+  font-weight: 600;
+}
+
+@media (max-width: 47.99rem) {
+  /* Too narrow for four columns: each row becomes a small list. */
+  thead {
+    display: none;
+  }
+  table,
+  tbody,
+  tbody tr,
+  tbody :is(td, th) {
+    display: block;
+    width: auto;
+  }
+  tbody tr {
+    padding-block: 1rem;
+    border-top: 1px solid var(--paper-line);
+  }
+  tbody :is(td, th),
+  tbody td:last-child {
+    width: auto;
+    padding: 0.15rem 0;
+    border: 0;
+  }
+  tbody th {
+    font-size: 1.1875rem;
+    font-weight: 650;
+  }
+  tbody td {
+    display: grid;
+    grid-template-columns: 4rem 1fr;
+  }
+  tbody td::before {
+    content: attr(data-in);
+  }
+}
+
+/* Benchmarks */
+.speed {
+  display: grid;
+  gap: 2.5rem clamp(2rem, 6vw, 5rem);
+  margin-top: clamp(4rem, 8vw, 6.5rem);
+}
+.speed .intro {
+  display: grid;
+  gap: 1rem;
+  max-width: 40em;
+}
+.speed :is(.intro p, .why) {
+  color: var(--paper-soft);
+}
+.speed a {
+  color: var(--paper-link);
+}
+.speed h3 {
+  margin: 0 0 1.25rem;
+  padding-bottom: 0.7rem;
+  border-bottom: 2px solid var(--paper-ink);
+  font-size: 1.25rem;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.speed .why {
+  margin-top: 1.6rem;
+  max-width: 34em;
+}
+@media (min-width: 60rem) {
+  .speed {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .speed .intro {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Install */
+.commands {
+  position: relative;
+  background: var(--iron-code);
+}
+.commands pre {
+  margin: 0;
+  padding: 18px 96px 18px 20px;
+  overflow-x: auto;
+  font: 500 14px/1.8 var(--font-mono);
+}
+.commands code {
+  font: inherit;
+}
+.commands button {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  padding: 0.35rem 0.8rem;
+  border: 1px solid var(--iron-line);
+  background: var(--iron-ground);
+  color: inherit;
+  font: 550 0.9375rem/1.4 var(--font-text);
+  cursor: pointer;
+}
+.commands button:hover {
+  border-color: var(--iron-text);
+}
+
+@media (max-width: 40rem) {
+  .commands pre {
+    padding-right: 20px;
+    font-size: 13px;
+  }
+  .commands button {
+    position: static;
+    margin: 0 20px 18px;
+  }
+}
+
+/* Roadmap */
+.versions {
+  margin: 0;
+  border-top: 1px solid var(--iron-line);
+}
+.versions div {
+  display: grid;
+  grid-template-columns: 4.5rem 1fr;
+  padding-block: 0.9rem;
+  border-bottom: 1px solid var(--iron-hair);
+}
+.versions dt {
+  font-weight: 650;
+}
+.versions dd {
+  margin: 0;
+  color: var(--iron-soft);
+}
+
+.foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 2rem;
+  margin-top: clamp(5rem, 10vw, 8.5rem);
+  padding-block: 1.75rem 2.25rem;
+  border-top: 1px solid var(--iron-hair);
+}

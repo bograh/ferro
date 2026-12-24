@@ -1,0 +1,11 @@
+error[E0301]: use of moved value `b`
+  --> moved.fe:13:19
+   |
+12 |     ship(b)
+   |          - value moved here
+13 |     println("{}", b.label)
+   |                   ^^^^^^^ value used here after move
+   = note: `b` has type `Crate`, which is moved, not copied
+   = hint: borrow it with `&b` instead of moving it, or move a copy: `b.clone()`
+
+error: could not compile `moved.fe` due to 1 previous error(s)

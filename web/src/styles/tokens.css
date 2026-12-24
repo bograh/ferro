@@ -1,0 +1,29 @@
+@import '@fontsource-variable/national-park';
+@import '@fontsource-variable/red-hat-mono';
+
+/* Iron blue: the colours of a cyanotype blueprint, which is printed with iron
+   salts. Orange appears only where the compiler reports an error. */
+:root {
+  --iron-ground: #0c3157;
+  --iron-code: #092646;
+  --iron-text: #f1f6fa;
+  --iron-soft: #b8cfe3;
+  --iron-line: #4f7ba6;
+  --iron-hair: #26507b;
+  --iron-type: #8fd0f5;
+  --iron-error: #ff9466;
+
+  --paper: #f4f8fb;
+  --paper-ink: #12304d;
+  --paper-soft: #41607d;
+  --paper-line: #b9cee0;
+  --paper-link: #0b57a0;
+
+  --iron-code-line: var(--iron-line);
+
+  --font-text: 'National Park Variable', ui-sans-serif, sans-serif;
+  --font-mono: 'Red Hat Mono Variable', ui-monospace, monospace;
+}
+:root[data-theme='light'] {
+  --iron-code-line: var(--paper-line);
+}

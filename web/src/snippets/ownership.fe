@@ -1,0 +1,20 @@
+type Crate struct {
+    label: String
+    weight: int
+}
+
+fn weigh(c: &Crate) {
+    println("{} weighs {}", c.label, c.weight)
+}
+
+fn ship(c: Crate) {
+    println("{} shipped", c.label)
+}
+
+fn main() {
+    let a = Crate { label: "bolts", weight: 40 }
+    let b = Crate { label: "gears", weight: 75 }
+    weigh(&a)
+    ship(b)
+    println("{} still here", a.label)
+}
