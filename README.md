@@ -1,0 +1,55 @@
+# Ferro
+
+Ferro is a compiled programming language for people who like Go's simple syntax and fast builds but want Rust's memory safety: ownership instead of a garbage collector, enums with data, and `Option`/`Result` instead of nil. It is an early learning project (v0.1 in progress), and it is not ready for production use.
+
+## What it can do
+
+- Compiles a single `.fe` file to a native executable by generating C and handing it to `cc`.
+- Uses Go-shaped syntax: `fn`, `let`/`var`, no semicolons, and `if`, `for` and `match` without parentheses.
+- Supports integers of every width, floats, `bool`, `char`, tuples, structs with methods, and enums with data.
+- Has `match` with exhaustiveness checking, guards, `|` patterns, `if let` and `while let`.
+- Checks ownership at compile time: moves, `.clone()`, `&T`/`&mut T` borrows and aliasing rules, all without lifetime annotations.
+- Frees memory deterministically, with no garbage collector.
+- Provides `Box[T]`, `String`, `Vec[T]`, `Option[T]` and `Result[T, E]` with the `?` operator.
+- Reads standard input with `read_line` and files with `read_file`.
+- Panics with a source location on overflow, division by zero, out-of-bounds indexing, and `unwrap` of `None`/`Err`.
+- Reports errors with a code, the source line, and a hint when a fix is mechanical.
+- Runs programs with `ferro run`, builds them with `ferro build`, and type-checks them without generating code with `ferro check`.
+
+The [language guide](docs/language/README.md) covers every feature, and the [error reference](docs/language/17-errors.md) explains each error code.
+
+## Install
+
+### Requirements
+
+| Requirement | Version | Needed for |
+|---|---|---|
+| Linux on x86-64 | Any recent distribution | The only tested platform |
+| Rust toolchain (`cargo`) | 1.85 or newer (edition 2024) | Building the compiler |
+| C compiler, `cc` (gcc or clang) | Any C11 compiler | Compiling the generated C. Required. |
+| `tcc` | Any | Optional. It makes debug builds faster and is used automatically when it is on `PATH`. |
+
+### Steps
+
+1. Clone the repository:
+
+   ```console
+   git clone https://github.com/bograh/ferro.git
+   cd ferro
+   ```
+
+2. Build and install the `ferro` binary into `~/.cargo/bin`:
+
+   ```console
+   cargo install --path crates/ferro_driver
+   ```
+
+3. Check that it works:
+
+   ```console
+   $ printf 'fn main() {\n    println("hello, {}", 40 + 2)\n}\n' > hello.fe
+   $ ferro run hello.fe
+   hello, 42
+   ```
+
+To use a C compiler other than the default, set `$CC` or pass `--cc=<path>`. To run the compiler's test suite, use `cargo test --workspace`.
