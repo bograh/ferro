@@ -238,9 +238,40 @@ pub fn temp_dir(prefix: &str) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// An error if the executable can't be written to `out` because it is a
-/// directory or its directory doesn't exist. Checked before running the C
-/// compiler, which would fail on it as if the generated C were wrong.
+/// The command that starts `cc`, which will run in another directory: a
+/// relative path in `cc` or in `PATH` still means one from the current
+/// directory.
+fn cc_command(cc: &str) -> std::io::Result<Command> {
+    if cc.contains(std::path::MAIN_SEPARATOR) {
+        return Ok(Command::new(std::path::absolute(cc)?));
+    }
+    let mut cmd = Command::new(cc);
+    if let Some(paths) = std::env::var_os("PATH")
+        && std::env::split_paths(&paths).any(|dir| dir.is_relative())
+    {
+        let cwd = std::env::current_dir()?;
+        let dirs = std::env::split_paths(&paths).map(|dir| cwd.join(dir));
+        cmd.env(
+            "PATH",
+            std::env::join_paths(dirs).map_err(std::io::Error::other)?,
+        );
+    }
+    Ok(cmd)
+}
+
+/// Whether a file can be created in `dir`.
+fn can_create_in(dir: &Path) -> bool {
+    let probe = dir.join(format!(".ferro-probe-{}", std::process::id()));
+    let created = std::fs::File::create_new(&probe).is_ok();
+    if created {
+        let _ = std::fs::remove_file(&probe);
+    }
+    created
+}
+
+/// An error if the executable can't be written to `out`. Checked before
+/// running the C compiler, which would fail on it as if the generated C
+/// were wrong. Leaves the file system as it found it.
 fn check_output_path(out: &Path) -> Result<(), BuildError> {
     let cannot_write =
         |reason: String| BuildError::Io(format!("cannot write `{}`: {reason}", out.display()));
@@ -252,13 +283,34 @@ fn check_output_path(out: &Path) -> Result<(), BuildError> {
         _ => Path::new("."),
     };
     match std::fs::metadata(dir) {
-        Ok(meta) if meta.is_dir() => Ok(()),
-        Ok(_) => Err(cannot_write(format!(
-            "`{}` is not a directory",
-            dir.display()
-        ))),
-        Err(e) => Err(cannot_write(e.to_string())),
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => {
+            return Err(cannot_write(format!(
+                "`{}` is not a directory",
+                dir.display()
+            )));
+        }
+        Err(e) => return Err(cannot_write(e.to_string())),
     }
+    match std::fs::symlink_metadata(out) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::File::create_new(out).map_err(|e| cannot_write(e.to_string()))?;
+            let _ = std::fs::remove_file(out);
+        }
+        Err(e) => return Err(cannot_write(e.to_string())),
+        // Only a regular file is opened: opening a FIFO would block.
+        Ok(_) if out.is_file() => {
+            // A linker replaces a file it can't open (read-only, or a
+            // program that is running) if the directory allows it.
+            if let Err(e) = std::fs::OpenOptions::new().write(true).open(out)
+                && !can_create_in(dir)
+            {
+                return Err(cannot_write(e.to_string()));
+            }
+        }
+        Ok(_) => {}
+    }
+    Ok(())
 }
 
 /// Compile `file` to a native executable at `out`. Returns the warnings.
@@ -272,13 +324,14 @@ pub fn build_executable(
         compile_to_c(file, opts.release, timings).map_err(BuildError::Compile)?;
     check_output_path(out)?;
     let io = |e: std::io::Error| BuildError::Io(e.to_string());
+    let absolute_out = std::path::absolute(out).map_err(io)?;
+    let cc = pick_cc(opts);
+    let mut cmd = cc_command(&cc).map_err(io)?;
     let dir = temp_dir("ferro-build").map_err(io)?;
     std::fs::write(dir.join("main.c"), c).map_err(io)?;
     std::fs::write(dir.join(ferro_runtime::HEADER_NAME), ferro_runtime::HEADER).map_err(io)?;
     std::fs::write(dir.join(ferro_runtime::SOURCE_NAME), ferro_runtime::SOURCE).map_err(io)?;
 
-    let cc = pick_cc(opts);
-    let mut cmd = Command::new(&cc);
     cmd.arg("-std=c11");
     if opts.sanitize {
         cmd.args([
@@ -298,7 +351,7 @@ pub fn build_executable(
     // `#line` path, even an absolute one.
     cmd.current_dir(&dir)
         .arg("-o")
-        .arg(std::path::absolute(out).map_err(io)?)
+        .arg(absolute_out)
         .arg("main.c")
         .arg(ferro_runtime::SOURCE_NAME)
         .arg("-lm");

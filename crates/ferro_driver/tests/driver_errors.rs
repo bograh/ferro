@@ -129,3 +129,108 @@ fn deeply_nested_expressions_do_not_overflow_the_stack() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Writes an executable `dir/tools/mycc` that hands its arguments to `cc`.
+#[cfg(unix)]
+fn wrapper_cc(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir(dir.join("tools")).unwrap();
+    let script = dir.join("tools/mycc");
+    std::fs::write(&script, "#!/bin/sh\nexec cc \"$@\"\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn relative_c_compiler_paths_start_from_the_current_directory() {
+    let dir = project(&[("a.fe", HELLO)]);
+    wrapper_cc(&dir);
+    for cc in ["--cc=./tools/mycc", "--cc=tools/mycc"] {
+        let out = ferro(&dir, &["build", "a.fe", cc]);
+        assert_eq!(out.status.code(), Some(0), "{cc}: {}", stderr(&out));
+    }
+    // A relative `PATH` entry is relative to the current directory too.
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::iter::once(PathBuf::from("tools")).chain(std::env::split_paths(&path));
+    let out = Command::new(env!("CARGO_BIN_EXE_ferro"))
+        .args(["build", "a.fe", "--cc=mycc"])
+        .current_dir(&dir)
+        .env("PATH", std::env::join_paths(dirs).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn read_only_output_directory_is_an_error_not_an_ice() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = project(&[("a.fe", HELLO)]);
+    let ro = dir.join("ro");
+    std::fs::create_dir(&ro).unwrap();
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+    // Root can write anywhere.
+    if std::fs::write(ro.join("probe"), "").is_ok() {
+        eprintln!("skipping read_only_output_directory_is_an_error_not_an_ice: running as root");
+    } else {
+        let out = ferro(&dir, &["build", "a.fe", "-o", "ro/a"]);
+        assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+        assert!(
+            stderr(&out).starts_with("error: cannot write `ro/a`: Permission denied"),
+            "{}",
+            stderr(&out)
+        );
+    }
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn trailing_slash_output_is_an_error_not_an_ice() {
+    let dir = project(&[("a.fe", HELLO)]);
+    for o in ["a.fe/", "new/"] {
+        let out = ferro(&dir, &["build", "a.fe", "-o", o]);
+        assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+        assert!(
+            stderr(&out).starts_with(&format!("error: cannot write `{o}`: ")),
+            "{}",
+            stderr(&out)
+        );
+    }
+    assert_eq!(std::fs::read_to_string(dir.join("a.fe")).unwrap(), HELLO);
+    assert!(!dir.join("new").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn empty_output_path_is_a_usage_error() {
+    let dir = project(&[("a.fe", HELLO)]);
+    let tmp = dir.join("tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ferro"))
+        .args(["build", "a.fe", "-o", ""])
+        .current_dir(&dir)
+        .env("TMPDIR", &tmp)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).starts_with("error: `-o` needs a path\n"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn existing_output_is_replaced_even_if_read_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = project(&[("a.fe", HELLO), ("a", "old")]);
+    std::fs::set_permissions(dir.join("a"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let out = ferro(&dir, &["build", "a.fe"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let _ = std::fs::remove_dir_all(&dir);
+}

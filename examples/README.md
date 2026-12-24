@@ -20,7 +20,7 @@ Fizz
 ...
 ```
 
-`wordfreq.fe` counts the words of `examples/wordfreq.txt` when standard input is empty. To count another file, give its path on standard input:
+`wordfreq.fe` asks which file to count, with a prompt on standard error. Press Enter, or give it empty standard input, to count the words of `examples/wordfreq.txt`. To count another file, type its path, or give it on standard input:
 
 ```console
 $ echo notes.txt | ferro run examples/wordfreq.fe

@@ -681,14 +681,14 @@ impl Checker<'_> {
     }
 }
 
-/// True for the names of built-in types: the scalars, `String`, `Box`,
-/// `Vec`, `Option` and `Result`.
 /// Whether a value of type `found` can be used where `expected` is
 /// required: `Never` and `Error` fit anywhere.
 fn fits(found: Ty, expected: Ty) -> bool {
     found == expected || matches!(found, Ty::NEVER | Ty::ERROR) || expected == Ty::ERROR
 }
 
+/// True for the names of built-in types: the scalars, `String`, `Box`,
+/// `Vec`, `Option` and `Result`.
 pub(crate) fn is_builtin_type_name(name: &str) -> bool {
     plain_builtin_type(name).is_some() || Generic::named(name).is_some()
 }
@@ -2141,7 +2141,7 @@ fn main() {}",
     #[test]
     fn method_named_as_a_field_hints() {
         let h = hints(
-            "type P struct { x: int }\nimpl P {\n fn area(&self) -> int { 1 }\n fn scale(&mut self, k: int) {}\n}\nfn main() {\nlet p = P { x: 1 }\nlet v = vec[1]\nlet s = \"s\"\nlet a = p.area\nlet b = p.scale\nlet c = v.len\nlet d = s.push_str\nlet e = Some(1).unwrap\nlet f = p.clone\nlet n = 1\nlet g = n.as_f64\nlet h = p.as_f64\n}",
+            "type P struct { x: int }\nimpl P {\n fn area(&self) -> int { 1 }\n fn scale(&mut self, k: int) {}\n}\nfn main() {\nlet p = P { x: 1 }\nlet v = vec[1]\nlet s = \"s\"\nlet a = p.area\nlet b = p.scale\nlet c = v.len\nlet d = s.push_str\nlet e = Some(1).unwrap\nlet o = Some(1)\nlet q = o.unwrap\nlet f = p.clone\nlet n = 1\nlet g = n.as_f64\nlet h = p.as_f64\n}",
         );
         assert_eq!(
             h,
@@ -2150,7 +2150,8 @@ fn main() {}",
                 "`scale` is a method; call it: `p.scale(..)`",
                 "`len` is a method; call it: `v.len()`",
                 "`push_str` is a method; call it: `s.push_str(..)`",
-                "`unwrap` is a method; call it: `unwrap()`",
+                "`unwrap` is a method; call it with parentheses: `.unwrap()`",
+                "`unwrap` is a method; call it: `o.unwrap()`",
                 "`clone` is a method; call it: `p.clone()`",
                 "`as_f64` is a method; call it: `n.as_f64()`",
             ]

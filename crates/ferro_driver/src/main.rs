@@ -91,7 +91,10 @@ fn parse_args() -> Result<Args, String> {
             "--release" => args.release = true,
             "--emit=c" => args.emit_c = true,
             "--timings" => args.timings = true,
-            "-o" => args.out = Some(it.next().ok_or("`-o` needs a path")?.into()),
+            "-o" => {
+                let path = it.next().filter(|p| !p.is_empty());
+                args.out = Some(path.ok_or("`-o` needs a path")?.into());
+            }
             _ if a.starts_with("--cc=") => args.cc = Some(a["--cc=".len()..].to_string()),
             _ if a.starts_with("--color=") => {
                 args.color = ColorChoice::parse(&a["--color=".len()..])?;

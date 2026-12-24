@@ -177,10 +177,10 @@ impl Checker<'_> {
         if let Some(arity) = self.method_arity(ty, name) {
             let args = if arity == 0 { "" } else { ".." };
             let call = match self.expr_text(base) {
-                Some(base) => format!("{base}.{method}({args})"),
-                None => format!("{method}({args})"),
+                Some(base) => format!("call it: `{base}.{method}({args})`"),
+                None => format!("call it with parentheses: `.{method}({args})`"),
             };
-            return d.hint(format!("`{method}` is a method; call it: `{call}`"));
+            return d.hint(format!("`{method}` is a method; {call}"));
         }
         self.similar_name_hint(d, name, self.field_names(ty))
     }

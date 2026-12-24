@@ -6,9 +6,9 @@
 // ranges and vectors, changing vector elements through `&mut`, and
 // `Option`.
 //
-// Run it from the repository root. With no input it counts the sample
-// text in `examples/wordfreq.txt`; to count another file, give its path
-// on standard input:
+// Run it from the repository root. It asks on standard error which file
+// to count: press Enter (or give no input) for the sample text in
+// `examples/wordfreq.txt`, or give another file's path on standard input:
 //
 //     ferro run examples/wordfreq.fe
 //     echo notes.txt | ferro run examples/wordfreq.fe
@@ -103,6 +103,7 @@ fn count_lines(text: &String) -> int {
 
 fn main() {
     // The file to read: a path given on standard input, or the sample.
+    eprintln("file to count (press Enter for examples/wordfreq.txt):")
     let path = match read_line() {
         Some(line) if !line.trim().is_empty() => line.trim(),
         _ => "examples/wordfreq.txt",
@@ -167,3 +168,5 @@ fn main() {
 // "fox" is number 3 with 3
 // "Fox" not found
 // "cat" not found
+
+// expect-stderr: file to count (press Enter for examples/wordfreq.txt):
