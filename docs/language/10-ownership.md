@@ -366,6 +366,7 @@ This covers functions, methods, associated functions and built-ins:
 - **`&mut` parameters.** Passing the same `&mut` reference twice as `&mut` is E0303: `swap(r, r)`. Passing it twice as `&T` is fine.
 - **Printing.** `print`, `println` and `eprintln` borrow their arguments, so `println("{:?} {}", p, { p = q; 1 })` is E0303: `p` would be printed after it changed.
 - **Nested calls.** A borrow made inside a nested call ends when that call returns, because no function returns a reference. `add(bump(&mut n), &mut n)` is fine: `bump` is done with `n` before the second argument borrows it. Order matters the other way round: in `add(&mut n, bump(&mut n))`, the first borrow is still live when `bump` runs.
+- **References out of blocks and branches.** A reference that a block, `if`, `match` or `loop` yields still borrows what it points to: `both({v}, v)` and `both(loop { if c { break v }; spin() }, v)` pass `*v` twice. So does a place reached through one: `mixed(&mut {b}.items, &b.items)` is E0303.
 - **Matches in arguments.** The borrow made by the value a `match` or `if let` looks at ends with the `match`, as long as no reference can come out of it: `show(match &mut p { Point { x, y } => x + y }, &p)` is fine. If the `match` gives a reference, as in `f(match r { x => x }, &**r)`, or passes one out of an enclosing `loop` with `break`, the borrow lasts for the whole call. The borrow of a `while let` always ends with the loop.
 
 To fix an E0303, copy the value you need into a variable before the call, borrow only the fields the call needs, or pass a `.clone()`.
@@ -427,7 +428,9 @@ fn refill(v: &mut Vec[int]) {
 }
 ```
 
-The rule covers everything in the body, including nested loops and matches, and it holds even when the loop variable is `_`: the loop itself reads the vector's elements. Unlike a match arm, a loop borrows the vector even if its elements are scalars: the loop variable is a reference, not a copy. A loop over a temporary vector, `for c in &s.chars()`, borrows no variable, so `s` may change in the body.
+The rule covers everything in the body, including nested loops and matches, and it holds even when the loop variable is `_`: the loop itself reads the vector's elements. Unlike a match arm, a loop borrows the vector even if its elements are scalars: the loop variable is a reference, not a copy. A loop over a temporary vector, `for c in &s.chars()` or `for x in &make(&v)`, borrows no variable, so `s` and `v` may change in the body.
+
+A reference doesn't have to be written as a place to borrow. When a `for` loop, `match`, `if let` or `while let` works on a reference that comes out of a block, `if`, `match` or `loop` (`for x in {v}`, `for x in if c { v } else { w }`, `match loop { break r } { ... }`), or on a place reached through one (`&{b}.items`, `&*{v}`), it borrows every place the reference may point to: here `*v` and `*w`, `*r`, `*b` and `*v`. Changing any of them in the body is E0304, and in a guard E0308.
 
 The check is conservative: the whole matched place is borrowed, not just the part a binding points to. Arms whose bindings are all copies (scalar fields) don't borrow anything, so they may change the matched place. With `&` bindings, reading the matched place, borrowing it `&` again and printing it are all fine.
 

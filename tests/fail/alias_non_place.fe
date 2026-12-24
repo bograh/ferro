@@ -1,0 +1,85 @@
+// A reference that isn't written as a place still points into one: a
+// block, `if`, `match` or `loop` that yields a reference parameter, and a
+// place rooted in one (`{v}.items`, `*{v}`). A `for` loop, `match`,
+// `if let` or `while let` over such a reference borrows what it points to
+// (E0304), a guard can't change it (E0308), and a call can't get it twice
+// (E0303).
+type B struct {
+    items: Vec[String]
+}
+
+type E enum {
+    A(s: String)
+    N(n: int)
+}
+
+fn block(v: &mut Vec[String]) {
+    for s in {v} {
+        v.clear() // error: E0304 @ 18
+    }
+}
+
+fn branches(v: &mut Vec[String], w: &mut Vec[String], c: bool) {
+    for s in if c { v } else { w } {
+        v.clear() // error: E0304 @ 24
+    }
+    for s in match 0 { _ => w } {
+        w.clear() // error: E0304 @ 27
+    }
+}
+
+fn loops(v: &mut Vec[String], c: bool) {
+    for s in loop { break v } {
+        v.push("x") // error: E0304 @ 33
+    }
+    for s in loop {
+        if c { break v }
+        println("spin")
+    } {
+        v.clear() // error: E0304 @ 39
+    }
+}
+
+fn places(b: &mut B, v: &mut Vec[String]) {
+    for s in &{b}.items {
+        b.items.clear() // error: E0304 @ 45
+    }
+    for s in &*{v} {
+        v.clear() // error: E0304 @ 48
+    }
+}
+
+fn matches(v: &mut E) {
+    match {v} {
+        A(s) => {
+            *v = N(4096) // error: E0304 @ 55
+        }
+        N(_) => {}
+    }
+    if let A(s) = {v} {
+        *v = N(1) // error: E0304 @ 60
+    }
+    while let A(s) = loop { break v } {
+        *v = N(1) // error: E0304 @ 63
+    }
+}
+
+fn guard(v: &mut E) -> int {
+    match {v} {
+        A(_) if { *v = N(1); false } => 1 // error: E0308 @ 69
+        _ => 2
+    }
+}
+
+fn both(a: &mut Vec[String], b: &mut Vec[String]) {}
+fn mixed(a: &mut Vec[String], b: &Vec[String]) {}
+
+fn calls(v: &mut Vec[String], bv: &mut B, c: bool) {
+    both(loop {
+        if c { break v }
+        println("spin")
+    }, v) // error: E0303 @ 81
+    mixed(&mut {bv}.items, &bv.items) // error: E0303 @ 82
+}
+
+fn main() {}
