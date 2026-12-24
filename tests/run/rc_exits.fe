@@ -1,0 +1,140 @@
+// Handles that are alive when an expression is left halfway: by `return`,
+// `?`, `break`, or `&&` and `||`. And values that stay borrowed while other
+// handles to them come and go.
+type P struct { name: String, n: int }
+
+fn pt(n: int) -> Rc[P] { Rc.new(P { name: "pt", n }) }
+
+fn fail() -> Option[int] { None }
+
+fn second(a: Rc[P], b: int) -> int { b }
+
+fn in_call(a: &Rc[P]) -> Option[int] { Some(second(a.clone(), fail()?)) }
+
+fn in_tuple(a: &Rc[P]) -> Option[(Rc[P], int)] { Some((a.clone(), fail()?)) }
+
+fn in_vec(a: &Rc[P]) -> Option[Vec[Rc[P]]] {
+    Some(vec[a.clone(), {
+        fail()?
+        a.clone()
+    }])
+}
+
+fn in_ptr_eq(a: Rc[P]) -> int {
+    Rc.ptr_eq(&a.clone(), return 1)
+    0
+}
+
+fn in_ptr_eq_first(a: Rc[P]) -> int {
+    Rc.ptr_eq(return 2, &a)
+    0
+}
+
+fn in_new(a: Rc[P]) -> int {
+    let r = Rc.new({
+        let b = a.clone()
+        return Rc.count(&b)
+    })
+    0
+}
+
+fn in_count(a: Rc[P]) -> int { Rc.count(&(return Rc.count(&a) * 10)) }
+
+fn in_try_unwrap(a: Rc[P]) -> int {
+    Rc.try_unwrap(return 5)
+    0
+}
+
+fn conditions() {
+    let a = pt(1)
+    for i in 0..3 {
+        if i > 0 && Rc.count(&a.clone()) > 1 || Rc.ptr_eq(&a.clone(), &a) {
+            print("{} ", Rc.count(&a))
+        }
+    }
+    println("{}", Rc.count(&a))
+}
+
+fn set(r: &mut Rc[P], p: &P) {
+    *r = pt(5)
+    // `p` is kept alive by the caller's other handle.
+    println("{} {} {}", p.n, p.name, r.n)
+}
+
+fn how_owned(a: Rc[P]) -> String {
+    match Rc.try_unwrap(a) {
+        Ok(p) if p.n > 5 => p.name + " big"
+        Ok(P { name, n: 5 }) => name
+        Ok(_) => "small"
+        Err(r) if r.n == 0 => "shared zero"
+        Err(r) => r.name.clone() + " shared"
+    }
+}
+
+fn main() {
+    let a = pt(1)
+    println("{:?} {:?} {:?} {}", in_call(&a), in_tuple(&a), in_vec(&a), Rc.count(&a))
+    println("{} {} {}", in_ptr_eq(a.clone()), in_ptr_eq_first(a.clone()), in_new(a.clone()))
+    println("{} {} {}", in_count(a.clone()), in_try_unwrap(a.clone()), Rc.count(&a))
+    conditions()
+
+    var b = a.clone()
+    set(&mut b, &a)
+    println("{} {}", Rc.count(&a), Rc.count(&b))
+
+    // The other handle goes while the contents are borrowed through `a`.
+    let c = a.clone()
+    match &*a {
+        p => match Rc.try_unwrap(c) {
+            Ok(_) => println("not shared")
+            Err(c) => println("{} {}", p.name, Rc.count(&c))
+        }
+    }
+    println("{}", Rc.count(&a))
+
+    println("{}, {}, {}", how_owned(pt(8)), how_owned(pt(5)), how_owned(pt(1)))
+    println("{}, {}", how_owned(a.clone()), Rc.count(&a))
+    let zero = pt(0)
+    println("{}", how_owned(zero.clone()))
+
+    // The index is worked out before the vector is read.
+    var v = Rc.new(vec["a", "b"])
+    println("{}", v[{
+        v = Rc.new(vec["c"])
+        0
+    }])
+
+    // Elements copied over each other.
+    var all = vec[pt(1), pt(2)]
+    all[0] = all[0].clone()
+    all[0] = all[1].clone()
+    println("{} {}", all[0].n, Rc.count(&all[1]))
+    for i in 0..20 {
+        all.push(all[0].clone())
+        all.insert(0, all[i].clone())
+    }
+    println("{} {}", all.len(), Rc.count(&all[0]))
+    all.clear()
+
+    // Values without a size, and handles to handles.
+    let u = Rc.new(())
+    let nested = Rc.new(Rc.new(u.clone()))
+    println("{:?} {} {}", nested, Rc.count(&u), Rc.try_unwrap(nested.clone()).is_ok())
+}
+
+// expect:
+// None None None 1
+// 1 2 3
+// 20 5 1
+// 1 1 1 1
+// 1 pt 5
+// 1 1
+// pt 2
+// 1
+// pt big, pt, small
+// pt shared, 1
+// shared zero
+// c
+// 2 2
+// 42 42
+// () 2 false
