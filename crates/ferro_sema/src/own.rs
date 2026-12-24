@@ -185,13 +185,16 @@ impl Checker<'_> {
             }
             ExprKind::MethodCall(recv, _, args) => {
                 let how = self.method_args(e);
+                if self.t.method.get(&e) == Some(&crate::MethodRes::BoxNew) {
+                    return self.escapes_in_elems(args, "a `Box` can't hold a reference", "this");
+                }
                 self.escapes_in(*recv, false) | self.escapes_in_all(args, how.allows_refs())
             }
             ExprKind::Tuple(elems) => {
-                self.escapes_in_elems(elems, "a tuple can't hold a reference")
+                self.escapes_in_elems(elems, "a tuple can't hold a reference", "this element")
             }
             ExprKind::VecLit(elems) => {
-                self.escapes_in_elems(elems, "a `Vec` can't hold a reference")
+                self.escapes_in_elems(elems, "a `Vec` can't hold a reference", "this element")
             }
             ExprKind::StructLit(_, fields) => fields
                 .iter()
@@ -281,16 +284,16 @@ impl Checker<'_> {
         reported
     }
 
-    /// The elements of a tuple or a vector literal, which must not hold
-    /// references (E0310 with message `msg`). Returns true if it reported
-    /// an error.
-    fn escapes_in_elems(&mut self, elems: &[ExprId], msg: &str) -> bool {
+    /// The elements of a tuple or a vector literal, or the contents of a
+    /// new `Box`, which must not hold references (E0310 with message `msg`,
+    /// which calls each `one`). Returns true if it reported an error.
+    fn escapes_in_elems(&mut self, elems: &[ExprId], msg: &str, one: &str) -> bool {
         let mut reported = false;
         for &el in elems {
             if self.escapes_in(el, false) {
                 reported = true;
             } else if self.t.tcx.contains_ref(self.t.ty(el)) {
-                let label = format!("this element is a `{}`", self.ty_name(self.t.ty(el)));
+                let label = format!("{one} is a `{}`", self.ty_name(self.t.ty(el)));
                 let span = self.span(el);
                 self.err(
                     Diagnostic::error("E0310", msg.to_string())
