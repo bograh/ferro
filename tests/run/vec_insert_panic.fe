@@ -1,0 +1,15 @@
+// `insert` allows an index up to `len()` (appending at the end); past it,
+// it panics.
+fn main() {
+    var v = vec["a"]
+    v.insert(1, "b")
+    v.insert(0, "c")
+    println("{:?}", v)
+    v.insert(4, "d")
+    println("unreachable")
+}
+
+// expect:
+// ["c", "a", "b"]
+// expect-exit: 101
+// expect-stderr: panic at vec_insert_panic.fe:8:5: insertion index (is 4) should be <= len (is 3)

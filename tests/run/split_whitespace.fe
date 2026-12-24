@@ -1,0 +1,21 @@
+// `split_whitespace` splits on runs of Unicode whitespace and drops empty
+// pieces, as Rust's does.
+fn main() {
+    println("{:?}", " a  b\tc \n".split_whitespace())
+    println("{:?}", "   \t\n".split_whitespace())
+    println("{:?}", "".split_whitespace())
+    println("{:?}", "one".split_whitespace())
+    println("{:?}", "x\u{3000}y\u{a0}z\u{2028}w\u{85}v".split_whitespace())
+    println("{:?}", "héllo wörld".split_whitespace())
+    let words = "the cat the end".split_whitespace()
+    println("{} {}", words.len(), words[2])
+}
+
+// expect:
+// ["a", "b", "c"]
+// []
+// []
+// ["one"]
+// ["x", "y", "z", "w", "v"]
+// ["héllo", "wörld"]
+// 4 the

@@ -1,0 +1,43 @@
+// `std.mem.take`, `replace` and `swap` in a loop body, on elements of a
+// vector indexed by a range and on the loop variable of a `&mut` loop;
+// and loops over a vector in a box.
+fn main() {
+    var v = vec["aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "c"]
+    var out: Vec[String] = vec[]
+    for i in 0..v.len() {
+        let s = std.mem.take(&mut v[i])
+        out.push(s)
+        let old = std.mem.replace(&mut v[i], "new")
+        out.push(old)
+    }
+    for x in &mut v {
+        let t = std.mem.take(x)
+        *x = t + "!"
+        std.mem.swap(x, &mut out[0])
+    }
+    println("{:?} {:?}", v, out)
+
+    var b = Box.new(vec[1, 2, 3])
+    for x in &mut b {
+        *x *= 10
+    }
+    var sum = 0
+    for x in &b {
+        sum += *x
+    }
+    b.push(sum)
+    println("{:?}", b)
+    var bs = vec[Box.new(vec["p"]), Box.new(vec["q", "r"])]
+    for inner in &mut bs {
+        for s in &mut **inner {
+            s.push('!')
+        }
+        inner.push("z")
+    }
+    println("{:?}", bs)
+}
+
+// expect:
+// ["aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "new!", "new!"] ["new!", "", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "", "c", ""]
+// [10, 20, 30, 60]
+// [["p!", "z"], ["q!", "r!", "z"]]
