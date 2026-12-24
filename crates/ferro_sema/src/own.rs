@@ -247,8 +247,7 @@ impl Checker<'_> {
                 reported = true;
             } else if self.t.tcx.contains_ref(self.t.ty(a)) {
                 let which = self.builtin_variant(e).expect("a built-in variant");
-                let what = Generic::named(which.name()).expect("a built-in generic type");
-                let msg = format!("{} can't hold a reference", what.a_value());
+                let msg = format!("{} can't hold a reference", Generic::of(which).a_value());
                 let label = format!("this is a `{}`", self.ty_name(self.t.ty(a)));
                 self.err(
                     Diagnostic::error("E0310", msg)

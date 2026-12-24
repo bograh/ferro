@@ -11,7 +11,7 @@ use ferro_diag::{Diagnostic, Span};
 use ferro_syntax::Symbol;
 use ferro_syntax::ast::*;
 
-use crate::check::Checker;
+use crate::check::{Checker, Generic};
 use crate::{BuiltinEnum, MethodRes, Ty};
 
 impl Checker<'_> {
@@ -148,8 +148,8 @@ impl Checker<'_> {
             };
             let msg = format!(
                 "the `?` operator on {} can only be used in a function that returns {}",
-                a_value(which),
-                a_value(which)
+                Generic::of(which).a_value(),
+                Generic::of(which).a_value()
             );
             let ret_span = self.ret_span;
             self.err(
@@ -243,7 +243,7 @@ impl Checker<'_> {
                 self.err(
                     Diagnostic::error("E0225", msg)
                         .primary(name.span, "method not found")
-                        .hint(format!("{} has {methods}", a_value(which))),
+                        .hint(format!("{} has {methods}", Generic::of(which).a_value())),
                 );
                 return Ty::ERROR;
             }
@@ -251,13 +251,5 @@ impl Checker<'_> {
         self.check_call_args(e, &format!("method `{method}`"), &params, args);
         self.t.method.insert(e, res);
         ret
-    }
-}
-
-/// "an `Option`" or "a `Result`".
-fn a_value(which: BuiltinEnum) -> &'static str {
-    match which {
-        BuiltinEnum::Option => "an `Option`",
-        BuiltinEnum::Result => "a `Result`",
     }
 }

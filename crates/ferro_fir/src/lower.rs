@@ -520,14 +520,27 @@ impl<'a> FnLowerer<'a> {
     /// Operands that are only borrowed, left to right: the arguments of
     /// `print`/`println`/`eprintln` and the string operands of `+`, `==`
     /// and `!=`. Copy values are read as for `operands`, and other values
-    /// are read where they are, without moving.
+    /// are read where they are, without moving. An element of a vector is
+    /// borrowed right away, so that a bad index panics at the indexing
+    /// expression, before the later operands are evaluated.
     fn borrowed_operands(&mut self, es: &[ExprId]) -> Vec<Operand> {
         let n = es.len();
         es.iter()
             .enumerate()
             .map(|(i, &e)| {
-                if !self.t.tcx.is_copy(self.t.ty(e)) {
-                    Operand::Copy(self.place_of(e))
+                let ty = self.t.ty(e);
+                if !self.t.tcx.is_copy(ty) {
+                    let place = self.place_of(e);
+                    let ref_ty = self.t.tcx.lookup(&TyKind::Ref(false, ty));
+                    match ref_ty {
+                        Some(ref_ty) if place.index_locals().next().is_some() => {
+                            let span = self.place_span(&place, e, self.m.expr(e).span);
+                            let r = self.temp(ref_ty);
+                            self.assign(&r, Rvalue::Ref(false, place), span);
+                            Operand::Copy(r.project(Proj::Deref))
+                        }
+                        _ => Operand::Copy(place),
+                    }
                 } else if i + 1 < n {
                     self.stable_operand(e)
                 } else {

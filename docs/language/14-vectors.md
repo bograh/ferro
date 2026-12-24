@@ -102,6 +102,8 @@ An index below 0 or at or past `len()` panics, at the indexing expression:
 panic at main.fe:3:5: index out of bounds: the len is 2 but the index is 2
 ```
 
+This holds wherever the element is used, including a `println` argument and a `==` operand: `println("{} {}", v[9], f())` panics at `v[9]`, before `f` is called.
+
 As with other panics, the program exits with status 101.
 
 ### Elements can't be moved out

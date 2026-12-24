@@ -1590,6 +1590,12 @@ impl Checker<'_> {
         }
         for (i, a) in args[1..].iter().enumerate() {
             let ty = self.expr(*a);
+            // Lowering borrows a printed element of a vector where it is,
+            // so that a bad index panics at the indexing expression: that
+            // needs the type `&T`.
+            if !self.t.tcx.is_copy(ty) {
+                self.t.tcx.intern(TyKind::Ref(false, ty));
+            }
             let debug = placeholders.get(i).copied().unwrap_or(true);
             if !debug && !self.displayable(ty) {
                 let span = self.span(*a);

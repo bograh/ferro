@@ -685,6 +685,14 @@ pub(crate) enum Generic {
 }
 
 impl Generic {
+    /// The generic type that the built-in enum `which` is.
+    pub(crate) fn of(which: crate::BuiltinEnum) -> Generic {
+        match which {
+            crate::BuiltinEnum::Option => Generic::Option,
+            crate::BuiltinEnum::Result => Generic::Result,
+        }
+    }
+
     pub(crate) fn named(name: &str) -> Option<Generic> {
         Some(match name {
             "Box" => Generic::Box,
