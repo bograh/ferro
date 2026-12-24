@@ -8,6 +8,7 @@ use ferro_syntax::Symbol;
 use ferro_syntax::ast::*;
 
 use crate::check::Checker;
+use crate::expr::PlaceMut;
 use crate::{BuiltinEnum, StringMethod, Ty, TyKind, VecMethod};
 
 /// The built-in types, by name, as candidates for a misspelt type.
@@ -198,6 +199,29 @@ impl Checker<'_> {
         }
     }
 
+    /// The hint for passing `e` where `&mut` is wanted when `&mut e`
+    /// isn't allowed: what to change first.
+    fn mut_borrow_hint(&self, e: ExprId) -> Option<String> {
+        let text = self.expr_text(e)?;
+        match self.place_mutability(e) {
+            PlaceMut::Local(l) if !self.t.local(l).mutable => {
+                let name = self.name(self.t.local(l).name);
+                let is_param = self.t.fns.iter().any(|f| f.params.contains(&l));
+                Some(match (is_param, name) {
+                    (true, "self") => self.immutable_hint(l),
+                    (true, _) => {
+                        format!("{}, then borrow it: `&mut {text}`", self.immutable_hint(l))
+                    }
+                    (false, _) => {
+                        format!("declare `{name}` with `var`, then borrow it: `&mut {text}`")
+                    }
+                })
+            }
+            PlaceMut::BehindRef(false) => Some(self.behind_ref_hint(e)),
+            _ => None,
+        }
+    }
+
     /// A mechanical fix for using `e`, of type `found`, where `expected`
     /// is required.
     pub(crate) fn mismatch_hint(&self, e: ExprId, found: Ty, expected: Ty) -> Option<String> {
@@ -207,6 +231,10 @@ impl Checker<'_> {
             && inner == found
         {
             let amp = if mutable { "&mut " } else { "&" };
+            // Following `&mut x` must not lead straight into E0302.
+            if mutable && let Some(hint) = self.mut_borrow_hint(e) {
+                return Some(hint);
+            }
             return Some(match self.expr_text(e) {
                 Some(text) => format!("borrow it: `{amp}{text}`"),
                 None => format!("borrow it with `{}`", amp.trim_end()),

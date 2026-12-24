@@ -34,7 +34,7 @@ pub(crate) enum PlaceMut {
 impl Checker<'_> {
     /// How to make immutable local `l` mutable. Parameters and `self`
     /// can't be declared with `var`, so they have to be copied into one.
-    fn immutable_hint(&self, l: LocalId) -> String {
+    pub(crate) fn immutable_hint(&self, l: LocalId) -> String {
         let name = self.name(self.t.local(l).name).to_string();
         let is_param = self.t.fns.iter().any(|f| f.params.contains(&l));
         match (is_param, name.as_str()) {

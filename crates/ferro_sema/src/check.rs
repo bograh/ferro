@@ -2069,6 +2069,21 @@ fn main() {}",
         assert_eq!(with("let p = P { x: 1 }\nlook(p)"), ["borrow it: `&p`"]);
         assert_eq!(with("var p = P { x: 1 }\ngrow(p)"), ["borrow it: `&mut p`"]);
         assert_eq!(with("look(mk())"), ["borrow it with `&`"]);
+        // `&mut p` needs a `p` that may be changed.
+        assert_eq!(
+            with("let p = P { x: 1 }\ngrow(p)"),
+            ["declare `p` with `var`, then borrow it: `&mut p`"]
+        );
+        assert_eq!(
+            hints("fn grow(n: &mut int) {}\nfn f(n: int) { grow(n) }\nfn main() {}"),
+            [
+                "a parameter can't be declared with `var`; copy it into one first: `var n = n`, then borrow it: `&mut n`"
+            ]
+        );
+        assert_eq!(
+            hints("fn grow(n: &mut int) {}\nfn f(r: &(int, int)) { grow(r.0) }\nfn main() {}"),
+            ["give `r` a `&mut` type to modify what it points to"]
+        );
         // Between numeric types: convert.
         assert_eq!(
             with("let a: i32 = 1\nlet b: i64 = a"),
