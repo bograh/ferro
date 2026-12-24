@@ -1,0 +1,27 @@
+// A handle is moved like any other value that isn't `Copy` (E0301). Use
+// `r.clone()` to keep one.
+type Point struct { x: int }
+
+fn give(r: Rc[Point]) {}
+
+fn handles(r: Rc[Point], pick: bool) -> int {
+    let a = r
+    println("{}", r.x) // error: E0301 @ 9
+    let b = a.clone()
+    match Rc.try_unwrap(a) {
+        Ok(p) => {}
+        Err(p) => {}
+    }
+    println("{}", Rc.count(&a)) // error: E0301 @ 15
+    let list = vec[b]
+    let c = b.clone() // error: E0301 @ 17
+    let d = list[0].clone()
+    if pick { give(d) }
+    println("{}", *Rc.new(1))
+    let nested = Rc.new(d) // error: E0301 @ 21
+    for i in 0..2 { give((*nested).clone())
+        let outer = Rc.new(c) } // error: E0301 @ 23
+    0
+}
+
+fn main() {}

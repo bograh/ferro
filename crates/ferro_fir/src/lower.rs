@@ -46,6 +46,7 @@ use crate::fir::*;
 mod for_loop;
 mod option;
 mod pat;
+mod rc;
 mod string;
 mod vec;
 
@@ -399,8 +400,8 @@ impl<'a> FnLowerer<'a> {
         }
     }
 
-    /// The place of `e`, dereferenced through every reference and box:
-    /// fields and methods are reached through both automatically.
+    /// The place of `e`, dereferenced through every reference, box and
+    /// `Rc`: fields and methods are reached through them automatically.
     fn deref_place_of(&mut self, e: ExprId) -> Place {
         let mut place = self.place_of(e);
         let mut ty = self.t.ty(e);
@@ -412,7 +413,7 @@ impl<'a> FnLowerer<'a> {
     }
 
     /// The place of `e`, dereferenced through every reference but not
-    /// through boxes: what `.clone()` copies.
+    /// through boxes or `Rc`s: what `.clone()` copies.
     fn strip_refs_place_of(&mut self, e: ExprId) -> Place {
         let mut place = self.place_of(e);
         let mut ty = self.t.ty(e);
@@ -538,7 +539,7 @@ impl<'a> FnLowerer<'a> {
 
     /// The reference argument `e` converted to the parameter type
     /// `c.to`: a new borrow of the place `e` points to, looking through
-    /// `c.boxes` boxes. `r` becomes `&*r` (or `&mut *r`), `l: &Box[T]`
+    /// `c.boxes` boxes and `Rc`s. `r` becomes `&*r` (or `&mut *r`), `l: &Box[T]`
     /// becomes `&**l`, and `&b` with `b: Box[T]` becomes `&*b`.
     fn reborrow(&mut self, e: ExprId, c: Coercion) -> Operand {
         let span = self.m.expr(e).span;
@@ -697,6 +698,7 @@ impl<'a> FnLowerer<'a> {
                 MethodRes::MemTake => self.call_mem(dest, Callee::MemTake, args, span),
                 MethodRes::StringNew => self.assign(dest, Rvalue::Str(String::new()), span),
                 MethodRes::String(m) => self.lower_string_method(dest, m, *recv, args, span),
+                MethodRes::Rc(f) => self.lower_rc_fn(dest, f, args, span),
                 MethodRes::VecNew => self.assign(dest, Rvalue::Vec(self.t.ty(e), vec![]), span),
                 MethodRes::Vec(m) => self.lower_vec_method(dest, m, *recv, args, span),
                 MethodRes::BoxInner => {

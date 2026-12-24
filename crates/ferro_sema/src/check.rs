@@ -229,6 +229,7 @@ impl Checker<'_> {
                 match ctor {
                     TypeCtor::Builtin(Generic::Box) => self.t.tcx.intern(TyKind::Box(args[0])),
                     TypeCtor::Builtin(Generic::Vec) => self.t.tcx.intern(TyKind::Vec(args[0])),
+                    TypeCtor::Builtin(Generic::Rc) => self.t.tcx.intern(TyKind::Rc(args[0])),
                     TypeCtor::Builtin(Generic::Option) => self.t.tcx.option(args[0]),
                     TypeCtor::Builtin(Generic::Result) => self.t.tcx.result(args[0], args[1]),
                     TypeCtor::Template(template) => {
@@ -247,7 +248,7 @@ impl Checker<'_> {
         if self.type_param(sym).is_some() {
             return None;
         }
-        if let Some(g) = Generic::named(self.name(sym)) {
+        if let Some(g) = self.generic_named(sym) {
             return Some(TypeCtor::Builtin(g));
         }
         match self.type_by_name.get(&sym) {
@@ -332,7 +333,7 @@ impl Checker<'_> {
                 Item::Enum(en) => en.name,
                 Item::Fn(_) | Item::Impl(_) => continue,
             };
-            if is_builtin_type_name(self.name(name.sym)) {
+            if is_reserved_type_name(self.name(name.sym)) {
                 let msg = format!("the name `{}` is a built-in type", self.name(name.sym));
                 self.err(
                     Diagnostic::error("E0212", msg)
@@ -832,9 +833,15 @@ fn fits(found: Ty, expected: Ty) -> bool {
 }
 
 /// True for the names of built-in types: the scalars, `String`, `Box`,
-/// `Vec`, `Option` and `Result`.
+/// `Vec`, `Rc`, `Option` and `Result`.
 pub(crate) fn is_builtin_type_name(name: &str) -> bool {
     plain_builtin_type(name).is_some() || Generic::named(name).is_some()
+}
+
+/// True for the names of built-in types that a program can't give to a
+/// type or a type parameter of its own (E0212).
+pub(crate) fn is_reserved_type_name(name: &str) -> bool {
+    plain_builtin_type(name).is_some() || Generic::named(name).is_some_and(|g| g.is_reserved())
 }
 
 /// The built-in types that take no type arguments, by name: the scalars
@@ -858,6 +865,7 @@ enum TypeCtor {
 pub(crate) enum Generic {
     Box,
     Vec,
+    Rc,
     Option,
     Result,
 }
@@ -871,10 +879,21 @@ impl Generic {
         }
     }
 
+    /// Whether a program can't have a type or a type parameter of its own
+    /// with this name. Programs from before `Rc` existed may have one called `Rc`, so it
+    /// gives way (see `Checker::generic_named`).
+    pub(crate) fn is_reserved(self) -> bool {
+        match self {
+            Generic::Box | Generic::Vec | Generic::Option | Generic::Result => true,
+            Generic::Rc => false,
+        }
+    }
+
     pub(crate) fn named(name: &str) -> Option<Generic> {
         Some(match name {
             "Box" => Generic::Box,
             "Vec" => Generic::Vec,
+            "Rc" => Generic::Rc,
             "Option" => Generic::Option,
             "Result" => Generic::Result,
             _ => return None,
@@ -883,7 +902,7 @@ impl Generic {
 
     fn arity(self) -> usize {
         match self {
-            Generic::Box | Generic::Vec | Generic::Option => 1,
+            Generic::Box | Generic::Vec | Generic::Rc | Generic::Option => 1,
             Generic::Result => 2,
         }
     }
@@ -892,6 +911,7 @@ impl Generic {
         match self {
             Generic::Box => "say what the box holds, e.g. `Box[int]`",
             Generic::Vec => "say what the vector holds, e.g. `Vec[int]`",
+            Generic::Rc => "say what the `Rc` holds, e.g. `Rc[int]`",
             Generic::Option => "say what it may hold, e.g. `Option[int]`",
             Generic::Result => "name the value type and the error type, e.g. `Result[int, bool]`",
         }
@@ -903,6 +923,7 @@ impl Generic {
         match self {
             Generic::Box => "a box",
             Generic::Vec => "a `Vec`",
+            Generic::Rc => "an `Rc`",
             Generic::Option => "an `Option`",
             Generic::Result => "a `Result`",
         }

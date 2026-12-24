@@ -11,7 +11,8 @@ use crate::check::Checker;
 use crate::expr::PlaceMut;
 use crate::{BuiltinEnum, StringMethod, Ty, TyKind, VecMethod};
 
-/// The built-in types, by name, as candidates for a misspelt type.
+/// The built-in types, by name, as candidates for a misspelt type. `Rc`
+/// is so short that it would be suggested for too many names.
 const BUILTIN_TYPES: [&str; 19] = [
     "int", "uint", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool",
     "char", "String", "Vec", "Box", "Option", "Result",
@@ -220,7 +221,7 @@ impl Checker<'_> {
                     }
                 })
             }
-            PlaceMut::BehindRef(false) => Some(self.behind_ref_hint(e)),
+            PlaceMut::BehindRef(false) => Some(self.read_only(e, false).hint),
             _ => None,
         }
     }

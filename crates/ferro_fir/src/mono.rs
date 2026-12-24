@@ -188,7 +188,9 @@ impl Specializer {
         }
         let parts = match self.tcx.kind(ty) {
             TyKind::Tuple(elems) => elems.clone(),
-            TyKind::Ref(_, inner) | TyKind::Box(inner) | TyKind::Vec(inner) => vec![*inner],
+            TyKind::Ref(_, inner) | TyKind::Box(inner) | TyKind::Vec(inner) | TyKind::Rc(inner) => {
+                vec![*inner]
+            }
             TyKind::Adt(id) => match &self.tcx.adt(*id).generic {
                 Some((_, args)) => args.clone(),
                 None => vec![],

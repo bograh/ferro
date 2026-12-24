@@ -93,9 +93,10 @@ impl Checker<'_> {
                     }
                     // Against a box of an enum, the name of one of its
                     // variants is a mistake too: patterns don't look into
-                    // boxes, so it would bind the whole box.
+                    // boxes, so it would bind the whole box. The same goes
+                    // for an `Rc`.
                     let boxed = self.t.tcx.strip_refs(ty);
-                    if self.t.tcx.box_inner(boxed).is_some()
+                    if self.is_opaque_owner(boxed)
                         && let Some(vi) = self.variant_of(self.t.tcx.auto_deref(boxed), name.sym)
                     {
                         let (_, def) = self.t.tcx.adt_of(self.t.tcx.auto_deref(boxed)).unwrap();
@@ -253,6 +254,13 @@ impl Checker<'_> {
             .is_some()
         {
             d.hint("patterns don't look into boxes: match on `*b`, or on `&*b` to bind references")
+        } else if self
+            .t
+            .tcx
+            .rc_inner(self.t.tcx.strip_refs(expected))
+            .is_some()
+        {
+            d.hint("patterns don't look into an `Rc`: match on `&*r` to bind references to what it holds")
         } else {
             d
         };

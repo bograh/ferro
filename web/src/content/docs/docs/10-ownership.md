@@ -7,14 +7,14 @@ sidebar:
 
 Ferro manages memory without a garbage collector, the way Rust does: every value has one owner, and other code can *borrow* it through a reference. Unlike Rust, Ferro has no lifetimes. References can't be stored or returned, so a reference never outlives the call, `match` or loop that made it.
 
-This chapter covers moves, `.clone()`, references, the aliasing rules, `std.mem.swap` and `std.mem.replace`, and drops, which free memory when its owner goes away. Boxes, the values that own heap memory, have [their own chapter](11-boxes.md).
+This chapter covers moves, `.clone()`, references, the aliasing rules, `std.mem.swap` and `std.mem.replace`, and drops, which free memory when its owner goes away. Boxes, the values that own heap memory, have [their own chapter](11-boxes.md), and so does [`Rc`](18-rc.md), for values with several owners.
 
 ## Moves
 
 Some values are *copied* when you assign or pass them, and the rest are *moved*:
 
 - **Copied:** integers, floats, `bool`, `char`, `()`, references, and tuples made only of these.
-- **Moved:** structs, enums (even ones with no data), boxes, strings, and tuples that hold any of these.
+- **Moved:** structs, enums (even ones with no data), boxes, `Rc`s, strings, vectors, and tuples that hold any of these.
 
 After a value has moved, the variable it came from can't be used any more. Using it is E0301:
 
@@ -77,7 +77,7 @@ Assigning to a field of a moved variable (`v.x = 1`) is still E0301: there is no
 
 ### Only whole variables move
 
-A move takes a whole variable. You can't move a struct, enum or string out of a field (`p.at`, `t.0`, E0306), out of a box (`*b`, E0306; use `Box.into_inner(b)`), out of a vector (`v[i]`, E0306; use [`v.remove(i)`](14-vectors.md#elements-cant-be-moved-out)), or out of something you only borrowed (`*r`, `r.at` with `r: &T`, `self.at` in a `&self` method, E0305). Reading Copy fields is always fine, and so is borrowing:
+A move takes a whole variable. You can't move a struct, enum or string out of a field (`p.at`, `t.0`, E0306), out of a box (`*b`, E0306; use `Box.into_inner(b)`), out of a vector (`v[i]`, E0306; use [`v.remove(i)`](14-vectors.md#elements-cant-be-moved-out)), or out of something you only borrowed (`*r`, `r.at` with `r: &T`, `self.at` in a `&self` method, E0305). The value in an [`Rc`](18-rc.md#taking-the-value-out) can't be moved out either (E0305). Reading Copy fields is always fine, and so is borrowing:
 
 ```ferro
 fn first(l: &Line) -> Point {
@@ -168,6 +168,8 @@ b.clone()       // a box of Counter { n: 3 }: the built-in copy
 
 A clone is deep: cloning a value that holds boxes copies what they point to, too, so the clone and the original can change independently. Cloning a box gives a new box; see [Cloning](11-boxes.md#cloning).
 
+The exception is [`Rc`](18-rc.md), which is there to be shared: cloning an `Rc` gives another handle to the same value, and so does cloning a value that holds one. What is shared this way is read-only, so a change to the clone never shows in the original.
+
 ## References
 
 `&T` is a shared reference to a `T`, and `&mut T` is a mutable one. You create one with `&place` or `&mut place`, and read or write what it points to with `*`:
@@ -189,11 +191,11 @@ fn main() {
 
 Through a `&mut` reference you can assign (`*r = v`) and use compound assignment (`*r += 1`). Through a `&` reference you can only read.
 
-`&`, `&mut` and `*` are prefix operators, like `-` and `!`, so `*a + *b` adds the two values pointed to. Other operators don't look through references: write `*a == *b`, not `a == b` (E0219). Applying `*` to something that isn't a reference or a [box](11-boxes.md) is E0219 as well.
+`&`, `&mut` and `*` are prefix operators, like `-` and `!`, so `*a + *b` adds the two values pointed to. Other operators don't look through references: write `*a == *b`, not `a == b` (E0219). Applying `*` to something that isn't a reference, a [box](11-boxes.md) or an [`Rc`](18-rc.md) is E0219 as well.
 
 ### Automatic dereferencing
 
-Field access and method calls go through references automatically, however many there are, and through [boxes](11-boxes.md#fields-and-methods-through-boxes) too:
+Field access and method calls go through references automatically, however many there are, and through [boxes](11-boxes.md#fields-and-methods-through-boxes) and [`Rc`s](18-rc.md#reading) too:
 
 ```ferro
 type Point struct {
@@ -225,8 +227,9 @@ Where a function, method or associated function takes `&T` or `&mut T`, an argum
 | `&mut T` | `&T` |
 | `&Box[T]` | `&T` |
 | `&mut Box[T]` | `&mut T` or `&T` |
+| `&Rc[T]` or `&mut Rc[T]` | `&T` |
 
-The box rows work through any number of boxes: a `&Box[Box[T]]` can be passed as `&T`. A `&T` can never be passed as `&mut T` (E0202).
+The box and `Rc` rows work through any number of them: a `&Box[Box[T]]` can be passed as `&T`. A `&T` can never be passed as `&mut T` (E0202).
 
 This is what makes recursive functions over [boxed trees](11-boxes.md#recursive-types) read naturally. Matching on a `&Tree` binds the subtrees as `&Box[Tree]` references, and they can be passed straight back to the function:
 
@@ -488,7 +491,7 @@ Both are calls, so the [aliasing rules](#within-one-call-e0303) apply: the two a
 
 ## Drops
 
-When the owner of a value goes away, the value is *dropped*: every box, string and vector it holds is freed, along with what the box or vector holds. There is no garbage collector and no manual freeing; the compiler inserts the drops. A vector drops its elements in order, then frees its buffer.
+When the owner of a value goes away, the value is *dropped*: every box, string and vector it holds is freed, along with what the box or vector holds. A value in an [`Rc`](18-rc.md#when-it-is-freed) is dropped with the last of its owners. There is no garbage collector and no manual freeing; the compiler inserts the drops. A vector drops its elements in order, then frees its buffer.
 
 A value is dropped exactly once, when its owner goes away:
 

@@ -579,6 +579,31 @@ impl FnGen<'_> {
         let _ = writeln!(self.out, "    {line}");
     }
 
+    /// A call of the `Rc` function `f`. An `Rc` is a pointer, and an
+    /// argument `&r` a pointer to that.
+    fn rc_call(&mut self, f: RcFn, args: &[Operand], dest: &Place) {
+        let dest_ty = self.f.place_ty(&self.m.tcx, dest);
+        let arg_ty = self.ty(&args[0]);
+        let args: Vec<String> = args.iter().map(|a| self.operand(a)).collect();
+        let dest = self.place(dest);
+        let a = &args[0];
+        let line = match f {
+            RcFn::New => format!("{dest} = {}({a});", box_new_fn(self.m, dest_ty)),
+            RcFn::TryUnwrap => {
+                let result = c_type(self.m, dest_ty);
+                let (ok, err) = (BuiltinEnum::OK, BuiltinEnum::ERR);
+                let unwrap = box_inner_fn(self.m, arg_ty);
+                format!(
+                    "if (*ferro_rc_count({a}) == 1) {dest} = (({result}){{ .tag = {ok}, .u.v{ok} = {{ {unwrap}({a}) }} }}); \
+                     else {dest} = (({result}){{ .tag = {err}, .u.v{err} = {{ {a} }} }});"
+                )
+            }
+            RcFn::PtrEq => format!("{dest} = *{a} == *{};", args[1]),
+            RcFn::Count => format!("{dest} = (int64_t)*ferro_rc_count(*{a});"),
+        };
+        let _ = writeln!(self.out, "    {line}");
+    }
+
     fn terminator(&mut self, t: &Terminator) {
         match t {
             Terminator::Goto(bb) => {
@@ -696,6 +721,7 @@ impl FnGen<'_> {
                     }
                     Callee::String(sm) => self.string_call(*sm, args, dest),
                     Callee::Vec(vm) => self.vec_call(*vm, args, dest),
+                    Callee::Rc(f) => self.rc_call(*f, args, dest),
                     Callee::ReadLine | Callee::ReadFile => self.io_call(callee, args, dest),
                 }
                 if let Some(t) = target {

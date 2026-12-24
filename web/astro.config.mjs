@@ -71,7 +71,7 @@ export default defineConfig({
             'docs/pattern-matching',
           ],
         },
-        { label: 'Memory', items: ['docs/ownership', 'docs/boxes'] },
+        { label: 'Memory', items: ['docs/ownership', 'docs/boxes', 'docs/rc'] },
         {
           label: 'Built-in library',
           items: [
