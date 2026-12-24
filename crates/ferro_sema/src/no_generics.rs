@@ -67,6 +67,9 @@ mod tests {
             "type S struct {}\nimpl[T] S[T] {}",
             "impl Vec[int] { fn f(&self) {} }",
             "type S struct {}\nimpl S { fn f[T](&self, x: T) {} }",
+            "fn f() { g[int, bool](1) }",
+            "fn f() { let s = S[int] { x: 1 } }",
+            "fn f() { let s = S[int, bool] { x: 1 } }",
         ] {
             let mut interner = Interner::new();
             let mut diags = Diagnostics::new();

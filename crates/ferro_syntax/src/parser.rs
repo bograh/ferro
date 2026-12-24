@@ -1157,7 +1157,12 @@ impl Parser<'_> {
         self.bump();
         let rhs = self.parse_expr()?;
         let span = self.span_of(lhs).to(self.span_of(rhs));
-        Some(self.alloc(ExprKind::Assign(op, lhs, rhs), span))
+        let kind = if self.is_error(lhs) {
+            ExprKind::Error // `v[] = 1`
+        } else {
+            ExprKind::Assign(op, lhs, rhs)
+        };
+        Some(self.alloc(kind, span))
     }
 
     fn binop(kind: &TokenKind) -> Option<(BinOp, u8)> {
@@ -1237,6 +1242,9 @@ impl Parser<'_> {
 
     fn parse_postfix(&mut self) -> Option<ExprId> {
         let mut expr = self.parse_primary()?;
+        // After an error in the brackets of `f[..](x)`, all of it is an
+        // `Error`, so that the type checker reports nothing about it.
+        let mut broken = self.is_error(expr);
         loop {
             match self.peek() {
                 TokenKind::LParen => {
@@ -1269,20 +1277,68 @@ impl Parser<'_> {
                     expr = self.alloc(ExprKind::Try(expr), span);
                 }
                 TokenKind::LBracket => {
-                    self.bump();
-                    let index = self.with_struct_lits(true, |p| {
-                        p.skip_newlines();
-                        let index = p.parse_expr()?;
-                        p.skip_newlines();
-                        Some(index)
-                    })?;
-                    let end = self.expect(TokenKind::RBracket)?;
-                    let span = self.span_of(expr).to(end);
-                    expr = self.alloc(ExprKind::Index(expr, index), span);
+                    let after_name = matches!(self.module.expr(expr).kind,
+                        ExprKind::Name(sym) if sym != self.self_value);
+                    expr = self.parse_brackets(expr)?;
+                    // `Name[..] {` starts a struct literal where `Name {` does.
+                    if after_name && !self.no_struct_lit && self.at(&TokenKind::LBrace) {
+                        let open = self.pos;
+                        broken |= self.is_error(expr);
+                        expr = match self.parse_struct_lit(expr) {
+                            Some(lit) => lit,
+                            None => self.skip_brackets(expr, open)?,
+                        };
+                    }
+                    broken |= self.is_error(expr);
+                }
+                _ if broken => {
+                    let span = self.span_of(expr);
+                    return Some(self.alloc(ExprKind::Error, span));
                 }
                 _ => return Some(expr),
             }
         }
+    }
+
+    fn is_error(&self, e: ExprId) -> bool {
+        matches!(self.module.expr(e).kind, ExprKind::Error)
+    }
+
+    /// `[index]` or `[type, ...]` after `base`. An `Error` if something in
+    /// the brackets is wrong but their end is clear.
+    fn parse_brackets(&mut self, base: ExprId) -> Option<ExprId> {
+        let open = self.pos;
+        let items = self.with_struct_lits(true, |p| {
+            p.parse_delimited(TokenKind::LBracket, TokenKind::RBracket, Self::parse_expr)
+        });
+        let Some((items, trailing_comma, end)) = items else {
+            return self.skip_brackets(base, open);
+        };
+        let kind = match items[..] {
+            [] => {
+                let span = self.tokens[open].span.to(end);
+                self.diags.push(
+                    Diagnostic::error("E0101", "empty brackets")
+                        .primary(span, "expected an index or a type argument"),
+                );
+                ExprKind::Error
+            }
+            // `f[g[]]`
+            _ if items.iter().any(|&e| self.is_error(e)) => ExprKind::Error,
+            [index] if !trailing_comma => ExprKind::Index(base, index),
+            _ => ExprKind::TypeArgs(base, items),
+        };
+        let span = self.span_of(base).to(end);
+        Some(self.alloc(kind, span))
+    }
+
+    /// After an error in the bracket at token index `open`: skips to its
+    /// end and makes an `Error` of it and the `base` before it. `None` if it
+    /// isn't closed.
+    fn skip_brackets(&mut self, base: ExprId, open: usize) -> Option<ExprId> {
+        self.pos = self.closing_bracket(open)? + 1;
+        let span = self.span_of(base).to(self.prev_span());
+        Some(self.alloc(ExprKind::Error, span))
     }
 
     /// E0103 for the `..` or `..=` at the current token, outside the
@@ -1891,6 +1947,112 @@ v"
             "(impl S (fn b () (block)))",
         );
         one_error("fn f[T", "");
+    }
+
+    #[test]
+    fn type_arguments() {
+        // One argument that is also an expression is an index.
+        assert_eq!(body("f[int](x)"), "(block => (call (index f int) x))");
+        assert_eq!(body("f[&T](x)"), "(block => (call (index f (& T)) x))");
+        assert_eq!(
+            body("f[&mut T](x)"),
+            "(block => (call (index f (&mut T)) x))"
+        );
+        assert_eq!(body("f[()](x)"), "(block => (call (index f ()) x))");
+        assert_eq!(
+            body("f[Vec[int]](x)"),
+            "(block => (call (index f (index Vec int)) x))"
+        );
+        assert_eq!(
+            body("f[(int, bool)](x)"),
+            "(block => (call (index f (tuple int bool)) x))"
+        );
+        assert_eq!(
+            body("S[int].new()"),
+            "(block => (method (index S int) new))"
+        );
+        assert_eq!(body("E[int].Leaf"), "(block => (. (index E int) Leaf))");
+        // Several, or one with a comma, can only be types.
+        assert_eq!(
+            body("f[int, bool](x)"),
+            "(block => (call (type-args f int bool) x))"
+        );
+        assert_eq!(
+            body("f[\n  &T,\n  Map[K, V],\n](x)"),
+            "(block => (call (type-args f (& T) (type-args Map K V)) x))"
+        );
+        assert_eq!(body("f[int,](x)"), "(block => (call (type-args f int) x))");
+        assert_eq!(
+            body("M[K, V].new()"),
+            "(block => (method (type-args M K V) new))"
+        );
+        // `vec[` still starts a literal, and a line break ends the statement.
+        assert_eq!(body("f[vec[1]]"), "(block => (index f (vec 1)))");
+        assert_eq!(parse_str("fn f() {\n  f\n  [int](x)\n}").1, vec!["E0102"]);
+    }
+
+    #[test]
+    fn struct_literals_with_type_arguments() {
+        assert_eq!(
+            body("S[int] { x: 1 }.x"),
+            "(block => (. (struct-lit (index S int) (x 1)) x))"
+        );
+        assert_eq!(
+            body("P[K, V] {\n  k,\n  v: 1,\n}"),
+            "(block => (struct-lit (type-args P K V) (k k) (v 1)))"
+        );
+        // In a condition the `{` starts the body, as it does after a name.
+        for cond in ["v[i]", "v[i][j]", "f[int](x)", "v[S { i }]"] {
+            for kw in ["if", "while", "for x in"] {
+                let dump = body(&format!("{kw} {cond} {{ y }}"));
+                assert!(dump.ends_with(" (block => y)))"), "{dump}");
+            }
+            let dump = body(&format!("match {cond} {{ y => 1 }}"));
+            assert!(dump.ends_with(" (y => 1)))"), "{dump}");
+        }
+        assert_eq!(
+            body("if (S[int] { x: 1 }).x { }"),
+            "(block => (if (. (struct-lit (index S int) (x 1)) x) (block)))"
+        );
+        assert_eq!(
+            body("if f(S[int] { x: 1 }) { }"),
+            "(block => (if (call f (struct-lit (index S int) (x 1))) (block)))"
+        );
+        // Only a name can be a type.
+        for src in ["f()[0]", "a.b[0]", "v[0][1]", "self[0]"] {
+            let (_, codes) = parse_str(&format!("fn f() {{ {src} {{ x: 1 }} }}"));
+            assert_eq!(codes, vec!["E0101"], "{src}");
+        }
+    }
+
+    #[test]
+    fn type_argument_errors_recover() {
+        // One error, an `Error` for the whole chain, and `y` is declared.
+        for bad in [
+            "f[]",
+            "f[](x)",
+            "f[].a.b(x)?",
+            "f[int bool](x)",
+            "f[int, 1 +](x)",
+            "f[g[]](x)",
+            "(f[])(x)",
+            "S[] { x: 1 }",
+            "S[int] { x 1 }",
+            "v[0] { g() }",
+        ] {
+            let (dump, codes) = parse_str(&format!("fn f() {{\n  let y = {bad}\n  y\n}}"));
+            assert_eq!(codes.len(), 1, "{bad}: {codes:?}");
+            assert_eq!(dump, "(fn f () (block (let y <error>) => y))", "{bad}");
+        }
+        assert_eq!(
+            parse_str("fn f() { v[] = 1 }"),
+            ("(fn f () (block => <error>))".to_string(), vec!["E0101"])
+        );
+        // Without the `]`, the statement is lost.
+        assert_eq!(
+            parse_str("fn f() {\n  f[int(x)\n  g()\n}\nfn h() {}").1,
+            vec!["E0101"]
+        );
     }
 
     #[test]
