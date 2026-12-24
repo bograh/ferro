@@ -130,6 +130,46 @@ fn deeply_nested_expressions_do_not_overflow_the_stack() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
+#[test]
+fn build_refuses_to_overwrite_a_link_to_the_input() {
+    let dir = project(&[("a.fe", HELLO)]);
+    std::fs::hard_link(dir.join("a.fe"), dir.join("hard.fe")).unwrap();
+    std::os::unix::fs::symlink("a.fe", dir.join("soft.fe")).unwrap();
+    for o in ["hard.fe", "soft.fe"] {
+        let out = ferro(&dir, &["build", "a.fe", "-o", o]);
+        assert_eq!(out.status.code(), Some(1), "{o}: {}", stderr(&out));
+        assert_eq!(
+            stderr(&out),
+            format!("error: the output path `{o}` is the input file\n")
+        );
+        assert_eq!(std::fs::read_to_string(dir.join(o)).unwrap(), HELLO);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A relative `PATH` entry is made absolute, which can't be written into
+/// `PATH` if the current directory has a `:` in its name.
+#[cfg(unix)]
+#[test]
+fn relative_path_entry_in_a_directory_with_a_colon() {
+    let dir = project(&[]);
+    let cwd = dir.join("a:b");
+    std::fs::create_dir(&cwd).unwrap();
+    std::fs::write(cwd.join("a.fe"), HELLO).unwrap();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::iter::once(PathBuf::from("tools")).chain(std::env::split_paths(&path));
+    let out = Command::new(env!("CARGO_BIN_EXE_ferro"))
+        .args(["build", "a.fe"])
+        .current_dir(&cwd)
+        .env_remove("CC")
+        .env("PATH", std::env::join_paths(dirs).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Writes an executable `dir/tools/mycc` that hands its arguments to `cc`.
 #[cfg(unix)]
 fn wrapper_cc(dir: &Path) {
@@ -232,5 +272,36 @@ fn existing_output_is_replaced_even_if_read_only() {
     std::fs::set_permissions(dir.join("a"), std::fs::Permissions::from_mode(0o555)).unwrap();
     let out = ferro(&dir, &["build", "a.fe"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_ne!(std::fs::read(dir.join("a")).unwrap(), b"old");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The linker can replace a read-only file only if the directory allows it.
+#[cfg(unix)]
+#[test]
+fn read_only_output_in_a_read_only_directory_is_an_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = project(&[("a.fe", HELLO)]);
+    let ro = dir.join("ro");
+    std::fs::create_dir(&ro).unwrap();
+    std::fs::write(ro.join("a"), "old").unwrap();
+    std::fs::set_permissions(ro.join("a"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+    // Root can write anywhere.
+    if std::fs::write(ro.join("probe"), "").is_ok() {
+        eprintln!(
+            "skipping read_only_output_in_a_read_only_directory_is_an_error: running as root"
+        );
+    } else {
+        let out = ferro(&dir, &["build", "a.fe", "-o", "ro/a"]);
+        assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+        assert!(
+            stderr(&out).starts_with("error: cannot write `ro/a`: Permission denied"),
+            "{}",
+            stderr(&out)
+        );
+        assert_eq!(std::fs::read_to_string(ro.join("a")).unwrap(), "old");
+    }
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

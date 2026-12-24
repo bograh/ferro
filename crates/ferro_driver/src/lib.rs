@@ -240,7 +240,7 @@ pub fn temp_dir(prefix: &str) -> std::io::Result<PathBuf> {
 
 /// The command that starts `cc`, which will run in another directory: a
 /// relative path in `cc` or in `PATH` still means one from the current
-/// directory.
+/// directory (in `PATH`, unless that directory's name has a `:`).
 fn cc_command(cc: &str) -> std::io::Result<Command> {
     if cc.contains(std::path::MAIN_SEPARATOR) {
         return Ok(Command::new(std::path::absolute(cc)?));
@@ -251,10 +251,11 @@ fn cc_command(cc: &str) -> std::io::Result<Command> {
     {
         let cwd = std::env::current_dir()?;
         let dirs = std::env::split_paths(&paths).map(|dir| cwd.join(dir));
-        cmd.env(
-            "PATH",
-            std::env::join_paths(dirs).map_err(std::io::Error::other)?,
-        );
+        // Fails if the current directory has a `:` in its name; `PATH`
+        // then stays as it is.
+        if let Ok(path) = std::env::join_paths(dirs) {
+            cmd.env("PATH", path);
+        }
     }
     Ok(cmd)
 }

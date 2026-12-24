@@ -1,5 +1,6 @@
 //! `ferro` command-line interface.
 
+use std::ffi::OsStr;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -61,12 +62,18 @@ impl ColorChoice {
         match self {
             ColorChoice::Always => true,
             ColorChoice::Never => false,
-            ColorChoice::Auto => {
-                std::io::stderr().is_terminal()
-                    && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
-            }
+            ColorChoice::Auto => auto_color(
+                std::io::stderr().is_terminal(),
+                std::env::var_os("NO_COLOR").as_deref(),
+            ),
         }
     }
+}
+
+/// What `--color=auto` does, given whether stderr is a terminal and the
+/// value of `NO_COLOR`.
+fn auto_color(is_tty: bool, no_color: Option<&OsStr>) -> bool {
+    is_tty && no_color.is_none_or(|v| v.is_empty())
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -252,8 +259,16 @@ fn render(diags: &[Diagnostic], file: &SourceFile, color: bool) -> String {
     }
 }
 
-/// True if `out` is an existing file that is the file `input`.
+/// True if `out` is an existing file that is the file `input`, by any
+/// name: the same path, a symbolic link or a hard link.
 fn is_same_file(out: &Path, input: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(a), Ok(b)) = (std::fs::metadata(out), std::fs::metadata(input)) {
+            return (a.dev(), a.ino()) == (b.dev(), b.ino());
+        }
+    }
     match (out.canonicalize(), input.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
@@ -311,5 +326,18 @@ fn execute(program: &Path) -> ExitCode {
             eprintln!("error: cannot run `{}`: {e}", program.display());
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_colour_needs_a_terminal_and_no_no_color() {
+        assert!(auto_color(true, None));
+        assert!(auto_color(true, Some(OsStr::new(""))));
+        assert!(!auto_color(true, Some(OsStr::new("1"))));
+        assert!(!auto_color(false, None));
     }
 }

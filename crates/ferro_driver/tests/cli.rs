@@ -74,3 +74,24 @@ fn unknown_color_value_is_a_usage_error() {
         stderr(&out).contains("unknown `--color` value `bogus` (expected auto, always or never)")
     );
 }
+
+#[test]
+fn color_always_colours_warnings() {
+    let dir = ferro_driver::temp_dir("ferro-cli").unwrap();
+    let file = dir.join("warn.fe");
+    std::fs::write(
+        &file,
+        "fn main() {\n    match 1 {\n        _ => {}\n        2 => {}\n    }\n}\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ferro"))
+        .arg("check")
+        .arg(&file)
+        .arg("--color=always")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(out.status.code(), Some(0));
+    let err = stderr(&out);
+    assert!(err.starts_with("\x1b[1;33mwarning[W0402]\x1b[0m"), "{err}");
+}
