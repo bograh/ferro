@@ -510,3 +510,285 @@ impl Checker<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use ferro_diag::{Diagnostics, SourceFile};
+    use ferro_syntax::{Interner, parse};
+
+    use super::*;
+    use crate::{CallRes, MethodRes, check};
+
+    /// Used by the programs below.
+    const DECLS: &str = "\
+type Cell[T] struct { v: T }
+type Pair[A, B] struct { a: A, b: B }
+type Opt[T] enum { No, Yes(x: T) }
+type Sorted[T: Ord] struct { items: Vec[T] }
+type Pt struct { x: int }
+fn id[T](x: T) -> T { x }
+fn none[T]() -> Option[T] { None }
+fn pick[T](a: T, b: T) -> T { a }
+fn takes[T](x: &T) {}
+fn two[A, B](a: A, b: B) {}
+fn dup[T: Copy](x: T) -> (T, T) { (x, x) }
+fn all[T](v: &Vec[T]) {}
+fn cell[T](c: Cell[T]) {}
+fn main() {}
+impl[T] Cell[T] {
+    fn new(v: T) -> Self { Self { v } }
+    fn with[U](&self, u: U) {}
+}
+impl[T: Ord] Cell[T] { fn less(&self, o: &T) -> bool { self.v < *o } }
+";
+
+    /// The type arguments recorded for the calls in `src`, in the order
+    /// of the calls' ends, as `callee: arguments`. Every call of a generic
+    /// function must have them.
+    fn type_args(src: &str) -> Vec<String> {
+        let start = DECLS.len() as u32;
+        let src = format!("{DECLS}{src}");
+        let file = SourceFile::new("t.fe", src.clone());
+        let mut interner = Interner::new();
+        let mut diags = Diagnostics::new();
+        let m = parse(&file, &mut interner, &mut diags);
+        let t = check(&m, &interner, &mut diags);
+        let msgs: Vec<_> = diags.iter().map(|d| &d.message).collect();
+        assert!(msgs.is_empty(), "{msgs:?} in:\n{src}");
+        let mut out = vec![];
+        for i in 0..m.exprs.len() as u32 {
+            let e = ExprId(i);
+            let callee = match &m.expr(e).kind {
+                ExprKind::Call(callee, _) => match t.call_res(&m, e, *callee) {
+                    CallRes::Fn(id) => Some(id),
+                    CallRes::Variant(..)
+                    | CallRes::Builtin(_)
+                    | CallRes::Unresolved
+                    | CallRes::Expr(_) => None,
+                },
+                _ => match t.method.get(&e) {
+                    Some(&(MethodRes::Method(id) | MethodRes::Assoc(id))) => Some(id),
+                    _ => None,
+                },
+            };
+            let args = t.type_args.get(&e);
+            let expected = callee.map_or(0, |id| t.fns[id.0 as usize].generics.len());
+            assert_eq!(args.map_or(0, |a| a.len()), expected, "in:\n{src}");
+            let span = m.expr(e).span;
+            if let Some(args) = args
+                && span.lo >= start
+            {
+                let args: Vec<_> = args.iter().map(|&a| t.tcx.display(a)).collect();
+                let text = &src[span.lo as usize..span.hi as usize];
+                out.push(format!("{text}: {}", args.join(", ")));
+            }
+        }
+        out
+    }
+
+    /// The error codes of `src`, and the text of all its messages.
+    fn errors(src: &str) -> (Vec<&'static str>, String) {
+        let file = SourceFile::new("t.fe", format!("{DECLS}{src}"));
+        let mut interner = Interner::new();
+        let mut diags = Diagnostics::new();
+        let m = parse(&file, &mut interner, &mut diags);
+        assert!(!diags.has_errors(), "parse errors in:\n{src}");
+        check(&m, &interner, &mut diags);
+        let mut text = String::new();
+        for d in diags.iter() {
+            let labels = d.labels.iter().map(|l| &l.message);
+            for line in [&d.message].into_iter().chain(labels) {
+                text.push_str(&format!("{line}\n"));
+            }
+            for line in d.notes.iter().chain(&d.hints) {
+                text.push_str(&format!("{line}\n"));
+            }
+        }
+        (diags.iter().map(|d| d.code).collect(), text)
+    }
+
+    #[test]
+    fn inferred_type_arguments() {
+        for (body, expected) in [
+            ("id(1);", "id(1): i64"),
+            ("id(\"a\");", "id(\"a\"): String"),
+            ("id(());", "id(()): ()"),
+            // A typed operand decides for a literal on either side.
+            ("pick(1, n);", "pick(1, n): u8"),
+            ("pick(n, 1);", "pick(n, 1): u8"),
+            // `None` and an empty vector wait for the others.
+            ("pick(None, Some(n));", "pick(None, Some(n)): Option[u8]"),
+            ("pick(vec[], vec[n]);", "pick(vec[], vec[n]): Vec[u8]"),
+            // The expected type comes before literals and after operands.
+            ("let x: u8 = id(1);", "id(1): u8"),
+            ("let x: Option[Pt] = none();", "none(): Pt"),
+            ("let x: Option[u8] = id(None);", "id(None): Option[u8]"),
+            // Through references and boxes, as for other functions.
+            ("takes(p);", "takes(p): Pt"),
+            ("takes(&n);", "takes(&n): u8"),
+            ("all(bv);", "all(bv): String"),
+            // One of several.
+            ("two(n, \"a\");", "two(n, \"a\"): u8, String"),
+            // An operand that never returns says nothing.
+            ("pick(panic(\"\"), n);", "pick(panic(\"\"), n): u8"),
+            ("id(panic(\"\"));", "id(panic(\"\")): ()"),
+            // Methods: the type's parameters, then the method's.
+            ("Cell.new(n);", "Cell.new(n): u8"),
+            ("let c: Cell[u8] = Cell.new(1);", "Cell.new(1): u8"),
+            ("c.with(n);", "c.with(n): String, u8"),
+        ] {
+            let src = format!(
+                "fn f(n: u8, p: &Pt, bv: &Box[Vec[String]], c: &Cell[String]) {{ {body} }}"
+            );
+            assert_eq!(type_args(&src), [expected], "{body}");
+        }
+    }
+
+    #[test]
+    fn written_type_arguments() {
+        for (body, expected) in [
+            ("id[u8](1);", "id[u8](1): u8"),
+            ("none[(int, Pt)]();", "none[(int, Pt)](): (i64, Pt)"),
+            ("none[Cell[Pt]]();", "none[Cell[Pt]](): Cell[Pt]"),
+            ("none[()]();", "none[()](): ()"),
+            ("two[u8, i8](1, 2);", "two[u8, i8](1, 2): u8, i8"),
+            ("Cell[u8].new(1);", "Cell[u8].new(1): u8"),
+            // A local variable isn't a type, and `Pt` isn't a variable.
+            ("let int = 1; id[int](2);", "id[int](2): i64"),
+        ] {
+            let src = format!("fn f() {{ {body} }}");
+            assert_eq!(type_args(&src), [expected], "{body}");
+        }
+    }
+
+    #[test]
+    fn type_arguments_in_generic_bodies() {
+        // A function may call itself with its own parameters, and with
+        // types made from them.
+        assert_eq!(
+            type_args("fn r[T](x: T, y: T, c: Cell[T]) { c.with(true); r(y, x, c) }"),
+            ["c.with(true): T, bool", "r(y, x, c): T"]
+        );
+        assert_eq!(
+            type_args("fn r[A, B](a: A, b: B) { r(b, a) }"),
+            ["r(b, a): B, A"]
+        );
+        assert_eq!(
+            type_args("fn r[T](x: T) { r(Some(x)) }"),
+            ["r(Some(x)): Option[T]"]
+        );
+        assert_eq!(
+            type_args(
+                "impl[X, Y] Pair[X, Y] { fn m[Z](&self, z: Z) { self.m(1); two(Self.k(), z) } fn k() -> int { 1 } }"
+            ),
+            [
+                "self.m(1): X, Y, i64",
+                "Self.k(): X, Y",
+                "two(Self.k(), z): i64, Z"
+            ]
+        );
+    }
+
+    #[test]
+    fn generic_programs() {
+        for src in [
+            // Bounds on a method, on a type, and through `Copy`.
+            "fn f[T: Ord](c: Cell[T], t: T) { c.less(&t); }",
+            "impl[T: Ord + Copy] Sorted[T] { fn first(&self) -> T { self.items[0] } }",
+            "fn c[T: Clone](x: &T) -> T { x.clone() }\nfn f[T: Copy](x: &Vec[T]) { c(x); }",
+            "impl[T: Copy] Cell[T] { fn get(&self) -> T { self.v } }",
+            // What needs no bound.
+            "fn f[T](a: &T, b: T) { println(\"{:?} {:?}\", a, b) }",
+            "fn f[T](a: &mut Vec[T]) -> Vec[T] { std.mem.take(a) }",
+            "fn f[T](a: &mut T, b: &mut T) { std.mem.swap(a, b) }",
+            // `impl` may name the parameters differently.
+            "type S[X] struct { x: X }\nimpl[T] S[T] { fn a(x: T) -> S[T] { S { x } } }",
+            // A parameter no field uses has to be given.
+            "type Id[T] struct { n: int }\nfn f() { let s = Id[bool] { n: 1 }; let t: Id[int] = Id { n: 1 } }",
+            // Patterns take the arguments from the matched value.
+            "fn f(o: Opt[Pair[u8, String]]) -> u8 { match o { Yes(Pair { a, b }) => a, No => 0 } }",
+            "fn f[T](o: Opt[T], d: T) -> T { match o { Opt.Yes(x) => x, Opt.No => d } }",
+            // Growth is fine as long as it ends.
+            "type D[A, B] struct { x: Option[Box[D[B, A]]] }",
+            "type D[T] struct { t: T, x: Option[Box[D[T]]] }\nfn f(d: D[D[int]]) {}",
+            // Local variables hide functions and types, also in brackets.
+            "fn f(v: Vec[int]) { let int = 0; v[int]; }",
+            // Operands without a value.
+            "fn f() -> String { id(return \"x\") }",
+            "fn f() { dup(panic(\"\")); Opt.Yes(panic(\"\")); Cell { v: panic(\"\") }; }",
+        ] {
+            assert_eq!(errors(src), (vec![], String::new()), "in:\n{src}");
+        }
+    }
+
+    #[test]
+    fn messages_name_the_parameter_and_the_bound() {
+        for (src, code, parts) in [
+            (
+                "fn f() { dup(\"s\"); }",
+                "E0241",
+                vec![
+                    "`String` doesn't implement `Copy`",
+                    "`T: Copy` of function `dup`",
+                ],
+            ),
+            (
+                "fn f(s: Sorted[String]) {}",
+                "E0241",
+                vec![
+                    "`String` doesn't implement `Ord`",
+                    "`T: Ord` of type `Sorted`",
+                ],
+            ),
+            (
+                "fn f[T](x: T) { dup(x); }",
+                "E0241",
+                vec!["`T` doesn't implement `Copy`", "add a bound: `T: Copy`"],
+            ),
+            (
+                "fn f[T](x: &T) { x.clone(); }",
+                "E0225",
+                vec!["add a bound: `T: Clone`"],
+            ),
+            (
+                "fn f[T](x: T, y: T) { x == y; }",
+                "E0219",
+                vec!["add a bound: `T: Eq`"],
+            ),
+            (
+                "fn f[T](x: T, y: T) { x < y; }",
+                "E0219",
+                vec!["add a bound: `T: Ord`"],
+            ),
+            (
+                "fn f() { none(); }",
+                "E0237",
+                vec!["`T`", "`none[int](..)`"],
+            ),
+            (
+                "fn f(r: &int) { id(r); }",
+                "E0310",
+                vec!["this makes `T` a `&i64`"],
+            ),
+            ("impl Cell[int] {}", "E0243", vec!["impl[T] Cell[T]"]),
+        ] {
+            let (codes, text) = errors(src);
+            assert_eq!(codes, [code], "in:\n{src}\n{text}");
+            for part in parts {
+                assert!(text.contains(part), "no {part:?} in:\n{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn bounds_are_not_suggested_where_they_do_not_help() {
+        for src in [
+            "fn f[T](x: T, y: T) { x + y; }",
+            "fn f(p: Pt, q: Pt) { p == q; }",
+            "fn f[T](x: &T) { x.len(); }",
+        ] {
+            let (_, text) = errors(src);
+            assert!(!text.contains("add a bound"), "{text}");
+        }
+    }
+}
