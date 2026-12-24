@@ -1,0 +1,79 @@
+---
+// What the compiler or program printed, coloured the way `ferro` colours it.
+import { output } from '../lib/ferro-code';
+
+interface Props {
+  name: string;
+  command: string;
+  label: string;
+}
+const { name, command, label } = Astro.props;
+
+type Part = { text: string; kind?: 'error' | 'rule' | 'strong' };
+
+function colour(line: string): Part[] {
+  let m = /^(error(?:\[E\d+\])?)(:.*)$/.exec(line);
+  if (m) return [{ text: m[1]!, kind: 'error' }, { text: m[2]!, kind: 'strong' }];
+  m = /^(\s*-->)(.*)$/.exec(line);
+  if (m) return [{ text: m[1]!, kind: 'rule' }, { text: m[2]! }];
+  m = /^(\s*= )(\w+)(:.*)$/.exec(line);
+  if (m) return [{ text: m[1]!, kind: 'rule' }, { text: m[2]!, kind: 'strong' }, { text: m[3]! }];
+  m = /^(\s*\d* \|)(\s*)(.*)$/.exec(line);
+  if (m) {
+    const [, rule, gap, rest] = m as unknown as string[];
+    const kind = rest!.startsWith('^') ? 'error' : /^-+ /.test(rest!) ? 'rule' : undefined;
+    return [{ text: rule!, kind: 'rule' }, { text: gap! }, { text: rest!, kind }];
+  }
+  return [{ text: line }];
+}
+const lines = output(name).split('\n').map(colour);
+---
+
+<pre class="terminal" tabindex="0" aria-label={label}><code><span class="command"><span class="prompt">$ </span>{command}
+</span>{lines.map((parts) => (<span class:list={['line', { quoted: /\|$/.test(parts[0]!.text) }]}>{parts.map((p) => <span class={p.kind}>{p.text}</span>)}{'\n'}</span>))}</code></pre>
+
+<style>
+  .terminal {
+    margin: 0;
+    padding: 18px 20px;
+    overflow-x: auto;
+    background: var(--iron-code);
+    color: var(--iron-soft);
+    font: 400 13px/1.65 var(--font-mono);
+    font-variant-ligatures: none;
+  }
+  code {
+    font: inherit;
+  }
+  /* Messages wrap; quoted source keeps its columns. */
+  .line {
+    display: block;
+    padding-left: 5ch;
+    text-indent: -5ch;
+    white-space: pre-wrap;
+  }
+  .quoted {
+    padding-left: 0;
+    text-indent: 0;
+    white-space: pre;
+  }
+  .command,
+  .strong {
+    color: var(--iron-text);
+  }
+  .command,
+  .strong,
+  .error {
+    font-weight: 600;
+  }
+  .prompt {
+    color: #8aa9c6;
+    user-select: none;
+  }
+  .rule {
+    color: #7fb2dd;
+  }
+  .error {
+    color: var(--iron-error);
+  }
+</style>

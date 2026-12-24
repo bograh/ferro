@@ -1,0 +1,16 @@
+fn sum(line: &String) -> Result[int, String] {
+    var total = 0
+    for word in &line.split_whitespace() {
+        total += word.parse_int()?
+    }
+    Ok(total)
+}
+
+fn main() {
+    for line in &vec["4 8 15", "16 twenty 42"] {
+        match sum(line) {
+            Ok(n)  => println("total {}", n)
+            Err(e) => println("skipped: {}", e)
+        }
+    }
+}

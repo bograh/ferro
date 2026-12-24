@@ -1,0 +1,14 @@
+type Crate struct {
+    label: String
+    weight: int
+}
+
+fn ship(c: Crate) {
+    println("{} shipped", c.label)
+}
+
+fn main() {
+    let b = Crate { label: "gears", weight: 75 }
+    ship(b)
+    println("{}", b.label)
+}

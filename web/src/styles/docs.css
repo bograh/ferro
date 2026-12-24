@@ -1,0 +1,89 @@
+/* Starlight, repainted in iron blue. Loaded on the docs pages only. */
+:root {
+  --sl-font: var(--font-text);
+  --sl-font-mono: var(--font-mono);
+
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: #e6eff6;
+  --sl-color-gray-2: #d3e1ee;
+  --sl-color-gray-3: #a5c0d9;
+  --sl-color-gray-4: #6d94b9;
+  --sl-color-gray-5: #2f5a86;
+  --sl-color-gray-6: #092646;
+  --sl-color-black: #0c3157;
+  --sl-color-accent-low: #174a7c;
+  --sl-color-accent: #3f86c4;
+  --sl-color-accent-high: #8fd0f5;
+  --sl-color-text-invert: #092646;
+  --sl-color-bg-nav: #0c3157;
+  --sl-color-bg-sidebar: #0c3157;
+  --sl-color-bg-inline-code: #092646;
+  --sl-color-hairline: #2f5a86;
+  --sl-color-hairline-shade: #2f5a86;
+
+  --sl-text-h1: 2.25rem;
+  --sl-text-h2: 1.625rem;
+  --sl-text-h3: 1.25rem;
+  --sl-text-h4: 1.0625rem;
+  --sl-text-body: 1.0625rem;
+  --sl-line-height: 1.65;
+}
+:root[data-theme='light'] {
+  --sl-color-white: #0b2c50;
+  --sl-color-gray-1: #12304d;
+  --sl-color-gray-2: #1f3f5e;
+  --sl-color-gray-3: #41607d;
+  --sl-color-gray-4: #6b88a4;
+  --sl-color-gray-5: #b9cee0;
+  --sl-color-gray-6: #e4edf5;
+  --sl-color-gray-7: #f4f8fb;
+  --sl-color-black: #f4f8fb;
+  --sl-color-accent-low: #cfe1f2;
+  --sl-color-accent: #0b57a0;
+  --sl-color-accent-high: #0b2c50;
+  --sl-color-text-invert: #ffffff;
+  --sl-color-bg-nav: #f4f8fb;
+  --sl-color-bg-sidebar: #f4f8fb;
+  --sl-color-bg-inline-code: #e4edf5;
+  --sl-color-hairline: #c9d9e7;
+  --sl-color-hairline-shade: #c9d9e7;
+}
+@media (min-width: 50em) {
+  :root {
+    --sl-text-h1: 2.75rem;
+    --sl-text-h2: 1.875rem;
+    --sl-text-h3: 1.375rem;
+    --sl-text-h4: 1.125rem;
+  }
+}
+
+.site-title {
+  font-weight: 700;
+  color: var(--sl-color-white);
+}
+.content-panel h1 {
+  font-weight: 350;
+  letter-spacing: -0.015em;
+  line-height: 1.08;
+  text-wrap: balance;
+}
+.sl-markdown-content :is(h2, h3, h4) {
+  font-weight: 650;
+}
+.sl-markdown-content h2 {
+  margin-top: 2.5rem;
+}
+.sl-markdown-content code:not(pre *) {
+  overflow-wrap: anywhere;
+}
+/* Tables: columns of short code must not break mid-word. */
+.sl-markdown-content td:first-child code {
+  overflow-wrap: normal;
+}
+.expressive-code .copy button {
+  border-radius: 0;
+}
+
+.sl-markdown-content code:not(pre *) {
+  padding-inline: 0.25rem;
+}

@@ -1,0 +1,103 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "ferro",
+  "displayName": "Ferro",
+  "scopeName": "source.ferro",
+  "fileTypes": ["fe"],
+  "patterns": [{ "include": "#code" }],
+  "repository": {
+    "code": {
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#strings" },
+        { "include": "#chars" },
+        { "include": "#declarations" },
+        { "include": "#keywords" },
+        { "include": "#numbers" },
+        { "include": "#types" },
+        { "include": "#calls" },
+        { "include": "#operators" }
+      ]
+    },
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.documentation.ferro", "match": "///.*$" },
+        { "name": "comment.line.double-slash.ferro", "match": "//.*$" }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.ferro",
+      "begin": "\"",
+      "end": "\"|$",
+      "patterns": [
+        { "include": "#escapes" },
+        { "name": "constant.other.placeholder.ferro", "match": "\\{(?::\\?)?\\}" }
+      ]
+    },
+    "chars": {
+      "name": "string.quoted.single.ferro",
+      "match": "'(?:(\\\\(?:u\\{[0-9A-Fa-f]{1,6}\\}|.))|[^'\\\\])'",
+      "captures": { "1": { "name": "constant.character.escape.ferro" } }
+    },
+    "escapes": {
+      "name": "constant.character.escape.ferro",
+      "match": "\\\\(?:u\\{[0-9A-Fa-f]{1,6}\\}|[ntr0\\\\\"'])"
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.function.ferro" },
+            "2": { "name": "entity.name.function.ferro" }
+          }
+        },
+        {
+          "match": "\\b(type)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s+(struct|enum)\\b",
+          "captures": {
+            "1": { "name": "keyword.declaration.type.ferro" },
+            "2": { "name": "entity.name.type.ferro" },
+            "3": { "name": "keyword.declaration.type.ferro" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        { "name": "constant.language.boolean.ferro", "match": "\\b(?:true|false)\\b" },
+        { "name": "keyword.control.ferro", "match": "\\b(?:match|if|else|for|in|while|loop|break|continue|return)\\b" },
+        { "name": "keyword.declaration.ferro", "match": "\\b(?:fn|let|var|type|struct|enum|impl)\\b" },
+        { "name": "variable.language.self.ferro", "match": "\\bself\\b" },
+        { "match": "(&)(mut)\\b", "captures": { "1": { "name": "keyword.operator.borrow.ferro" }, "2": { "name": "keyword.modifier.mut.ferro" } } }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.hex.ferro", "match": "\\b0x[0-9A-Fa-f_]+\\b" },
+        { "name": "constant.numeric.octal.ferro", "match": "\\b0o[0-7_]+\\b" },
+        { "name": "constant.numeric.binary.ferro", "match": "\\b0b[01_]+\\b" },
+        { "name": "constant.numeric.float.ferro", "match": "\\b[0-9][0-9_]*(?:\\.[0-9][0-9_]*(?:[eE][+-]?[0-9_]+)?|[eE][+-]?[0-9_]+)\\b" },
+        { "name": "constant.numeric.integer.ferro", "match": "\\b[0-9][0-9_]*\\b" }
+      ]
+    },
+    "types": {
+      "patterns": [
+        { "name": "support.type.primitive.ferro", "match": "\\b(?:i8|i16|i32|i64|u8|u16|u32|u64|int|uint|f32|f64|bool|char)\\b" },
+        { "name": "support.type.builtin.ferro", "match": "\\b(?:String|Vec|Box|Option|Result|Self)\\b" },
+        { "name": "constant.other.variant.ferro", "match": "\\b(?:Some|None|Ok|Err)\\b" },
+        { "name": "entity.name.type.ferro", "match": "\\b[A-Z][A-Za-z0-9_]*\\b" }
+      ]
+    },
+    "calls": {
+      "patterns": [
+        { "name": "support.function.builtin.ferro", "match": "\\b(?:print|println|eprintln|panic|read_line|read_file)\\b(?=\\s*\\()" },
+        { "name": "support.function.builtin.ferro", "match": "\\bvec\\b(?=\\[)" },
+        { "name": "entity.name.function.call.ferro", "match": "\\b[a-z_][A-Za-z0-9_]*\\b(?=\\()" }
+      ]
+    },
+    "operators": {
+      "name": "keyword.operator.ferro",
+      "match": "->|=>|\\.\\.=?|<<|>>|&&|\\|\\||[+\\-*/%=!<>]=?|[&|^?]"
+    }
+  }
+}
