@@ -19,6 +19,9 @@
 //! `// stdin: text` gives the program a line of standard input; the lines
 //! of all `stdin` annotations, in order, each end with a newline. Without
 //! any, standard input is empty. `// stdin:` alone gives an empty line.
+//! Like every annotation, the line is trimmed, so `text` can't end with
+//! whitespace; input that needs exact bytes (`\r\n`, invalid UTF-8, no
+//! final newline) is tested by `read_line_raw_bytes` below instead.
 //!
 //! A program runs in the repository root, so it can read files by paths
 //! such as `tests/run/read_file.fe`.
@@ -225,6 +228,52 @@ fn run_all(sanitize: bool, cc: Option<String>) {
         "{} run test(s) failed:\n\n{}",
         failures.len(),
         failures.join("\n\n")
+    );
+}
+
+/// `read_line` on input that a `// stdin:` annotation can't express: a
+/// `\r\n` line ending, bytes that aren't UTF-8, trailing whitespace and a
+/// last line without a newline.
+#[test]
+fn read_line_raw_bytes() {
+    let src = r#"fn main() {
+    while let Some(line) = read_line() {
+        println("{:?} {}", line, line.len())
+    }
+    println("{:?}", read_line())
+}
+"#;
+    let file = SourceFile::new("raw_bytes.fe".to_string(), src.to_string());
+    let dir = ferro_driver::temp_dir("ferro-raw").unwrap();
+    let exe = dir.join("raw_bytes");
+    let opts = BuildOptions {
+        sanitize: true,
+        release: false,
+        cc: None,
+    };
+    if let Err(e) = ferro_driver::build_executable(&file, &exe, &opts, &mut Timings::default()) {
+        panic!("raw_bytes.fe failed to build: {e:?}");
+    }
+    let mut child = Command::new(&exe)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(b"1\r\n\xff x\n\r\n  \t\n4").unwrap();
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "",
+        "unexpected stderr"
+    );
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "\"1\" 1\n\"\u{fffd} x\" 5\n\"\" 0\n\"  \\t\" 3\n\"4\" 1\nNone\n"
     );
 }
 

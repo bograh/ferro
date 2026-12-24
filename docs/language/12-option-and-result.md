@@ -108,7 +108,7 @@ println("{:?}", check(500).err())  // Some(TooBig(500))
 
 - **Borrowing methods.** `is_some`, `is_none`, `is_ok` and `is_err` only look at the value, so they work through references and boxes and leave the value usable.
 - **Moving methods.** `unwrap`, `unwrap_or`, `ok` and `err` take the value apart, so they move it. Using it afterwards is E0301. Calling them through a reference is E0305, and on a field or a box it is E0306, as for any method that takes `self` by value. Call `.clone()` first if you need to keep the original.
-- **`unwrap_or` evaluates its argument first.** The default is always computed, then whichever value isn't returned is dropped: the default when the value is `Some` or `Ok`, the `Err` value otherwise.
+- **`unwrap_or` always evaluates its argument (eagerly).** The receiver is taken first, then the default is always computed, even when it isn't needed, so `o.unwrap_or({ o = Some(z); d })` returns the old value of `o`. Then whichever value isn't returned is dropped: the default when the value is `Some` or `Ok`, the `Err` value otherwise.
 - **Other methods.** Any other method name is E0225. `map`, `and_then` and the others need closures, and are *planned*, as is `expect`.
 
 ### `unwrap` panics
