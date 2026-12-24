@@ -1,0 +1,105 @@
+---
+// Every recorded number, for the docs page.
+import {
+  buildRows,
+  data,
+  duration,
+  LANG_NAMES,
+  LANGS,
+  programRows,
+  spread,
+  type Timing,
+} from '../lib/benchmarks';
+
+interface Props {
+  show: 'programs' | 'size' | 'builds' | 'setup';
+}
+const { show } = Astro.props;
+const range = (t?: Timing) => t && { value: duration(t.median_ms), spread: spread(t) };
+const rows = show === 'builds' ? buildRows : programRows;
+const { machine, versions, builds } = data;
+---
+
+{
+  (show === 'programs' || show === 'builds') && (
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">{show === 'programs' ? 'Program' : 'Build'}</th>
+          {LANGS.map((l) => <th scope="col">{LANG_NAMES[l]}</th>)}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((row) => (
+          <tr>
+            <td>{row.title}</td>
+            {LANGS.map((l) => {
+              const cell = range(row[l]);
+              return <td>{cell ? <>{cell.value}<br /><small>{cell.spread}</small></> : 'None'}</td>;
+            })}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+{
+  show === 'size' && (
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Peak memory</th>
+          {LANGS.map((l) => <th scope="col">{LANG_NAMES[l]}</th>)}
+        </tr>
+      </thead>
+      <tbody>
+        {programRows.map((row) => (
+          <tr>
+            <td>{row.title}</td>
+            {LANGS.map((l) => <td>{row[l].peak_mb === null ? 'Not measured' : `${row[l].peak_mb} MB`}</td>)}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+{
+  show === 'setup' && (
+    <table>
+      <tbody>
+        <tr><th scope="row">Measured</th><td>{data.date}, at commit <code>{data.commit}</code></td></tr>
+        <tr><th scope="row">Machine</th><td>{machine.cpu}, {machine.threads} threads, {machine.system}</td></tr>
+        <tr><th scope="row">Ferro</th><td>{versions.ferro}, using {versions.cc}</td></tr>
+        <tr><th scope="row">Go</th><td>{versions.go}</td></tr>
+        <tr><th scope="row">Rust</th><td>{versions.rust}</td></tr>
+        <tr><th scope="row">Runs</th><td>{data.runs} of each program, {data.build_runs} of each build</td></tr>
+        <tr><th scope="row">Build-test size</th><td>{builds.lines.ferro.toLocaleString('en')} lines of Ferro, {builds.lines.go.toLocaleString('en')} of Go, {builds.lines.rust.toLocaleString('en')} of Rust</td></tr>
+      </tbody>
+    </table>
+  )
+}
+
+<style>
+  td:not(:first-child, th + td) {
+    white-space: nowrap;
+  }
+  small {
+    color: var(--sl-color-gray-3);
+    font-size: 0.875em;
+  }
+  td {
+    font-variant-numeric: tabular-nums;
+  }
+  @media (max-width: 30rem) {
+    /* All three languages have to fit across a phone. */
+    table {
+      font-size: 0.9375rem;
+    }
+    :is(td, th):not(:last-child) {
+      padding-inline-end: 0.6rem;
+    }
+    small {
+      font-size: 0.8125rem;
+    }
+  }
+</style>

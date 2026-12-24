@@ -334,6 +334,44 @@ tbody td:last-child {
   }
 }
 
+/* Benchmarks */
+.speed {
+  display: grid;
+  gap: 2.5rem clamp(2rem, 6vw, 5rem);
+  margin-top: clamp(4rem, 8vw, 6.5rem);
+}
+.speed .intro {
+  display: grid;
+  gap: 1rem;
+  max-width: 40em;
+}
+.speed :is(.intro p, .why) {
+  color: var(--paper-soft);
+}
+.speed a {
+  color: var(--paper-link);
+}
+.speed h3 {
+  margin: 0 0 1.25rem;
+  padding-bottom: 0.7rem;
+  border-bottom: 2px solid var(--paper-ink);
+  font-size: 1.25rem;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.speed .why {
+  margin-top: 1.6rem;
+  max-width: 34em;
+}
+@media (min-width: 60rem) {
+  .speed {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .speed .intro {
+    grid-column: 1 / -1;
+  }
+}
+
 /* Install */
 .commands {
   position: relative;

@@ -27,6 +27,7 @@ $ npm run dev
 | `src/pages/index.astro` | The landing page |
 | `src/content/docs/docs/` | The language guide, one Markdown file per chapter |
 | `src/snippets/` | The landing page's programs (`.fe`) and what they print (`.out`) |
+| `src/data/benchmarks.json` | The benchmark numbers, written by `python3 bench/compare/run.py`. The headings and explanations on the landing page and in `benchmarks.mdx` are written by hand, so read them again after recording new numbers. |
 | `src/syntax/` | The Ferro syntax highlighting: a TextMate grammar and two colour themes |
 | `src/styles/tokens.css` | The colours and fonts both parts share |
 

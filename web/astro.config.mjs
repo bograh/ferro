@@ -81,7 +81,7 @@ export default defineConfig({
             'docs/input-and-files',
           ],
         },
-        { label: 'Reference', items: ['docs/the-ferro-tool', 'docs/errors'] },
+        { label: 'Reference', items: ['docs/the-ferro-tool', 'docs/errors', 'docs/benchmarks'] },
       ],
     }),
   ],

@@ -1,0 +1,193 @@
+{
+  "date": "2026-12-24",
+  "commit": "81d2f77",
+  "machine": {
+    "cpu": "Intel(R) Core(TM) i7-10510U CPU @ 1.80GHz",
+    "threads": 8,
+    "system": "Linux x86_64, under WSL2"
+  },
+  "versions": {
+    "ferro": "0.1",
+    "cc": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
+    "tcc": false,
+    "go": "1.27.1",
+    "rust": "1.100.1"
+  },
+  "runs": 20,
+  "build_runs": 5,
+  "programs": [
+    {
+      "name": "mandelbrot",
+      "ferro": {
+        "median_ms": 171.7,
+        "min_ms": 151.2,
+        "max_ms": 194.6,
+        "peak_mb": 1.4,
+        "binary_kb": 30
+      },
+      "go": {
+        "median_ms": 186.3,
+        "min_ms": 164.1,
+        "max_ms": 209.8,
+        "peak_mb": 1.8,
+        "binary_kb": 2296
+      },
+      "rust": {
+        "median_ms": 172.4,
+        "min_ms": 154.6,
+        "max_ms": 221.6,
+        "peak_mb": 1.9,
+        "binary_kb": 4388
+      }
+    },
+    {
+      "name": "matmul",
+      "ferro": {
+        "median_ms": 151.5,
+        "min_ms": 141.7,
+        "max_ms": 299.7,
+        "peak_mb": 6.9,
+        "binary_kb": 30
+      },
+      "go": {
+        "median_ms": 230.7,
+        "min_ms": 212.3,
+        "max_ms": 344.3,
+        "peak_mb": 9.1,
+        "binary_kb": 2302
+      },
+      "rust": {
+        "median_ms": 220.1,
+        "min_ms": 192.0,
+        "max_ms": 279.0,
+        "peak_mb": 7.2,
+        "binary_kb": 4392
+      }
+    },
+    {
+      "name": "fannkuch",
+      "ferro": {
+        "median_ms": 254.6,
+        "min_ms": 225.6,
+        "max_ms": 419.1,
+        "peak_mb": 1.5,
+        "binary_kb": 30
+      },
+      "go": {
+        "median_ms": 200.7,
+        "min_ms": 174.5,
+        "max_ms": 246.3,
+        "peak_mb": 1.8,
+        "binary_kb": 2301
+      },
+      "rust": {
+        "median_ms": 178.4,
+        "min_ms": 156.3,
+        "max_ms": 234.8,
+        "peak_mb": 2.1,
+        "binary_kb": 4392
+      }
+    },
+    {
+      "name": "trees",
+      "ferro": {
+        "median_ms": 147.5,
+        "min_ms": 131.3,
+        "max_ms": 186.6,
+        "peak_mb": 25.6,
+        "binary_kb": 34
+      },
+      "go": {
+        "median_ms": 116.8,
+        "min_ms": 105.6,
+        "max_ms": 148.5,
+        "peak_mb": 20.8,
+        "binary_kb": 2300
+      },
+      "rust": {
+        "median_ms": 118.3,
+        "min_ms": 107.9,
+        "max_ms": 130.4,
+        "peak_mb": 18.0,
+        "binary_kb": 4389
+      }
+    },
+    {
+      "name": "text",
+      "ferro": {
+        "median_ms": 334.4,
+        "min_ms": 307.8,
+        "max_ms": 379.1,
+        "peak_mb": 1.5,
+        "binary_kb": 30
+      },
+      "go": {
+        "median_ms": 121.2,
+        "min_ms": 110.4,
+        "max_ms": 161.0,
+        "peak_mb": 7.5,
+        "binary_kb": 2312
+      },
+      "rust": {
+        "median_ms": 53.7,
+        "min_ms": 47.7,
+        "max_ms": 64.2,
+        "peak_mb": 1.9,
+        "binary_kb": 4389
+      }
+    }
+  ],
+  "builds": {
+    "modules": 100,
+    "lines": {
+      "ferro": 5104,
+      "go": 6711,
+      "rust": 5104
+    },
+    "check": {
+      "ferro": {
+        "median_ms": 22.7,
+        "min_ms": 20.2,
+        "max_ms": 29.9
+      },
+      "rust": {
+        "median_ms": 250.7,
+        "min_ms": 234.2,
+        "max_ms": 306.0
+      }
+    },
+    "debug": {
+      "ferro": {
+        "median_ms": 2714.3,
+        "min_ms": 2669.5,
+        "max_ms": 2830.0,
+        "cc_ms": 2575.7
+      },
+      "rust": {
+        "median_ms": 831.0,
+        "min_ms": 812.0,
+        "max_ms": 967.2
+      }
+    },
+    "optimized": {
+      "ferro": {
+        "median_ms": 3461.6,
+        "min_ms": 3393.4,
+        "max_ms": 3569.8,
+        "cc_ms": 3424.9
+      },
+      "rust": {
+        "median_ms": 3573.7,
+        "min_ms": 3545.5,
+        "max_ms": 3917.4
+      }
+    },
+    "build": {
+      "go": {
+        "median_ms": 613.4,
+        "min_ms": 598.6,
+        "max_ms": 682.4
+      }
+    }
+  }
+}

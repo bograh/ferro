@@ -1,8 +1,10 @@
 ---
 import '../styles/tokens.css';
 import '../styles/landing.css';
+import BarChart from '../components/BarChart.astro';
 import CodeSheet from '../components/CodeSheet.astro';
 import Terminal from '../components/Terminal.astro';
+import { buildRows, data, duration, programRows } from '../lib/benchmarks';
 import { REPO_URL } from '../lib/repo.mjs';
 
 const title = 'Ferro: memory safety, minus the lifetimes';
@@ -175,6 +177,34 @@ const roadmap = [
                 }
               </tbody>
             </table>
+
+          <div class="speed">
+            <div class="intro">
+              <h2 id="speed">Level with Go and Rust on floats, behind on text and builds</h2>
+              <p>
+                The same programs, written the same way in each language and timed on one laptop.
+                Shorter bars are better. <a href="/docs/benchmarks/">How this was measured</a>
+              </p>
+            </div>
+            <section aria-labelledby="running">
+              <h3 id="running">Running a program</h3>
+              <BarChart rows={programRows} />
+              <p class="why">
+                Text is slow because Ferro has no string slices yet, so splitting a line copies every
+                word.
+              </p>
+            </section>
+            <section aria-labelledby="building">
+              <h3 id="building">Building one large program</h3>
+              <BarChart rows={buildRows} />
+              <p class="why">
+                Ferro checks all {data.builds.lines.ferro.toLocaleString('en')} lines in {duration(data.builds.check.ferro.median_ms)}. A
+                full build then waits for a C compiler, which takes
+                {duration(data.builds.debug.ferro.cc_ms)} of the debug build. The native backend
+                planned for v0.5 is meant to remove that wait.
+              </p>
+            </section>
+          </div>
         </div>
       </section>
 
