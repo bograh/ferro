@@ -29,6 +29,7 @@ The [language guide](docs/language/README.md) covers every feature, and the [err
 | Rust toolchain (`cargo`) | 1.85 or newer (edition 2024) | Building the compiler |
 | C compiler, `cc` (gcc or clang) | Any C11 compiler | Compiling the generated C. Required. |
 | `tcc` | Any | Optional. It makes debug builds faster and is used automatically when it is on `PATH`. |
+| Python 3 | Any | Optional. Only for the benchmark in [`bench/`](bench/README.md). |
 
 ### Steps
 

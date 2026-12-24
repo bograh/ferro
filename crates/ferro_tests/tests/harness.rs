@@ -35,6 +35,10 @@
 //! (1-based, counting chars). A file with only warnings compiles.
 //! Run programs must compile without warnings, and each example must have
 //! an `// expect:` block.
+//!
+//! `bench_program_checks` generates a small version of the benchmark
+//! program with `bench/gen.py` and checks, builds and runs it; it is
+//! skipped when `python3` is not on `PATH`.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -358,11 +362,15 @@ fn run_tests_sanitized() {
     run_all(true, None);
 }
 
+/// Whether an executable called `name` is in a directory on `PATH`.
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+}
+
 #[test]
 fn run_tests_tcc() {
-    let on_path = std::env::var_os("PATH")
-        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("tcc").is_file()));
-    if !on_path {
+    if !on_path("tcc") {
         eprintln!("skipping run_tests_tcc: `tcc` is not on PATH");
         return;
     }
@@ -467,5 +475,55 @@ fn fail_tests() {
         "{} fail test(s) failed:\n\n{}",
         failures.len(),
         failures.join("\n\n")
+    );
+}
+
+/// The benchmark generator's program, at 3000 lines: it must check with no
+/// errors or warnings, build, and run to exit 0.
+#[test]
+fn bench_program_checks() {
+    if !on_path("python3") {
+        eprintln!("skipping bench_program_checks: `python3` is not on PATH");
+        return;
+    }
+    let dir = ferro_driver::temp_dir("ferro-bench").unwrap();
+    let path = dir.join("bench.fe");
+    let status = Command::new("python3")
+        .arg(root().join("bench/gen.py"))
+        .args(["--lines", "3000", "-o"])
+        .arg(&path)
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "bench/gen.py failed");
+    let file = load(&path);
+    match ferro_driver::check(&file, &mut Timings::default()) {
+        Ok(fe) => assert!(
+            fe.warnings.is_empty(),
+            "unexpected warnings:\n{}",
+            ferro_driver::render_diagnostics(&fe.warnings, &file)
+        ),
+        Err(d) => panic!(
+            "failed to check:\n{}",
+            ferro_driver::render_diagnostics(&d, &file)
+        ),
+    }
+    let exe = dir.join("bench");
+    let opts = BuildOptions {
+        sanitize: false,
+        release: false,
+        cc: None,
+    };
+    if let Err(e) = ferro_driver::build_executable(&file, &exe, &opts, &mut Timings::default()) {
+        panic!("bench.fe failed to build: {e:?}");
+    }
+    let output = Command::new(&exe).output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.starts_with("checksum "),
+        "bench.fe: exit {:?}, stdout:\n{stdout}\nstderr:\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
     );
 }

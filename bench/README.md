@@ -1,0 +1,52 @@
+# Compile-speed benchmark
+
+This directory measures how fast `ferro check` is on a large program, and checks the 50 ms budget from the v0.1 [definition of done](../docs/language/README.md#v01-definition-of-done). It needs Python 3 and nothing beyond its standard library.
+
+## Running it
+
+From the repository root:
+
+```console
+$ python3 bench/run.py
+```
+
+The script does three things:
+
+1. It builds `ferro` in release mode with `cargo build --release -p ferro_driver`.
+2. It generates a program of about 50 000 lines with `gen.py` and writes it to `bench/out/big.fe`. It runs `ferro check --timings` on that program 5 times, prints the median time of each compiler stage, and appends them as a row to `results.csv`.
+3. It times `ferro check` on every `examples/*.fe`, taking the median wall-clock time of 10 runs. It prints `PASS` or `FAIL` for each against the 50 ms budget. The script exits with 1 if any example takes 50 ms or more, or doesn't check.
+
+| Option | Meaning |
+|---|---|
+| `--lines N` | Generate a program of about `N` lines instead of 50 000. |
+| `--no-record` | Don't append the result to `results.csv`. |
+
+## The generated program
+
+`python3 bench/gen.py [--lines N] [-o PATH]` writes the program on its own. It repeats modules of 100 to 150 lines, numbering their names (`Item7`, `run_7`), until the program reaches the line count. Four kinds of module take turns: an inventory, an expression parser, a bank and word statistics. Each one uses:
+
+- structs with methods;
+- enums with data, and `match`;
+- `Vec` and `String`;
+- `Option` and `Result` with `?`;
+- `for`, `while` and `loop`;
+- `&` and `&mut` parameters;
+- `Box` and `.clone()`.
+
+The constants in each module come from a random generator with a fixed seed, so the same arguments always give the same file. `main` calls every module and prints a checksum, so `ferro run bench/out/big.fe` works too, but compiling 50 000 lines of C takes a few minutes.
+
+The test harness runs `gen.py --lines 3000` and checks that the result compiles with no errors or warnings, builds, and runs. It skips that test if `python3` isn't on `PATH`.
+
+## Results
+
+`results.csv` has one row per recorded run:
+
+| Column | Meaning |
+|---|---|
+| `date` | When the run finished, in UTC (ISO 8601) |
+| `commit` | The short commit SHA, with `+dirty` if the working tree had changes |
+| `lines` | The number of lines in the generated program |
+| `parse_ms` … `drops_ms` | The median time of each stage that `ferro check` runs: parse, typecheck, lower, borrowck and drops |
+| `total_ms` | The median total of those stages |
+
+The results are tracked over time to spot regressions. They don't fail CI, because timings depend on the machine ([spec §5.5](../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md)). Only the 50 ms check on the examples gives the script a failing exit status.

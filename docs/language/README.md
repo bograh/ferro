@@ -77,11 +77,39 @@ For longer programs, see the [examples](../../examples/README.md): FizzBuzz, a b
 | The `ferro` tool: `run`, `build`, `check`, `--release`, `--emit=c`, `--timings`, `--cc`, `--color` | Implemented |
 | Coloured diagnostics | Implemented |
 | Example programs in `examples/` | Implemented |
-| Compile-speed benchmark | Planned (Plan 5) |
+| Compile-speed benchmark in [`bench/`](../../bench/README.md) | Implemented |
 | Traits, generics, closures | Planned (v0.2) |
 | Packages, `ferro test`, `ferro fmt` | Planned (v0.3) |
 | Goroutines and channels | Planned (v0.4) |
 | Native backend (debug builds faster than `go build`) | Planned (v0.5) |
+
+## v0.1 definition of done
+
+Section 6 of the [design spec](../superpowers/specs/2026-12-08-ferro-v0.1-design.md#6-v01-definition-of-done) lists what v0.1 needs before it is finished. Each item, and how it is checked:
+
+- [x] **The example programs compile and print what they should.** [`examples/`](../../examples/) holds `fizzbuzz.fe`, `bintree.fe` (`Box`, recursion, enums), `json_tokenizer.fe` (enums, `match`, `Result`, `?`), `wordfreq.fe` (a `Vec` of `(String, int)` with linear search, `read_file`) and `shapes.fe`. The test harness (`cargo test -p ferro_tests`) builds and runs each one and compares its output with the `// expect:` block at the end of the file.
+- [x] **Each ownership rule, and E0401, has a fail test.** The harness checks that every file in `tests/fail/` produces exactly the errors its `// error:` comments list. Among them:
+
+  | Code | Fail tests |
+  |---|---|
+  | E0301 | `move_errors.fe`, `move_exits.fe`, `box_moves.fe`, `for_use_after_move.fe` |
+  | E0302 | `method_errors.fe`, `reference_errors.fe`, `mut_behind_shared_ref.fe` |
+  | E0303 | `alias_errors.fe`, `alias_non_place.fe`, `compound_assign_alias.fe` |
+  | E0304 | `alias_errors.fe`, `for_borrows.fe`, `option_moves.fe` |
+  | E0305 | `move_out_errors.fe`, `option_moves.fe` |
+  | E0306 | `move_out_errors.fe`, `box_errors.fe`, `vec_moves.fe` |
+  | E0310 | `reference_errors.fe`, `box_errors.fe`, `vec_errors.fe` |
+  | E0401 | `exhaustiveness.fe`, `option_exhaustiveness.fe` |
+
+- [x] **Every run test passes, and stays clean under ASan and UBSan.** The harness builds and runs every program in `tests/run/` and `examples/` in three passes: a plain debug build, a debug build with `tcc` (skipped when `tcc` isn't installed), and a build with `-fsanitize=address,undefined`, where any sanitizer report fails the test.
+- [x] **`ferro check` takes under 50 ms on each example.** `python3 bench/run.py` times `ferro check` on every `examples/*.fe` and prints `PASS` or `FAIL` against the budget. See [`bench/`](../../bench/README.md).
+- [x] **`ferro run examples/*.fe` works on Linux x86-64 with `cc`.** The sanitized pass always builds with `cc`, and so does the plain pass when `tcc` isn't installed. `CC=clang cargo test -p ferro_tests` runs every pass again with clang. `ferro run` builds a program the same way and then runs it.
+
+Three parts of the spec are not done in v0.1, by choice:
+
+- **Driver errors have no code.** Errors about the command line or an unreadable file (`error: cannot read ...`) are not diagnostics about a program, so they have no `E` code.
+- **No `insta` snapshot tests.** The spec's section 5 suggests snapshot tests for the lexer and parser. Ferro uses no third-party crates, so those stages have ordinary unit tests that compare against expected values written out in the test.
+- **One type error skips all borrow checking.** The spec skips borrow checking only for functions that failed to type-check. Ferro skips it for the whole program when any function has a type error, so ownership errors show up after the type errors are fixed.
 
 ## Roadmap
 
