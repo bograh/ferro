@@ -5,27 +5,36 @@
 //! no lifetimes:
 //!
 //! - E0303: the arguments of one call (including an auto-ref'd receiver)
-//!   must not borrow overlapping places in conflicting ways;
+//!   must not borrow overlapping places in conflicting ways. The string
+//!   operands of `+`, `==` and `!=` are borrowed like call arguments, and
+//!   the left side of a string `+=` like a `&mut self` receiver;
 //! - E0304: in an arm whose bindings borrow from the scrutinee, the
 //!   scrutinee's place can't be moved, assigned or borrowed `&mut` (nor
-//!   borrowed `&`, if the bindings are `&mut`).
+//!   borrowed `&`, if the bindings are `&mut`). The same holds for the
+//!   vector a `for` loop iterates over, in the whole loop body.
 //!
-//! Places are compared as *paths*: a root variable and a list of field
-//! and deref steps. Two paths overlap when one is a prefix of the other.
+//! Places are compared as *paths*: a root variable and a list of field,
+//! deref and element steps. Two paths overlap when one is a prefix of the
+//! other. Indices aren't known before the program runs, so an element
+//! step stands for every element: `v[0]` and `v[1].x` overlap, as do
+//! `v[i]` and `v`.
 
 use ferro_diag::{Diagnostic, Span};
 use ferro_syntax::Symbol;
 use ferro_syntax::ast::*;
 
 use crate::check::Checker;
-use crate::{Builtin, LocalId, MethodRes, Res, TyKind};
+use crate::{LocalId, MethodRes, Res, TyKind};
 
 /// One step from a place to a part of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Field(Symbol),
+    /// A tuple field: `.0`.
     Index(u32),
     Deref,
+    /// Some element of a vector: `[i]`, whatever `i` is.
+    Elem,
 }
 
 /// A place: a variable and the steps from it. `p.a.0` and `r.x` (through
@@ -38,10 +47,21 @@ struct Path {
 
 impl Path {
     /// Whether one path is a prefix of the other: then a change to one is
-    /// a change to (part of) the other.
+    /// a change to (part of) the other. Two element steps may be the same
+    /// element, so the paths overlap from there on.
     fn overlaps(&self, other: &Path) -> bool {
-        self.root == other.root
-            && (self.steps.starts_with(&other.steps) || other.steps.starts_with(&self.steps))
+        if self.root != other.root {
+            return false;
+        }
+        for (a, b) in self.steps.iter().zip(&other.steps) {
+            if a != b {
+                return false;
+            }
+            if *a == Step::Elem {
+                return true;
+            }
+        }
+        true
     }
 
     fn deref(mut self, levels: usize) -> Path {
@@ -95,8 +115,9 @@ struct Use {
     /// argument is evaluated: a borrow inside a nested call ends with
     /// that call, since no call returns a reference.
     lasting: bool,
-    /// For an auto-ref'd receiver, the method's name.
-    receiver: Option<Symbol>,
+    /// Whether this is an auto-ref'd receiver (or the left side of a
+    /// compound assignment), which is borrowed two-phase.
+    receiver: bool,
 }
 
 impl Checker<'_> {
@@ -143,6 +164,11 @@ impl Checker<'_> {
                 Some(path)
             }
             ExprKind::Deref(base) => Some(self.path_of(*base)?.deref(1)),
+            ExprKind::Index(base, _) => {
+                let mut path = self.auto_deref_path(*base)?;
+                path.steps.push(Step::Elem);
+                Some(path)
+            }
             _ => None,
         }
     }
@@ -182,6 +208,155 @@ impl Checker<'_> {
             PatKind::Wild | PatKind::Lit(_) | PatKind::Range(..) => None,
         }
     }
+
+    /// The places that the reference-typed expression `e` may point
+    /// into, added to `out`.
+    ///
+    /// A reference value has only two sources (E0310): `&place` or
+    /// `&mut place`, and a reference-typed name (a parameter, a match
+    /// binding or a loop variable). So the places are the `&` operands
+    /// and the pointees of the reference-typed names in the parts of `e`
+    /// whose value can become `e`'s value. Rather than list the forms
+    /// that pass a value on (block tails, branches, arms, `break` values),
+    /// this descends into every child that holds a reference or breaks
+    /// out with one. A child with no reference in its type, such as a
+    /// call, owns its value: it points into nothing. Following too many
+    /// children only adds places, which is conservative.
+    fn ref_sources(&self, e: ExprId, out: &mut Vec<Source>) {
+        if let Some(path) = self.path_of(e) {
+            let text = self.place_text(e);
+            out.push(match self.t.tcx.pointee(self.t.ty(e)) {
+                Some(_) => Source {
+                    path: path.deref(1),
+                    text: format!("*{text}"),
+                },
+                None => Source { path, text },
+            });
+            return;
+        }
+        if let ExprKind::Ref(_, a) = self.m.expr(e).kind {
+            self.place_sources(a, out);
+            return;
+        }
+        for c in self.children(e) {
+            if self.t.tcx.contains_ref(self.t.ty(c)) || self.breaks_with_ref(c) {
+                self.ref_sources(c, out);
+            }
+        }
+    }
+
+    /// The places that the place expression `a` (the operand of `&`, a
+    /// receiver, a printed value) may denote, added to `out`. A path is
+    /// itself. A place over a non-place, such as `{v}.items` or `*{v}`,
+    /// is part of what its reference root points to; the steps after the
+    /// root are dropped, which only makes the place bigger. A place in a
+    /// temporary (`make().items`) is no variable's.
+    fn place_sources(&self, a: ExprId, out: &mut Vec<Source>) {
+        if let Some(path) = self.path_of(a) {
+            out.push(Source {
+                path,
+                text: self.place_text(a),
+            });
+            return;
+        }
+        match &self.m.expr(a).kind {
+            ExprKind::Field(b, _)
+            | ExprKind::TupleField(b, _, _)
+            | ExprKind::Index(b, _)
+            | ExprKind::Deref(b) => {
+                if self.t.tcx.pointee(self.t.ty(*b)).is_some() {
+                    self.ref_sources(*b, out);
+                } else {
+                    self.place_sources(*b, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The places that a method call or a compound assignment borrows
+    /// through the receiver `recv` (with auto-ref): what a reference
+    /// points to, or the place itself.
+    fn receiver_sources(&self, recv: ExprId, out: &mut Vec<Source>) {
+        if self.t.tcx.pointee(self.t.ty(recv)).is_some() {
+            self.ref_sources(recv, out);
+        } else {
+            self.place_sources(recv, out);
+        }
+    }
+
+    /// Every expression directly inside `e`, including block statements,
+    /// `let` initializers, guards and `break` values.
+    fn children(&self, e: ExprId) -> Vec<ExprId> {
+        fn block(b: &Block, out: &mut Vec<ExprId>) {
+            for stmt in &b.stmts {
+                match stmt {
+                    Stmt::Let { init, .. } => out.push(*init),
+                    Stmt::Expr(e) => out.push(*e),
+                }
+            }
+            out.extend(b.tail);
+        }
+        let mut out = vec![];
+        match &self.m.expr(e).kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Char(_)
+            | ExprKind::Str(_)
+            | ExprKind::Unit
+            | ExprKind::Name(_)
+            | ExprKind::Continue
+            | ExprKind::Error => {}
+            ExprKind::Ref(_, a)
+            | ExprKind::Deref(a)
+            | ExprKind::Field(a, _)
+            | ExprKind::TupleField(a, _, _)
+            | ExprKind::Unary(_, a)
+            | ExprKind::Try(a) => out.push(*a),
+            ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) | ExprKind::Index(a, b) => {
+                out.extend([*a, *b])
+            }
+            ExprKind::Call(f, args) | ExprKind::MethodCall(f, _, args) => {
+                out.push(*f);
+                out.extend(args);
+            }
+            ExprKind::Tuple(elems) | ExprKind::VecLit(elems) => out.extend(elems),
+            ExprKind::StructLit(_, fields) => out.extend(fields.iter().map(|f| f.value)),
+            ExprKind::If(cond, then, els) | ExprKind::IfLet(_, cond, then, els) => {
+                out.push(*cond);
+                block(then, &mut out);
+                out.extend(*els);
+            }
+            ExprKind::While(cond, body) | ExprKind::WhileLet(_, cond, body) => {
+                out.push(*cond);
+                block(body, &mut out);
+            }
+            ExprKind::For(_, target, body) => {
+                match *target {
+                    ForTarget::Range(lo, hi) => out.extend([lo, hi]),
+                    ForTarget::Expr(t) => out.push(t),
+                }
+                block(body, &mut out);
+            }
+            ExprKind::Match(scrut, arms) => {
+                out.push(*scrut);
+                for arm in arms {
+                    out.extend(arm.guard);
+                    out.push(arm.body);
+                }
+            }
+            ExprKind::Loop(b) | ExprKind::Block(b) => block(b, &mut out),
+            ExprKind::Break(v) | ExprKind::Return(v) => out.extend(*v),
+        }
+        out
+    }
+}
+
+/// One place a reference may point into, and how messages name it.
+struct Source {
+    path: Path,
+    text: String,
 }
 
 /// Collects the places an expression accesses, and how. Mirrors the
@@ -212,8 +387,40 @@ impl<'c, 'a> Uses<'c, 'a> {
             span,
             text,
             lasting: self.lasting && access.is_borrow(),
-            receiver: None,
+            receiver: false,
         });
+    }
+
+    /// Adds an access to each of `sources`, the places that the
+    /// expression at `span` points into. An access that the expression's
+    /// parts (visited from `out[start..]`) already made to the same place
+    /// is kept, and lasts if this one does: `break v` as a statement is
+    /// still the loop's value.
+    /// `receiver` marks the accesses as a two-phase receiver's.
+    fn push_sources(
+        &mut self,
+        start: usize,
+        sources: Vec<Source>,
+        access: Access,
+        span: Span,
+        receiver: bool,
+    ) {
+        let lasting = self.lasting && access.is_borrow();
+        for s in sources {
+            let i = match self.out[start..]
+                .iter()
+                .position(|u| u.path == s.path && u.access == access)
+            {
+                Some(i) => start + i,
+                None => {
+                    self.push(s.path, access, span, s.text);
+                    self.out.len() - 1
+                }
+            };
+            let u = &mut self.out[i];
+            u.lasting |= lasting;
+            u.receiver |= receiver;
+        }
     }
 
     /// Runs `f` on parts of an expression whose borrows end before the
@@ -232,7 +439,7 @@ impl<'c, 'a> Uses<'c, 'a> {
     fn value(&mut self, e: ExprId) {
         let ty = self.cx.t.ty(e);
         if let Some((_, mutable)) = self.cx.t.tcx.pointee(ty)
-            && let Some(path) = self.cx.path_of(e)
+            && !matches!(self.cx.m.expr(e).kind, ExprKind::Ref(..))
         {
             let (mutable, boxes) = match self.cx.t.coercions.get(&e) {
                 Some(c) => {
@@ -242,8 +449,19 @@ impl<'c, 'a> Uses<'c, 'a> {
                 None => (mutable, 0),
             };
             let access = if mutable { Access::Mut } else { Access::Shared };
-            let text = format!("*{}", self.cx.place_text(e));
-            self.push(path.deref(1 + boxes), access, self.cx.span(e), text);
+            if let Some(path) = self.cx.path_of(e) {
+                let text = format!("*{}", self.cx.place_text(e));
+                self.indices(e);
+                self.push(path.deref(1 + boxes), access, self.cx.span(e), text);
+            } else {
+                // A block, branch or loop that yields a reference: it
+                // lends what the reference may point to.
+                let start = self.out.len();
+                self.parts(e);
+                let mut sources = vec![];
+                self.cx.ref_sources(e, &mut sources);
+                self.push_sources(start, sources, access, self.cx.span(e), false);
+            }
             return;
         }
         let access = if self.cx.t.tcx.is_copy(ty) {
@@ -252,6 +470,17 @@ impl<'c, 'a> Uses<'c, 'a> {
             Access::Move
         };
         self.place(e, access);
+    }
+
+    /// `e` is an operand of a binary operator, or the right side of a
+    /// compound assignment. One that isn't Copy (a string operand of `+`,
+    /// `==` or `!=`) is borrowed `&` where it is, not moved.
+    fn operand(&mut self, e: ExprId) {
+        if self.cx.t.tcx.is_copy(self.cx.t.ty(e)) {
+            self.value(e);
+        } else {
+            self.place(e, Access::Shared);
+        }
     }
 
     /// `e` is accessed as a place with `access`; if it isn't a path, its
@@ -265,26 +494,56 @@ impl<'c, 'a> Uses<'c, 'a> {
     fn place_at(&mut self, e: ExprId, access: Access, span: Span) {
         match self.cx.path_of(e) {
             Some(path) => {
+                self.indices(e);
                 let text = self.cx.place_text(e);
                 self.push(path, access, span, text);
             }
-            None => self.parts(e),
+            None => {
+                let start = self.out.len();
+                self.parts(e);
+                let mut sources = vec![];
+                self.cx.place_sources(e, &mut sources);
+                self.push_sources(start, sources, access, span, false);
+            }
         }
     }
 
-    /// The receiver of method `method`, which borrows `self`: auto-ref
-    /// borrows the place behind every reference on `recv`.
-    fn receiver(&mut self, recv: ExprId, access: Access, method: Symbol) {
-        let Some(path) = self.cx.path_of(recv) else {
-            self.parts(recv);
-            return;
-        };
-        let levels = self.cx.ref_levels(recv);
-        let text = self.cx.place_text(recv);
-        let text = if levels > 0 { format!("*{text}") } else { text };
-        self.push(path.deref(levels), access, self.cx.span(recv), text);
-        if let Some(u) = self.out.last_mut() {
-            u.receiver = Some(method);
+    /// The index expressions in the path `e` (`i` in `v[i].x`), which are
+    /// read before the place is used.
+    fn indices(&mut self, e: ExprId) {
+        match &self.cx.m.expr(e).kind {
+            ExprKind::Field(base, _) | ExprKind::TupleField(base, _, _) | ExprKind::Deref(base) => {
+                self.indices(*base)
+            }
+            ExprKind::Index(base, index) => {
+                self.indices(*base);
+                self.transient(|u| u.value(*index));
+            }
+            _ => {}
+        }
+    }
+
+    /// The receiver of a method that borrows `self`: auto-ref borrows
+    /// the place behind every reference on `recv`.
+    fn receiver(&mut self, recv: ExprId, access: Access) {
+        let start = self.out.len();
+        match self.cx.path_of(recv) {
+            Some(path) => {
+                self.indices(recv);
+                let levels = self.cx.ref_levels(recv);
+                let text = self.cx.place_text(recv);
+                let text = if levels > 0 { format!("*{text}") } else { text };
+                self.push(path.deref(levels), access, self.cx.span(recv), text);
+                if let Some(u) = self.out.last_mut() {
+                    u.receiver = true;
+                }
+            }
+            None => {
+                self.parts(recv);
+                let mut sources = vec![];
+                self.cx.receiver_sources(recv, &mut sources);
+                self.push_sources(start, sources, access, self.cx.span(recv), true);
+            }
         }
     }
 
@@ -367,13 +626,21 @@ impl<'c, 'a> Uses<'c, 'a> {
             ExprKind::Deref(a) | ExprKind::Field(a, _) | ExprKind::TupleField(a, _, _) => {
                 self.transient(|u| u.place(*a, Access::Read))
             }
-            ExprKind::Unary(_, a) => self.transient(|u| u.value(*a)),
-            ExprKind::Binary(_, a, b) => self.transient(|u| {
-                u.value(*a);
-                u.value(*b);
+            ExprKind::Index(a, index) => self.transient(|u| {
+                u.place(*a, Access::Read);
+                u.value(*index);
             }),
-            ExprKind::Assign(_, lhs, rhs) => self.transient(|u| {
-                u.value(*rhs);
+            ExprKind::Unary(_, a) | ExprKind::Try(a) => self.transient(|u| u.value(*a)),
+            ExprKind::Binary(_, a, b) => self.transient(|u| {
+                u.operand(*a);
+                u.operand(*b);
+            }),
+            ExprKind::Assign(op, lhs, rhs) => self.transient(|u| {
+                if op.is_some() {
+                    u.operand(*rhs);
+                } else {
+                    u.value(*rhs);
+                }
                 u.place(*lhs, Access::Assign);
             }),
             ExprKind::Call(callee, args) => {
@@ -394,7 +661,7 @@ impl<'c, 'a> Uses<'c, 'a> {
                     u.value(a);
                 }
             }),
-            ExprKind::Tuple(elems) => self.transient(|u| {
+            ExprKind::Tuple(elems) | ExprKind::VecLit(elems) => self.transient(|u| {
                 for &el in elems {
                     u.value(el);
                 }
@@ -425,6 +692,18 @@ impl<'c, 'a> Uses<'c, 'a> {
                     u.block(body);
                 });
             }
+            ExprKind::For(_, target, body) => self.transient(|u| {
+                match *target {
+                    ForTarget::Range(lo, hi) => {
+                        u.value(lo);
+                        u.value(hi);
+                    }
+                    // `&v` borrows `v`; a reference lends its pointee.
+                    // The loop variable never moves an element out.
+                    ForTarget::Expr(t) => u.scrutinee(t, &[]),
+                }
+                u.block(body);
+            }),
             ExprKind::Match(scrut, arms) => {
                 let pats: Vec<PatId> = arms.iter().map(|a| a.pat).collect();
                 self.match_scrutinee(e, *scrut, &pats);
@@ -450,25 +729,47 @@ impl<'c, 'a> Uses<'c, 'a> {
 
     /// The receiver of the method call `call`, as the method takes it.
     fn method_receiver(&mut self, call: ExprId, recv: ExprId) {
-        let ExprKind::MethodCall(_, name, _) = &self.cx.m.expr(call).kind else {
-            unreachable!("method_receiver is called on method calls")
-        };
-        let name = name.sym;
+        debug_assert!(matches!(
+            self.cx.m.expr(call).kind,
+            ExprKind::MethodCall(..)
+        ));
         match self.cx.t.method.get(&call).copied() {
             Some(MethodRes::Method(id)) => match self.cx.t.fn_info(id).receiver {
-                Some(ReceiverKind::Ref) => self.receiver(recv, Access::Shared, name),
-                Some(ReceiverKind::RefMut) => self.receiver(recv, Access::Mut, name),
+                Some(ReceiverKind::Ref) => self.receiver(recv, Access::Shared),
+                Some(ReceiverKind::RefMut) => self.receiver(recv, Access::Mut),
                 _ => self.value(recv),
             },
-            Some(MethodRes::Clone) => self.receiver(recv, Access::Shared, name),
-            Some(MethodRes::Cast(_)) => self.value(recv),
+            Some(MethodRes::Clone | MethodRes::IsVariant(_)) => self.receiver(recv, Access::Shared),
+            Some(MethodRes::String(m)) => {
+                let access = match m.receiver() {
+                    ReceiverKind::RefMut => Access::Mut,
+                    _ => Access::Shared,
+                };
+                self.receiver(recv, access)
+            }
+            Some(MethodRes::Vec(m)) => {
+                let access = match m.receiver() {
+                    ReceiverKind::RefMut => Access::Mut,
+                    _ => Access::Shared,
+                };
+                self.receiver(recv, access)
+            }
+            Some(
+                MethodRes::Cast(_)
+                | MethodRes::Unwrap
+                | MethodRes::UnwrapOr
+                | MethodRes::VariantToOption(_),
+            ) => self.value(recv),
             // The receiver is a type name or `std.mem`.
             Some(
                 MethodRes::Assoc(_)
                 | MethodRes::BoxNew
                 | MethodRes::BoxInner
                 | MethodRes::MemSwap
-                | MethodRes::MemReplace,
+                | MethodRes::MemReplace
+                | MethodRes::MemTake
+                | MethodRes::StringNew
+                | MethodRes::VecNew,
             )
             | None => {}
         }
@@ -505,11 +806,14 @@ impl Checker<'_> {
             | ExprKind::Deref(a)
             | ExprKind::Field(a, _)
             | ExprKind::TupleField(a, _, _)
-            | ExprKind::Unary(_, a) => self.breaks_with_ref(*a),
-            ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) => any(&[*a, *b]),
+            | ExprKind::Unary(_, a)
+            | ExprKind::Try(a) => self.breaks_with_ref(*a),
+            ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) | ExprKind::Index(a, b) => {
+                any(&[*a, *b])
+            }
             ExprKind::Call(callee, args) => self.breaks_with_ref(*callee) || any(args),
             ExprKind::MethodCall(recv, _, args) => self.breaks_with_ref(*recv) || any(args),
-            ExprKind::Tuple(elems) => any(elems),
+            ExprKind::Tuple(elems) | ExprKind::VecLit(elems) => any(elems),
             ExprKind::StructLit(_, fields) => fields.iter().any(|f| self.breaks_with_ref(f.value)),
             ExprKind::If(cond, then, els) => {
                 self.breaks_with_ref(*cond)
@@ -531,6 +835,8 @@ impl Checker<'_> {
             // A `break` in a loop body leaves that loop only.
             ExprKind::While(cond, _) => self.breaks_with_ref(*cond),
             ExprKind::WhileLet(_, scrut, _) => self.breaks_with_ref(*scrut),
+            ExprKind::For(_, ForTarget::Range(lo, hi), _) => any(&[*lo, *hi]),
+            ExprKind::For(_, ForTarget::Expr(t), _) => self.breaks_with_ref(*t),
             ExprKind::Loop(_) => false,
             ExprKind::Block(b) => block(b),
         }
@@ -540,25 +846,23 @@ impl Checker<'_> {
     /// `println` or `eprintln`, whose arguments are only borrowed.
     fn prints(&self, e: ExprId, callee: ExprId) -> bool {
         !self.t.variant.contains_key(&e)
-            && matches!(
-                self.t.res.get(&callee),
-                Some(Res::Builtin(
-                    Builtin::Print | Builtin::Println | Builtin::Eprintln
-                ))
-            )
+            && matches!(self.t.res.get(&callee), Some(Res::Builtin(b)) if b.prints())
     }
 }
 
-/// A place that the bindings of a match arm borrow from.
+/// A place that the bindings of a match arm, or a `for` loop variable,
+/// borrow from.
 struct Held {
-    path: Path,
+    /// The places the scrutinee or the vector may be (more than one for
+    /// a reference that comes out of a branch), with their text as
+    /// written: `p`, `*r`.
+    sources: Vec<Source>,
     mutable: bool,
-    /// The scrutinee's place as written: `p`, `*r`.
-    text: String,
-    /// The binding that holds the borrow, and its name.
+    /// The binding that holds the borrow (for a loop, its pattern), and
+    /// how messages name it: `` `x` `` or `` the loop variable `x` ``.
     binding: Span,
-    binding_name: String,
-    /// `match`, `if let` or `while let`.
+    holder: String,
+    /// `match`, `if let`, `while let` or `for`.
     construct: &'static str,
 }
 
@@ -597,8 +901,21 @@ impl AliasCheck<'_, '_> {
             | ExprKind::Deref(a)
             | ExprKind::Field(a, _)
             | ExprKind::TupleField(a, _, _)
-            | ExprKind::Unary(_, a) => self.expr(*a),
-            ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) => {
+            | ExprKind::Unary(_, a)
+            | ExprKind::Try(a) => self.expr(*a),
+            ExprKind::Binary(op, a, b) => {
+                self.binary(*op, *a, *b);
+                self.expr(*a);
+                self.expr(*b);
+            }
+            ExprKind::Assign(op, a, b) => {
+                if let Some(op) = op {
+                    self.compound_assign(*op, *a, *b);
+                }
+                self.expr(*a);
+                self.expr(*b);
+            }
+            ExprKind::Index(a, b) => {
                 self.expr(*a);
                 self.expr(*b);
             }
@@ -615,7 +932,7 @@ impl AliasCheck<'_, '_> {
                     self.expr(a);
                 }
             }
-            ExprKind::Tuple(elems) => {
+            ExprKind::Tuple(elems) | ExprKind::VecLit(elems) => {
                 for &el in elems {
                     self.expr(el);
                 }
@@ -653,6 +970,23 @@ impl AliasCheck<'_, '_> {
                 }
                 self.block(body);
             }
+            ExprKind::For(pat, target, body) => {
+                match *target {
+                    ForTarget::Range(lo, hi) => {
+                        self.expr(lo);
+                        self.expr(hi);
+                    }
+                    ForTarget::Expr(t) => {
+                        self.expr(t);
+                        if let Some(held) = self.loop_held(t, *pat) {
+                            let mut uses = Uses::new(self.cx);
+                            uses.block(body);
+                            self.check_arm(&held, uses.out);
+                        }
+                    }
+                }
+                self.block(body);
+            }
             ExprKind::Match(scrut, arms) => {
                 self.expr(*scrut);
                 let matched = self.matched_place(*scrut);
@@ -664,18 +998,18 @@ impl AliasCheck<'_, '_> {
                         let mut uses = Uses::new(self.cx);
                         uses.value(g);
                         guard_uses = uses.out;
-                        if let Some((path, text)) = &matched {
-                            guard_uses.retain(|u| {
-                                let changes =
-                                    matches!(u.access, Access::Move | Access::Assign | Access::Mut);
-                                if changes && u.path.overlaps(path) {
-                                    self.errors.push(guard_conflict(self.cx, *scrut, text, u));
+                        guard_uses.retain(|u| {
+                            let changes =
+                                matches!(u.access, Access::Move | Access::Assign | Access::Mut);
+                            match matched.iter().find(|s| changes && u.path.overlaps(&s.path)) {
+                                Some(s) => {
+                                    self.errors
+                                        .push(guard_conflict(self.cx, *scrut, &s.text, u));
                                     false
-                                } else {
-                                    true
                                 }
-                            });
-                        }
+                                None => true,
+                            }
+                        });
                     }
                     if let Some(held) = self.held(*scrut, arm.pat, "match") {
                         let mut uses = Uses::new(self.cx);
@@ -702,17 +1036,20 @@ impl AliasCheck<'_, '_> {
         }
     }
 
-    /// The place a `match` looks at, and its text: `x` for `match &x`
-    /// and `match x`, `*r` for a reference `r`. None for a temporary.
-    fn matched_place(&self, scrut: ExprId) -> Option<(Path, String)> {
+    /// The places a `match` may look at: `x` for `match &x` and
+    /// `match x`, `*r` for a reference `r` (and every place a reference
+    /// that comes out of a block or branch may point to). Empty for a
+    /// temporary.
+    fn matched_place(&self, scrut: ExprId) -> Vec<Source> {
+        let mut sources = vec![];
         match self.cx.m.expr(scrut).kind {
-            ExprKind::Ref(_, a) => Some((self.cx.path_of(a)?, self.cx.place_text(a))),
-            _ if self.cx.t.tcx.pointee(self.cx.t.ty(scrut)).is_some() => Some((
-                self.cx.path_of(scrut)?.deref(1),
-                format!("*{}", self.cx.place_text(scrut)),
-            )),
-            _ => Some((self.cx.path_of(scrut)?, self.cx.place_text(scrut))),
+            ExprKind::Ref(_, a) => self.cx.place_sources(a, &mut sources),
+            _ if self.cx.t.tcx.pointee(self.cx.t.ty(scrut)).is_some() => {
+                self.cx.ref_sources(scrut, &mut sources)
+            }
+            _ => self.cx.place_sources(scrut, &mut sources),
         }
+        sources
     }
 
     // ----- E0303 ---------------------------------------------------------
@@ -750,14 +1087,19 @@ impl AliasCheck<'_, '_> {
         let mut callee = self.cx.name(name.sym).to_string();
         let mut per_arg = vec![];
         match self.cx.t.method.get(&e).copied() {
-            Some(MethodRes::Method(_)) => {
+            Some(
+                MethodRes::Method(_)
+                | MethodRes::UnwrapOr
+                | MethodRes::String(_)
+                | MethodRes::Vec(_),
+            ) => {
                 // The receiver is the first argument.
                 let mut uses = Uses::new(self.cx);
                 uses.method_receiver(e, recv);
                 per_arg.push(uses.out);
             }
             Some(MethodRes::Assoc(_)) => {}
-            Some(MethodRes::MemSwap | MethodRes::MemReplace) => {
+            Some(MethodRes::MemSwap | MethodRes::MemReplace | MethodRes::MemTake) => {
                 callee = format!("std.mem.{callee}");
             }
             // Casts and `.clone()` take no arguments, and variant
@@ -770,6 +1112,41 @@ impl AliasCheck<'_, '_> {
             per_arg.push(uses.out);
         }
         self.check_call(&callee, per_arg);
+    }
+
+    /// `a op b` on strings borrows both operands until the result is
+    /// made, like the arguments of a call: neither may be changed while
+    /// the other is evaluated (`s + { s = t; u }`).
+    fn binary(&mut self, op: BinOp, a: ExprId, b: ExprId) {
+        if self.cx.t.tcx.is_copy(self.cx.t.ty(a)) {
+            return;
+        }
+        let per_arg = [a, b]
+            .iter()
+            .map(|&x| {
+                let mut uses = Uses::new(self.cx);
+                uses.operand(x);
+                uses.out
+            })
+            .collect();
+        self.check_call(op.as_str(), per_arg);
+    }
+
+    /// `a op= b` on strings borrows `a` mutably, as the receiver of a
+    /// `&mut self` method would be, while `b` is evaluated: the address
+    /// of `a` is taken first. Like such a receiver, the borrow is
+    /// two-phase, so `b` may read `a` (`s += s`) but not change it, or
+    /// the vector or box that holds it.
+    fn compound_assign(&mut self, op: BinOp, a: ExprId, b: ExprId) {
+        if self.cx.t.tcx.is_copy(self.cx.t.ty(a)) {
+            return;
+        }
+        let mut lhs = Uses::new(self.cx);
+        lhs.receiver(a, Access::Mut);
+        let mut rhs = Uses::new(self.cx);
+        rhs.lasting = false;
+        rhs.operand(b);
+        self.check_call(&format!("{}=", op.as_str()), vec![lhs.out, rhs.out]);
     }
 
     /// Reports the first pair of conflicting accesses made by different
@@ -796,25 +1173,66 @@ impl AliasCheck<'_, '_> {
     /// binds a reference.
     fn held(&self, scrut: ExprId, pat: PatId, construct: &'static str) -> Option<Held> {
         let binding = self.cx.ref_binding(pat)?;
-        let (path, mutable, text) = match self.cx.m.expr(scrut).kind {
-            ExprKind::Ref(mutable, a) => (self.cx.path_of(a)?, mutable, self.cx.place_text(a)),
+        let mut sources = vec![];
+        let mutable = match self.cx.m.expr(scrut).kind {
+            ExprKind::Ref(mutable, a) => {
+                self.cx.place_sources(a, &mut sources);
+                mutable
+            }
             _ => {
                 let (_, mutable) = self.cx.t.tcx.pointee(self.cx.t.ty(scrut))?;
-                let path = self.cx.path_of(scrut)?.deref(1);
-                (path, mutable, format!("*{}", self.cx.place_text(scrut)))
+                self.cx.ref_sources(scrut, &mut sources);
+                mutable
             }
         };
-        let binding_name = match &self.cx.m.pat(binding).kind {
-            PatKind::Binding(name) => self.cx.name(name.sym).to_string(),
+        if sources.is_empty() {
+            return None;
+        }
+        let holder = match &self.cx.m.pat(binding).kind {
+            PatKind::Binding(name) => format!("`{}`", self.cx.name(name.sym)),
             _ => unreachable!("ref_binding returns bindings"),
         };
         Some(Held {
-            path,
+            sources,
             mutable,
-            text,
             binding: self.cx.m.pat(binding).span,
-            binding_name,
+            holder,
             construct,
+        })
+    }
+
+    /// The vector that a `for` loop over `target`, with loop variable
+    /// pattern `pat`, borrows for its whole body, if it is a place: `v`
+    /// for `&v` and `&mut v`, `*r` for a reference `r`. Unlike a match
+    /// arm, the loop holds the borrow even if `pat` binds nothing: the
+    /// loop reads the vector's elements while it runs.
+    fn loop_held(&self, target: ExprId, pat: PatId) -> Option<Held> {
+        let tcx = &self.cx.t.tcx;
+        let ty = self.cx.t.ty(target);
+        tcx.pointee(ty)?;
+        tcx.vec_elem(tcx.auto_deref(ty))?;
+        let mutable = tcx.deref_mutability(ty) == Some(true);
+        let mut sources = vec![];
+        match self.cx.m.expr(target).kind {
+            ExprKind::Ref(_, a) => self.cx.place_sources(a, &mut sources),
+            _ => self.cx.ref_sources(target, &mut sources),
+        }
+        // A reference to a temporary (`&s.chars()`) borrows no variable.
+        if sources.is_empty() {
+            return None;
+        }
+        let holder = match &self.cx.m.pat(pat).kind {
+            PatKind::Binding(name) => {
+                format!("the loop variable `{}`", self.cx.name(name.sym))
+            }
+            _ => "the loop variable".to_string(),
+        };
+        Some(Held {
+            sources,
+            mutable,
+            binding: self.cx.m.pat(pat).span,
+            holder,
+            construct: "for",
         })
     }
 
@@ -827,9 +1245,11 @@ impl AliasCheck<'_, '_> {
                 Access::Shared => held.mutable,
                 Access::Read => false,
             };
-            if conflict && u.path.overlaps(&held.path) {
-                let d = arm_conflict(held, &u);
-                self.errors.push(d);
+            if !conflict {
+                continue;
+            }
+            if let Some(s) = held.sources.iter().find(|s| u.path.overlaps(&s.path)) {
+                self.errors.push(arm_conflict(held, &s.text, &u));
             }
         }
     }
@@ -849,7 +1269,7 @@ fn call_conflicts(a: &Use, b: &Use) -> bool {
     use Access::*;
     match (a.lasting, b.lasting) {
         (true, true) => a.access.conflicts(b.access),
-        (true, false) if a.receiver.is_some() && a.access == Mut => {
+        (true, false) if a.receiver && a.access == Mut => {
             matches!(b.access, Mut | Move | Assign)
         }
         (true, false) => a.access.conflicts(b.access),
@@ -870,7 +1290,13 @@ fn kind(access: Access) -> &'static str {
 /// a call to `callee`. The primary label is on the later one, `b`.
 fn call_conflict(callee: &str, a: &Use, b: &Use) -> Diagnostic {
     let (at, bt) = (&a.text, &b.text);
-    let same_call = "in the same call";
+    // `a += b` is checked as a call to `+=` with `a` as its receiver.
+    let compound = callee.ends_with('=') && !matches!(callee, "==" | "!=");
+    let same_call = if compound {
+        format!("in the same `{callee}`")
+    } else {
+        "in the same call".to_string()
+    };
     let (msg, label) = match (a.access, b.access) {
         (Access::Move, _) => (
             format!("cannot borrow `{bt}` after `{at}` is moved {same_call}"),
@@ -903,18 +1329,31 @@ fn call_conflict(callee: &str, a: &Use, b: &Use) -> Diagnostic {
     };
     let first_label = match (a.access, a.receiver) {
         (Access::Move, _) => format!("`{at}` is moved here"),
-        (_, Some(_)) => format!("`{callee}` borrows `{at}` as {} for `self`", kind(a.access)),
-        (Access::Mut, None) if b.access == Access::Mut && at == bt => {
+        (_, true) if compound => format!(
+            "`{callee}` borrows `{at}` as {} while the right side is evaluated",
+            kind(a.access)
+        ),
+        (_, true) => format!("`{callee}` borrows `{at}` as {} for `self`", kind(a.access)),
+        (Access::Mut, false) if b.access == Access::Mut && at == bt => {
             "first mutable borrow here".to_string()
         }
         _ => format!("{} borrow of `{at}` here", kind(a.access)),
     };
     let d = Diagnostic::error("E0303", msg)
         .primary(b.span, label)
-        .secondary(a.span, first_label)
-        .note(format!(
-            "the borrows passed to `{callee}` last until it returns"
-        ));
+        .secondary(a.span, first_label);
+    if compound && a.receiver {
+        return d
+            .note(format!(
+                "`{callee}` changes its left side after the right side is evaluated, so the right side may read it but not change it, nor the vector or box that holds it"
+            ))
+            .hint(format!(
+                "compute the right side into a variable first: `let x = ...`, then `{at} {callee} x`"
+            ));
+    }
+    let d = d.note(format!(
+        "the borrows passed to `{callee}` last until it returns"
+    ));
     match call_hint(a, b) {
         Some(h) => d.hint(h),
         None => d,
@@ -924,11 +1363,18 @@ fn call_conflict(callee: &str, a: &Use, b: &Use) -> Diagnostic {
 /// The hint for an E0303 conflict, if there is a mechanical fix.
 fn call_hint(a: &Use, b: &Use) -> Option<String> {
     let (at, bt) = (&a.text, &b.text);
+    let elems = [a, b].iter().all(|u| u.path.steps.contains(&Step::Elem));
+    if elems && a.access != Access::Move {
+        return Some(
+            "an index is only known when the program runs, so two elements of one vector count as the same place: use them in separate calls, or exchange them with the vector's `swap(i, j)`"
+                .to_string(),
+        );
+    }
     // `.clone()` sees through references: `*r` is copied as `r.clone()`.
     let copy = |t: &str| format!("{}.clone()", t.strip_prefix('*').unwrap_or(t));
     match (a.access, b.access) {
         (Access::Move, _) => Some(format!("move a copy instead: `{}`", copy(at))),
-        (Access::Mut, Access::Mut) if a.receiver.is_some() => None,
+        (Access::Mut, Access::Mut) if a.receiver => None,
         (Access::Mut, Access::Mut) if a.path == b.path => at
             .strip_prefix('*')
             .map(|r| format!("`{r}` is a `&mut` reference: it can be passed only once per call")),
@@ -973,9 +1419,10 @@ fn guard_conflict(cx: &Checker<'_>, scrut: ExprId, text: &str, u: &Use) -> Diagn
             "mutable borrow here".to_string(),
         ),
     };
-    let label = match u.receiver {
-        Some(_) => format!("{label}, for `self`"),
-        None => label,
+    let label = if u.receiver {
+        format!("{label}, for `self`")
+    } else {
+        label
     };
     Diagnostic::error("E0308", msg)
         .primary(u.span, label)
@@ -984,34 +1431,37 @@ fn guard_conflict(cx: &Checker<'_>, scrut: ExprId, text: &str, u: &Use) -> Diagn
         .hint("make the change in the arm's body, or before the `match`")
 }
 
-/// E0304 for the access `u` inside an arm that borrows `held`.
-fn arm_conflict(held: &Held, u: &Use) -> Diagnostic {
-    let (ut, b, c) = (&u.text, &held.binding_name, held.construct);
+/// E0304 for the access `u` inside an arm or a loop body that borrows
+/// `held`.
+fn arm_conflict(held: &Held, text: &str, u: &Use) -> Diagnostic {
+    let (ut, b, c) = (&u.text, &held.holder, held.construct);
     let (msg, label) = match u.access {
         Access::Move => (
-            format!("cannot move out of `{ut}` while `{b}` borrows it"),
+            format!("cannot move out of `{ut}` while {b} borrows it"),
             format!("`{ut}` is moved here"),
         ),
         Access::Assign => (
-            format!("cannot assign to `{ut}` while `{b}` borrows it"),
+            format!("cannot assign to `{ut}` while {b} borrows it"),
             format!("`{ut}` is assigned here"),
         ),
         Access::Mut => (
-            format!("cannot borrow `{ut}` as mutable while `{b}` borrows it"),
+            format!("cannot borrow `{ut}` as mutable while {b} borrows it"),
             "mutable borrow here".to_string(),
         ),
         Access::Shared | Access::Read => (
-            format!("cannot borrow `{ut}` while `{b}` borrows it as mutable"),
+            format!("cannot borrow `{ut}` while {b} borrows it as mutable"),
             "shared borrow here".to_string(),
         ),
     };
-    let label = match u.receiver {
-        Some(_) => format!("{label}, for `self`"),
-        None => label,
+    let label = if u.receiver {
+        format!("{label}, for `self`")
+    } else {
+        label
     };
     let scope = match c {
         "match" => "the arm",
         "if let" => "the block",
+        "for" => "the loop",
         _ => "the loop body",
     };
     let how = if held.mutable {
@@ -1019,29 +1469,52 @@ fn arm_conflict(held: &Held, u: &Use) -> Diagnostic {
     } else {
         "borrows"
     };
-    let borrows = format!("`{b}` {how} from `{}` until the end of {scope}", held.text);
-    let hint = match u.access {
-        Access::Move if held.mutable => format!("move it after the `{c}`"),
-        Access::Move => format!(
-            "move it after the `{c}`, or move a copy: `{}.clone()`",
-            ut.strip_prefix('*').unwrap_or(ut)
-        ),
-        Access::Mut | Access::Assign if held.mutable => {
-            format!("change it through the bindings, or after the `{c}`")
-        }
-        Access::Mut | Access::Assign => format!(
-            "do this after the `{c}`, or match on a `&mut` reference and change the value through the bindings"
-        ),
-        Access::Shared | Access::Read => {
-            format!("read it through the bindings, or after the `{c}`")
-        }
+    let borrows = format!("{b} {how} from `{}` until the end of {scope}", text);
+    let copy = ut.strip_prefix('*').unwrap_or(ut);
+    let (note, hint) = if c == "for" {
+        let note = format!(
+            "the loop variable is a reference to each element of `{}` in turn, so the loop borrows all of it",
+            text
+        );
+        let hint = match u.access {
+            Access::Move if held.mutable => "move it after the loop".to_string(),
+            Access::Move => format!("move it after the loop, or move a copy: `{copy}.clone()`"),
+            Access::Mut | Access::Assign if held.mutable => {
+                "change the elements through the loop variable, or make the change after the loop"
+                    .to_string()
+            }
+            Access::Mut | Access::Assign => {
+                "make the change after the loop, or loop over a `&mut` reference and change the elements through the loop variable"
+                    .to_string()
+            }
+            Access::Shared | Access::Read => {
+                "use the loop variable, or read what you need before or after the loop".to_string()
+            }
+        };
+        (note, hint)
+    } else {
+        let note = format!(
+            "matching on a reference makes the bindings borrow from `{}`",
+            text
+        );
+        let hint = match u.access {
+            Access::Move if held.mutable => format!("move it after the `{c}`"),
+            Access::Move => format!("move it after the `{c}`, or move a copy: `{copy}.clone()`"),
+            Access::Mut | Access::Assign if held.mutable => {
+                format!("change it through the bindings, or after the `{c}`")
+            }
+            Access::Mut | Access::Assign => format!(
+                "do this after the `{c}`, or match on a `&mut` reference and change the value through the bindings"
+            ),
+            Access::Shared | Access::Read => {
+                format!("read it through the bindings, or after the `{c}`")
+            }
+        };
+        (note, hint)
     };
     Diagnostic::error("E0304", msg)
         .primary(u.span, label)
         .secondary(held.binding, borrows)
-        .note(format!(
-            "matching on a reference makes the bindings borrow from `{}`",
-            held.text
-        ))
+        .note(note)
         .hint(hint)
 }

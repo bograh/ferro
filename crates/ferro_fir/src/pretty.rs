@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use crate::fir::*;
 
-/// `_3`, `_3.1.0`.
+/// `_3`, `_3.1.0`, `_3[_4]`.
 pub fn place(p: &Place) -> String {
     let mut out = format!("_{}", p.local.0);
     for proj in &p.proj {
@@ -15,6 +15,9 @@ pub fn place(p: &Place) -> String {
             Proj::Deref => out = format!("(*{out})"),
             Proj::VariantField { variant, field } => {
                 let _ = write!(out, ".v{variant}.{field}");
+            }
+            Proj::Index(l) => {
+                let _ = write!(out, "[_{}]", l.0);
             }
         }
     }
@@ -60,6 +63,11 @@ fn rvalue(m: &FirModule, rv: &Rvalue) -> String {
         Rvalue::Clone(p) => format!("clone({})", place(p)),
         Rvalue::BoxNew(op) => format!("box_new({})", operand(op)),
         Rvalue::BoxInner(op) => format!("box_inner({})", operand(op)),
+        Rvalue::Str(text) => format!("{text:?}"),
+        Rvalue::Vec(ty, ops) => {
+            let ops: Vec<String> = ops.iter().map(operand).collect();
+            format!("{} [{}]", m.tcx.display(*ty), ops.join(", "))
+        }
         Rvalue::Use(op) => operand(op),
         Rvalue::Binary(op, a, b) => format!("{} {} {}", operand(a), op.as_str(), operand(b)),
         Rvalue::Unary(op, a) => format!("{}{}", op.as_str(), operand(a)),
@@ -139,6 +147,11 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
                     Callee::Panic { message } => format!("panic[{message:?}]"),
                     Callee::MemSwap => "std.mem.swap".to_string(),
                     Callee::MemReplace => "std.mem.replace".to_string(),
+                    Callee::MemTake => "std.mem.take".to_string(),
+                    Callee::String(sm) => format!("String.{}", sm.name()),
+                    Callee::Vec(vm) => format!("Vec.{}", vm.name()),
+                    Callee::ReadLine => "read_line".to_string(),
+                    Callee::ReadFile => "read_file".to_string(),
                 };
                 let target = target.map(|t| format!(" -> bb{}", t.0)).unwrap_or_default();
                 format!("{} = {}({}){}", place(dest), name, args.join(", "), target)
@@ -626,6 +639,339 @@ fn f(_1: &mut Box[i64], _2: Box[i64]) -> i64 {
 }
 ";
         assert_eq!(pretty_fn(&m, &m.fns[1]), expected);
+    }
+
+    #[test]
+    fn question_mark_returns_early() {
+        // The operand is moved into a temporary and tested. On `Some`, the
+        // value is read out and the temporary consumed; on `None`, the
+        // function returns `None`.
+        let got = pretty(
+            "fn f(o: Option[int]) -> Option[int] {\n  let x = o?\n  Some(x + 1)\n}\nfn main() {}",
+            0,
+        );
+        let expected = "\
+fn f(_1: Option[i64]) -> Option[i64] {
+    let _2: i64 // x
+    let _3: Option[i64]
+    let _4: u32
+    let _5: bool
+    let _6: i64
+    let _7: i64
+  bb0:
+    _3 = move _1
+    _4 = discriminant(_3)
+    _5 = _4 == 1
+    branch _5 -> bb1, bb2
+  bb1:
+    _2 = _3.v1.0
+    consume _3
+    _7 = _2
+    _6 = _7 + 1
+    _0 = Option[i64].Some(_6)
+    return
+  bb2:
+    _0 = Option[i64].None
+    consume _3
+    return
+}
+";
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn option_methods() {
+        // `is_ok` borrows the receiver; `unwrap_or` moves both values in
+        // and drops the one it doesn't return.
+        let got = pretty(
+            "fn f(r: &Result[int, bool]) -> bool { r.is_ok() }\nfn g(o: Option[Box[int]], d: Box[int]) -> Box[int] { o.unwrap_or(d) }\nfn main() {}",
+            1,
+        );
+        let expected = "\
+fn g(_1: Option[Box[i64]], _2: Box[i64]) -> Box[i64] {
+    let _3: Option[Box[i64]]
+    let _4: Box[i64]
+    let _5: u32
+    let _6: bool
+  bb0:
+    _3 = move _1
+    _4 = move _2
+    _5 = discriminant(_3)
+    _6 = _5 == 1
+    branch _6 -> bb1, bb2
+  bb1:
+    _0 = _3.v1.0
+    consume _3
+    drop _4
+    goto bb3
+  bb2:
+    drop _3
+    _0 = move _4
+    goto bb3
+  bb3:
+    drop _4
+    drop _3
+    drop _2
+    drop _1
+    return
+}
+";
+        assert_eq!(got, expected);
+        let got = pretty(
+            "fn f(r: &Result[int, bool]) -> bool { r.is_ok() }\nfn main() {}",
+            0,
+        );
+        assert!(
+            got.contains("_2 = discriminant((*_1))\n    _0 = _2 == 0\n"),
+            "{got}"
+        );
+    }
+
+    #[test]
+    fn strings() {
+        // Literals make new strings. Methods and `+=` are runtime calls
+        // with the receiver borrowed; `+` and `==` read their operands
+        // where they are, so `t` isn't moved.
+        let got = pretty(
+            "fn f(s: &mut String, t: String) -> bool {\n  s.push('a')\n  *s += t\n  let u = \"hi\" + t\n  u.len() > 1 && u == \"x\"\n}\nfn main() {}",
+            0,
+        );
+        let expected = "\
+fn f(_1: &mut String, _2: String) -> bool {
+    let _3: ()
+    let _4: ()
+    let _5: &mut String
+    let _6: &String
+    let _7: ()
+    let _8: String // u
+    let _9: String
+    let _10: bool
+    let _11: i64
+    let _12: &String
+    let _13: String
+  bb0:
+    _3 = String.push(_1, 'a') -> bb1
+  bb1:
+    _5 = &mut (*_1)
+    _6 = &_2
+    _7 = String.push_str(_5, _6) -> bb2
+  bb2:
+    _4 = ()
+    _9 = \"hi\"
+    _8 = _9 + _2
+    drop _9
+    _12 = &_8
+    _11 = String.len(_12) -> bb3
+  bb3:
+    _10 = _11 > 1
+    branch _10 -> bb4, bb5
+  bb4:
+    _13 = \"x\"
+    _0 = _8 == _13
+    drop _13
+    goto bb6
+  bb5:
+    _0 = false
+    goto bb6
+  bb6:
+    drop _8
+    drop _2
+    return
+}
+";
+        assert_eq!(got, expected);
+        // `std.mem.take` is a call, like `std.mem.replace`.
+        let got = pretty(
+            "fn g(o: &mut Option[String]) -> Option[String] { std.mem.take(o) }\nfn main() {}",
+            0,
+        );
+        assert!(got.contains("_0 = std.mem.take(_1) -> bb1\n"), "{got}");
+    }
+
+    #[test]
+    fn vectors() {
+        // `v[i]` is a place with an `Index` projection; its index is a
+        // temporary. A Copy element used as an operand is read into a
+        // temporary of its own; assigning to an element drops the old one.
+        let got = pretty(
+            "fn f(v: &mut Vec[String], n: Vec[int], i: int) -> int {\n  v[i] = \"x\"\n  v.push(\"y\")\n  n[0] + n[i + 1]\n}\nfn main() {}",
+            0,
+        );
+        let expected = "\
+fn f(_1: &mut Vec[String], _2: Vec[i64], _3: i64) -> i64 {
+    let _4: ()
+    let _5: i64
+    let _6: String
+    let _7: ()
+    let _8: String
+    let _9: i64
+    let _10: i64
+    let _11: i64
+    let _12: i64
+    let _13: i64
+  bb0:
+    _5 = _3
+    _6 = \"x\"
+    drop (*_1)[_5]
+    (*_1)[_5] = move _6
+    _4 = ()
+    drop _6
+    _8 = \"y\"
+    _7 = Vec.push(_1, move _8) -> bb1
+  bb1:
+    drop _8
+    _9 = 0
+    _10 = _2[_9]
+    _12 = _3
+    _11 = _12 + 1
+    _13 = _2[_11]
+    _0 = _10 + _13
+    drop _2
+    return
+}
+";
+        assert_eq!(got, expected);
+        // Literals and `Vec.new()` build vectors; methods are calls.
+        let got = pretty(
+            "fn g() -> Option[int] {\n  var v: Vec[int] = Vec.new()\n  v = vec[1, 2]\n  v.pop()\n}\nfn main() {}",
+            0,
+        );
+        let expected = "\
+fn g() -> Option[i64] {
+    let _1: Vec[i64] // v
+    let _2: ()
+    let _3: Vec[i64]
+    let _4: &mut Vec[i64]
+  bb0:
+    _1 = Vec[i64] []
+    _3 = Vec[i64] [1, 2]
+    drop _1
+    _1 = move _3
+    _2 = ()
+    drop _3
+    _4 = &mut _1
+    _0 = Vec.pop(_4) -> bb1
+  bb1:
+    drop _1
+    return
+}
+";
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn for_loops() {
+        // A range: the bounds are computed once; the counter is stepped
+        // right after the loop variable is bound, while it is below the
+        // end, so it never overflows.
+        let got = pretty(
+            "fn f(n: u8) { for i in 1..n { g(i) } }\nfn g(i: u8) {}\nfn main() {}",
+            0,
+        );
+        let expected = "\
+fn f(_1: u8) -> () {
+    let _2: u8
+    let _3: u8
+    let _4: bool
+    let _5: u8 // i
+    let _6: ()
+  bb0:
+    _2 = 1
+    _3 = _1
+    goto bb1
+  bb1:
+    _4 = _2 < _3
+    branch _4 -> bb2, bb3
+  bb2:
+    _5 = _2
+    _2 = _2 + 1
+    _6 = g(_5) -> bb4
+  bb3:
+    _0 = ()
+    return
+  bb4:
+    goto bb1
+}
+";
+        assert_eq!(got, expected);
+        // A vector: the length is read once, and the loop variable is a
+        // reference to the element at the counter. A temporary vector is
+        // dropped after the loop.
+        let got = pretty(
+            "fn f(s: &String) { for c in &mut s.chars() { *c = 'x' } }\nfn main() {}",
+            0,
+        );
+        let expected = "\
+fn f(_1: &String) -> () {
+    let _2: Vec[char]
+    let _3: &Vec[char]
+    let _4: i64
+    let _5: i64
+    let _6: bool
+    let _7: &mut char
+    let _8: &mut char // c
+    let _9: ()
+  bb0:
+    _2 = String.chars(_1) -> bb1
+  bb1:
+    _3 = &_2
+    _4 = Vec.len(_3) -> bb2
+  bb2:
+    _5 = 0
+    goto bb3
+  bb3:
+    _6 = _5 < _4
+    branch _6 -> bb4, bb5
+  bb4:
+    _7 = &mut _2[_5]
+    _8 = _7
+    _5 = _5 + 1
+    (*_8) = 'x'
+    _9 = ()
+    goto bb3
+  bb5:
+    drop _2
+    _0 = ()
+    return
+}
+";
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn input_and_files() {
+        // `read_line` and `read_file` are calls; the path is borrowed.
+        let got = pretty(
+            "fn f(p: String) -> Option[String] {\n  let _ = read_file(&p)\n  read_line()\n}\nfn main() {}",
+            0,
+        );
+        let expected = "\
+fn f(_1: String) -> Option[String] {
+    let _2: Result[String, String]
+    let _3: &String
+  bb0:
+    _3 = &_1
+    _2 = read_file(_3) -> bb1
+  bb1:
+    drop _2
+    _0 = read_line() -> bb2
+  bb2:
+    drop _1
+    return
+}
+";
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn borrow_of_never() {
+        // `&(return 7)` returns before anything is borrowed.
+        let got = pretty(
+            "fn g(x: &int) -> int { *x }\nfn f() -> int { g(&(return 7)) }\nfn main() {}",
+            1,
+        );
+        assert!(!got.contains("= &"), "{got}");
+        assert!(got.contains("_0 = 7\n"), "{got}");
     }
 
     #[test]

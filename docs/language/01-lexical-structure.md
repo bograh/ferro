@@ -61,7 +61,9 @@ else {
 
 String and character escapes: `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\'` and `\u{XXXX}` (1–6 hex digits giving a Unicode scalar value).
 
-Today a string literal can only be used as the format string of `print`/`println`/`eprintln` or as the message of `panic`. The full `String` type is *planned* (Plan 4).
+`vec[a, b]` is a vector literal; see [Vectors](14-vectors.md). `vec` is not a keyword, but `vec` followed by `[` always starts a literal, so a variable named `vec` can't be indexed.
+
+A string literal is a value of type `String`; see [Strings](13-strings.md). The format string of `print`/`println`/`eprintln` and the message of `panic` must be literals.
 
 ## Keywords
 
@@ -70,7 +72,7 @@ fn let var type struct enum impl match if else for in while loop
 break continue return true false self Self
 ```
 
-`for` and `in` are reserved now and will be used by planned features. `mut` is not a keyword: it only appears after `&`, in `&mut T`, `&mut x` and `&mut self`.
+`for` and `in` start a [`for` loop](04-functions-and-control-flow.md#for). `mut` is not a keyword: it only appears after `&`, in `&mut T`, `&mut x` and `&mut self`.
 
 ## Operators and punctuation
 

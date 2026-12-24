@@ -1,0 +1,16 @@
+// Indexing past the end of a vector panics, at the indexing expression.
+fn get(v: &Vec[String], i: int) -> int {
+    v[i].len()
+}
+
+fn main() {
+    let v = vec["a", "bc"]
+    println("{}", get(&v, 1))
+    let n = vec[1, 2, 3]
+    println("{}", n[2] + get(&v, 2))
+}
+
+// expect:
+// 2
+// expect-exit: 101
+// expect-stderr: panic at vec_index_panic.fe:3:5: index out of bounds: the len is 2 but the index is 2

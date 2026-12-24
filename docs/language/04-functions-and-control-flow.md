@@ -37,6 +37,53 @@ while i < 10 {
 }
 ```
 
+## `for`
+
+A `for` loop runs its body once for each value of a range or each element of a vector. The variable after `for` holds the current one; it is a new variable in each iteration, and it can't be assigned to.
+
+### Ranges
+
+`for i in a..b` counts from `a` up to, but not including, `b`:
+
+```ferro
+for i in 0..5 {
+    print("{} ", i)       // 0 1 2 3 4
+}
+for i in -2..1 {
+    print("{} ", i)       // -2 -1 0
+}
+for i in 5..5 {
+    println("never")      // an empty range runs no iteration
+}
+```
+
+- **Types.** The bounds can be any integer type, and both must have the same type (E0202), which is the type of `i`. A number literal takes its type from the other bound: with `n: u8`, `0..n` is a range of `u8`. With two literals, the range is of `int`. A range of anything but integers, such as `0.0..1.0`, is E0239.
+- **Evaluated once.** Both bounds are evaluated before the first iteration, `a` first. Changing a variable used in `b` inside the body doesn't change how many times the loop runs.
+- **No overflow.** A range can end at the largest value of its type: with `lo: u8 = 250`, `for i in lo..255` runs for 250 to 254 and stops. `b` itself is never reached, so `..` can't include the largest value; there is no `a..=b` in `for` loops.
+- **Only in `for`.** `a..b` isn't a value: `let r = 0..10` or `f(0..10)` is E0103. Its bounds are whole expressions, so `0..n + 1` is `0..(n + 1)`. Both bounds are required: `for i in n..` and `for i in ..n` are E0103; to loop without an end, use `loop` or `while`. (`a..=b` is a [range pattern](09-pattern-matching.md#pattern-forms), and only allowed in patterns.)
+
+### Vectors
+
+`for x in &v` loops over the elements of a [vector](14-vectors.md) without moving them: `x` is a `&T` reference to each element in turn. `for x in &mut v` makes `x` a `&mut T`, through which the elements can be changed:
+
+```ferro
+var scores = vec[3, 1, 4]
+for s in &mut scores {
+    *s *= 10
+}
+var total = 0
+for s in &scores {
+    total += *s           // `s` is a `&int`
+}
+println("{} {:?}", total, scores)   // 80 [30, 10, 40]
+```
+
+See [Iterating](14-vectors.md#iterating) in the vectors chapter for the details, and for what the body may do with the vector while the loop runs.
+
+### Patterns
+
+Instead of a variable, a `for` loop can take a pattern that matches every value, as [`let`](09-pattern-matching.md#patterns-in-let) can: `for (name, n) in &pairs` takes each pair apart, and `for _ in 0..3` runs three times without naming the value. A pattern that can fail, such as `for Some(x) in &options`, is E0403.
+
 ## `loop`
 
 `loop` repeats forever until a `break`. A `break` can carry a value, which becomes the value of the `loop`:
@@ -49,11 +96,11 @@ let first_square_over_50 = loop {
 }
 ```
 
-`break value` is only allowed in `loop`, not in `while` (error E0210).
+`break value` is only allowed in `loop`, not in `while` or `for` (error E0210).
 
 ## `break` and `continue`
 
-`break` leaves the innermost loop and `continue` jumps to its next iteration. Using either outside a loop is error E0209.
+`break` leaves the innermost loop and `continue` jumps to its next iteration; in a `for` loop, that is the next value. Using either outside a loop is error E0209.
 
 ## Diverging expressions
 
@@ -71,5 +118,3 @@ let x = if ok { 1 } else { return 0 }
 That includes function arguments: `add(1, return n)` evaluates `1`, then returns `n` without calling `add`. An expression that needs a value of type `!` to finish has type `!` itself, so `Box.new(return 3)` fits where a `Box[int]` is expected.
 
 `match`, `if let` and `while let` are described in [chapter 9](09-pattern-matching.md).
-
-*Planned:* `for` loops over ranges and collections (Plan 4).

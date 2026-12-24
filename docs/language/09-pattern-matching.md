@@ -39,13 +39,15 @@ The value being matched (the *scrutinee*) is evaluated once. Like the condition 
 
 Patterns nest: `Click(Point { x, y: 0 }, _)` matches a `Click` whose point has `y == 0` and binds its `x`.
 
-Float literals can't be used as patterns.
+Float literals can't be used as patterns, and string literals can't either yet (E0101); compare with `==` in a guard: `s if s == "stop" => ...`.
 
 ### Variant names
 
 Inside a pattern, the enum name can be left out: when the matched value's type is an enum, `Circle(r)` means `Shape.Circle(r)`. A bare name such as `Empty` is a unit variant if the enum has a variant by that name, and a new variable otherwise.
 
 When the matched value is an enum, a bare name that is a variant of a *different* enum is an error (E0202) rather than a catch-all variable, since that is almost always a mistake. When the matched value isn't an enum, a bare name is always a new variable, even if some enum has a variant by that name: with `type E enum { a, b }` in scope, `let a = 5` declares a variable `a`.
+
+`Some`, `None`, `Ok` and `Err` are the exception: they always name a variant, never a new variable. Matching a value that isn't an `Option`, a `Result` or an enum with a variant of that name against one of them is E0202 (see [Option and Result](12-option-and-result.md#your-own-variants-with-the-same-names)).
 
 ### Guards
 
@@ -125,7 +127,9 @@ The scrutinee is evaluated again before each iteration. `break` and `continue` w
 
 ## Patterns in `let`
 
-The left side of `let` is a pattern too, but it must match **every** possible value. This is called being *irrefutable*. Examples are `let (a, _) = pair`, `let Point { x, .. } = p`, and a variant of an enum that has only one variant. A pattern that can fail, such as `let Circle(r) = s` or `let 1 = n`, is E0403. Use `if let` or `match` for those. (See [below](#patterns-in-let-exactly) for how this is decided.)
+The left side of `let` is a pattern too, but it must match **every** possible value. This is called being *irrefutable*. Examples are `let (a, _) = pair`, `let Point { x, .. } = p`, and a variant of an enum that has only one variant. A pattern that can fail, such as `let Circle(r) = s` or `let 1 = n`, is E0403. Use `if let` or `match` for those.
+
+The variable of a [`for` loop](04-functions-and-control-flow.md#for) is an irrefutable pattern in the same way: `for (name, n) in &pairs` is fine, and `for Some(x) in &options` is E0403. A loop over a vector matches each element through a reference, as described [below](#matching-through-references). (See [below](#patterns-in-let-exactly) for how this is decided.)
 
 A pattern that binds a struct or an enum by value takes the matched value apart, so the value is moved; see [Patterns and moves](10-ownership.md#patterns-and-moves).
 

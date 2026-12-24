@@ -1,6 +1,6 @@
 # 10. Ownership and references
 
-Ferro manages memory without a garbage collector, the way Rust does: every value has one owner, and other code can *borrow* it through a reference. Unlike Rust, Ferro has no lifetimes. References can't be stored or returned, so a reference never outlives the call or `match` that made it.
+Ferro manages memory without a garbage collector, the way Rust does: every value has one owner, and other code can *borrow* it through a reference. Unlike Rust, Ferro has no lifetimes. References can't be stored or returned, so a reference never outlives the call, `match` or loop that made it.
 
 This chapter covers moves, `.clone()`, references, the aliasing rules, `std.mem.swap` and `std.mem.replace`, and drops, which free memory when its owner goes away. Boxes, the values that own heap memory, have [their own chapter](11-boxes.md).
 
@@ -9,7 +9,7 @@ This chapter covers moves, `.clone()`, references, the aliasing rules, `std.mem.
 Some values are *copied* when you assign or pass them, and the rest are *moved*:
 
 - **Copied:** integers, floats, `bool`, `char`, `()`, references, and tuples made only of these.
-- **Moved:** structs, enums (even ones with no data), boxes, and tuples that hold any of these.
+- **Moved:** structs, enums (even ones with no data), boxes, strings, and tuples that hold any of these.
 
 After a value has moved, the variable it came from can't be used any more. Using it is E0301:
 
@@ -72,7 +72,7 @@ Assigning to a field of a moved variable (`v.x = 1`) is still E0301: there is no
 
 ### Only whole variables move
 
-A move takes a whole variable. You can't move a struct or enum out of a field (`p.at`, `t.0`, E0306), out of a box (`*b`, E0306; use `Box.into_inner(b)`), or out of something you only borrowed (`*r`, `r.at` with `r: &T`, `self.at` in a `&self` method, E0305). Reading Copy fields is always fine, and so is borrowing:
+A move takes a whole variable. You can't move a struct, enum or string out of a field (`p.at`, `t.0`, E0306), out of a box (`*b`, E0306; use `Box.into_inner(b)`), out of a vector (`v[i]`, E0306; use [`v.remove(i)`](14-vectors.md#elements-cant-be-moved-out)), or out of something you only borrowed (`*r`, `r.at` with `r: &T`, `self.at` in a `&self` method, E0305). Reading Copy fields is always fine, and so is borrowing:
 
 ```ferro
 fn first(l: &Line) -> Point {
@@ -141,7 +141,7 @@ show(a)
 show(b)
 ```
 
-`.clone()` works on structs, enums, tuples, boxes and scalars, and looks through references: on a `r: &Point`, `r.clone()` is a `Point`.
+`.clone()` works on structs, enums, tuples, boxes, strings and scalars, and looks through references: on a `r: &Point`, `r.clone()` is a `Point`.
 
 A type can define its own `clone` method. Calling `.clone()` on a value of that type calls it, but cloning a value that *contains* one (a struct field, a tuple element, a variant's field, or the contents of a box) doesn't: the containing value is cloned by the built-in deep copy, which copies every part field by field and never calls a user-defined `clone`:
 
@@ -265,7 +265,7 @@ fn read_only(p: &Point, n: &mut int) {
 }
 ```
 
-The parameter `n` itself can't be reassigned, because parameters are never `var`, but what it points to can be changed.
+The parameter `n` itself can't be reassigned, because parameters are never `var`, but what it points to can be changed. For the same reason `&mut n` is E0302: `n` is already the `&mut` reference you want, so pass `n` itself. With `v: &mut Vec[int]`, likewise, loop with `for x in v`, not `for x in &mut v`.
 
 A `&mut` reference reached through a `&` reference only allows reading, however deep it is. Matching on `&n` binds `q` as a `&&mut int`, and through `q` the `int` can be read but not changed. The `&mut` can't be copied out to change it elsewhere either:
 
@@ -307,14 +307,15 @@ fn pair(t: (int, &int)) { ... }        // error[E0310]: a tuple can't hold a ref
 fn deep(r: &&int) { ... }              // error[E0310]: a reference can't point to another reference
 ```
 
-A `&` or `&mut` expression can only appear in two positions:
+A `&` or `&mut` expression can only appear in three positions:
 
 - as an argument of a call, including method calls and `print`/`println`/`eprintln`;
-- as the value matched by `match`, `if let` or `while let`.
+- as the value matched by `match`, `if let` or `while let`;
+- as what a `for` loop iterates over: `for x in &v`.
 
 Anywhere else, such as `let r = &x`, `(1, &x)` or `(&x).method()`, it is E0310. A `let` or `var` variable can't hold a reference either, even one that came from a parameter (`let q = p`), and neither can a tuple.
 
-Parameters and the variables bound by `match`, `if let` and `while let` patterns are the only variables that hold references.
+Parameters, the variables bound by `match`, `if let` and `while let` patterns, and the variables of `for` loops over vectors are the only variables that hold references.
 
 ## Matching on references
 
@@ -335,9 +336,9 @@ The same happens when the value matched is already a reference, such as a `&self
 
 ## Aliasing
 
-A `&mut` reference is the only way to reach its place while it exists, and the place behind a `&` reference doesn't change while it exists. These are Rust's borrowing rules. Since references in Ferro live only for one call or one `match` arm, the compiler checks them without lifetimes, in two places.
+A `&mut` reference is the only way to reach its place while it exists, and the place behind a `&` reference doesn't change while it exists. These are Rust's borrowing rules. Since references in Ferro live only for one call, one `match` arm or one loop, the compiler checks them without lifetimes, in two places.
 
-Two places *overlap* when one is part of the other: `p` and `p.x` overlap, `p.x` and `p.y` don't, and `r.x` (with `r: &Point`) is part of `*r`. A reference passed as an argument borrows what it points to, with its own mutability, or with the parameter's if it is [converted](#passing-references-to-functions): a `&mut` passed as `&T` borrows shared.
+Two places *overlap* when one is part of the other: `p` and `p.x` overlap, `p.x` and `p.y` don't, and `r.x` (with `r: &Point`) is part of `*r`. An index is only known when the program runs, so every element of a vector counts as the same place: `v[0]` and `v[1]` overlap each other and `v`, and so do `v[0].x` and `v[1].y`. A reference passed as an argument borrows what it points to, with its own mutability, or with the parameter's if it is [converted](#passing-references-to-functions): a `&mut` passed as `&T` borrows shared.
 
 ### Within one call (E0303)
 
@@ -355,6 +356,7 @@ var p = Point { x: 1, y: 2 }
 swap(&mut p.x, &mut p.y)       // fine: different fields
 show(&p, p.x)                  // fine: reading next to a `&` borrow
 swap(&mut p.x, &mut p.x)       // error[E0303]: `p.x` borrowed as mutable twice
+swap(&mut v[0], &mut v[1])     // error[E0303]: elements of one vector overlap
 grow(&mut p, p.x)              // error[E0303]: `p.x` is read while `p` is borrowed `&mut`
 ```
 
@@ -364,6 +366,8 @@ This covers functions, methods, associated functions and built-ins:
 - **`&mut` parameters.** Passing the same `&mut` reference twice as `&mut` is E0303: `swap(r, r)`. Passing it twice as `&T` is fine.
 - **Printing.** `print`, `println` and `eprintln` borrow their arguments, so `println("{:?} {}", p, { p = q; 1 })` is E0303: `p` would be printed after it changed.
 - **Nested calls.** A borrow made inside a nested call ends when that call returns, because no function returns a reference. `add(bump(&mut n), &mut n)` is fine: `bump` is done with `n` before the second argument borrows it. Order matters the other way round: in `add(&mut n, bump(&mut n))`, the first borrow is still live when `bump` runs.
+- **References out of blocks and branches.** A reference that a block, `if`, `match` or `loop` yields still borrows what it points to: `both({v}, v)` and `both(loop { if c { break v }; spin() }, v)` pass `*v` twice. So does a place reached through one: `mixed(&mut {b}.items, &b.items)` is E0303.
+- **Compound assignment.** `a += b` on strings is checked like a call to a `&mut self` method on `a`: the right side may read `a` (`s += s`), but not change it or what holds it (`v[i] += { v.clear(); "x" }`). See [Strings](13-strings.md#operators).
 - **Matches in arguments.** The borrow made by the value a `match` or `if let` looks at ends with the `match`, as long as no reference can come out of it: `show(match &mut p { Point { x, y } => x + y }, &p)` is fine. If the `match` gives a reference, as in `f(match r { x => x }, &**r)`, or passes one out of an enclosing `loop` with `break`, the borrow lasts for the whole call. The borrow of a `while let` always ends with the loop.
 
 To fix an E0303, copy the value you need into a variable before the call, borrow only the fields the call needs, or pass a `.clone()`.
@@ -407,6 +411,27 @@ t = Tree.Leaf                  // fine: the arm is over
 ```
 
 Changing the matched place in a guard is a separate error, E0308, which applies to every guard, whatever its arm binds: see [Guards](09-pattern-matching.md#guards).
+
+### While a loop variable borrows (E0304)
+
+A [`for` loop over a vector](14-vectors.md#iterating) works the same way. Its variable is a reference to each element in turn, so the vector is borrowed for the whole loop, from the first iteration to the last, `&` or `&mut` as the loop says. In the body:
+
+- you can't move the vector, assign to it or to an element, or borrow it `&mut`, which includes calling a `&mut self` method on it such as `push` or `clear`;
+- in a `for x in &mut v` loop, you can't borrow it `&` either, which includes `v.len()` and printing it.
+
+```ferro
+fn refill(v: &mut Vec[int]) {
+    for x in v {
+        if *x == 0 {
+            v.push(1)          // error[E0304]: the loop variable `x` borrows from `*v`
+        }
+    }
+}
+```
+
+The rule covers everything in the body, including nested loops and matches, and it holds even when the loop variable is `_`: the loop itself reads the vector's elements. Unlike a match arm, a loop borrows the vector even if its elements are scalars: the loop variable is a reference, not a copy. A loop over a temporary vector, `for c in &s.chars()` or `for x in &make(&v)`, borrows no variable, so `s` and `v` may change in the body.
+
+A reference doesn't have to be written as a place to borrow. When a `for` loop, `match`, `if let` or `while let` works on a reference that comes out of a block, `if`, `match` or `loop` (`for x in {v}`, `for x in if c { v } else { w }`, `match loop { break r } { ... }`), or on a place reached through one (`&{b}.items`, `&*{v}`), it borrows every place the reference may point to: here `*v` and `*w`, `*r`, `*b` and `*v`. Changing any of them in the body is E0304, and in a guard E0308.
 
 The check is conservative: the whole matched place is borrowed, not just the part a binding points to. Arms whose bindings are all copies (scalar fields) don't borrow anything, so they may change the matched place. With `&` bindings, reading the matched place, borrowing it `&` again and printing it are all fine.
 
@@ -454,17 +479,17 @@ The type `T` comes from the first argument, which must be a `&mut T` (E0202 for 
 
 Both are calls, so the [aliasing rules](#within-one-call-e0303) apply: the two arguments can't overlap. `std.mem.swap(&mut a, &mut a)` and `std.mem.replace(&mut p, p)` are E0303, while `std.mem.swap(&mut p.x, &mut p.y)` swaps two different fields.
 
-`std` is not a module you can use on its own: its functions are always called by their full path. `std` by itself is E0201, and so is a module other than `std.mem`. A function that `std.mem` doesn't have is E0225. `std.mem.take`, which leaves an empty value behind, is *planned* along with `String`, `Vec` and `Option` (Plan 4).
+`std` is not a module you can use on its own: its functions are always called by their full path. `std` by itself is E0201, and so is a module other than `std.mem`. A function that `std.mem` doesn't have is E0225. [`std.mem.take`](13-strings.md#stdmemtake) takes a `String`, an `Option` or a `Vec` out and leaves `""`, `None` or an empty vector behind. To exchange two elements of one vector, use its [`swap(i, j)`](14-vectors.md#methods) method.
 
 ## Drops
 
-When the owner of a value goes away, the value is *dropped*: every box it holds is freed, along with what the box holds. There is no garbage collector and no manual freeing; the compiler inserts the drops. Only boxes own memory today; `String` and `Vec` will too (Plan 4).
+When the owner of a value goes away, the value is *dropped*: every box, string and vector it holds is freed, along with what the box or vector holds. There is no garbage collector and no manual freeing; the compiler inserts the drops. A vector drops its elements in order, then frees its buffer.
 
 A value is dropped exactly once, when its owner goes away:
 
 - **Variables** are dropped at the end of the block that declares them, in reverse order of declaration. Parameters are dropped when the function returns.
 - **`break`, `continue` and `return`** drop the variables of every block they leave.
-- **Assignment** drops the old value: after `b = Box.new(2)`, the box `b` held before is freed. This also works for fields (`p.b = ...`), for `*b = ...`, and through `&mut` references.
+- **Assignment** drops the old value: after `b = Box.new(2)`, the box `b` held before is freed. This also works for fields (`p.b = ...`), for `*b = ...`, for vector elements (`v[i] = ...`), and through `&mut` references.
 - **Temporaries**, the values of expressions that aren't stored anywhere, are dropped at the end of their statement: `make()` on a line of its own, `let _ = make()`, the pair in `make_pair().1`, or the box in `*Box.new(5) + 1`. Temporaries in an `if` or `while` condition, a match guard, a block's last expression, or a match arm are dropped at the end of that condition, guard, expression or arm.
 - **A value matched by `match` or `if let`** that is a temporary lives until the end of the statement; for `while let`, until the end of each iteration.
 

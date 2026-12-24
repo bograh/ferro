@@ -1,8 +1,11 @@
 type int struct { x: int } // error: E0212 @ 1
 type bool enum { A } // error: E0212 @ 2
+type String struct { text: int } // error: E0212 @ 3
+impl String {} // error: E0230 @ 4
 
 fn main() {
     let b: bool = true
     let p: int = 5
-    println("{} {}", b, p)
+    let s: String = "text"
+    println("{} {} {}", b, p, s)
 }

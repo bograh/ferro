@@ -16,13 +16,24 @@
 //!
 //! Each `expect-stderr` text must appear as a full line of stderr, in order.
 //!
+//! `// stdin: text` gives the program a line of standard input; the lines
+//! of all `stdin` annotations, in order, each end with a newline. Without
+//! any, standard input is empty. `// stdin:` alone gives an empty line.
+//! Like every annotation, the line is trimmed, so `text` can't end with
+//! whitespace; input that needs exact bytes (`\r\n`, invalid UTF-8, no
+//! final newline) is tested by `read_line_raw_bytes` below instead.
+//!
+//! A program runs in the repository root, so it can read files by paths
+//! such as `tests/run/read_file.fe`.
+//!
 //! `tests/fail/*.fe`: must produce exactly the listed errors and warnings:
 //! `// error: E0201 @ 3` means error code E0201 with its primary label on
 //! line 3, and `// warning: W0402 @ 7` a warning on line 7. A file with only
 //! warnings compiles. `tests/run` programs must compile without warnings.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use ferro_diag::SourceFile;
 use ferro_driver::{BuildError, BuildOptions, Timings};
@@ -55,6 +66,7 @@ struct Expect {
     exit: i32,
     stderr: Vec<String>,
     release: bool,
+    stdin: String,
 }
 
 fn parse_expect(src: &str) -> Expect {
@@ -62,6 +74,7 @@ fn parse_expect(src: &str) -> Expect {
     let mut exit = 0;
     let mut stderr = vec![];
     let mut release = false;
+    let mut stdin = String::new();
     let mut in_block = false;
     for line in src.lines() {
         let line = line.trim();
@@ -71,6 +84,9 @@ fn parse_expect(src: &str) -> Expect {
             release = true;
         } else if let Some(text) = line.strip_prefix("// expect-stderr:") {
             stderr.push(text.trim().to_string());
+        } else if let Some(text) = line.strip_prefix("// stdin:") {
+            stdin.push_str(text.strip_prefix(' ').unwrap_or(text));
+            stdin.push('\n');
         } else if line == "// expect:" {
             in_block = true;
         } else if in_block {
@@ -88,6 +104,7 @@ fn parse_expect(src: &str) -> Expect {
         exit,
         stderr,
         release,
+        stdin,
     }
 }
 
@@ -117,7 +134,7 @@ fn parse_errors(src: &str) -> Vec<(String, usize)> {
 /// Builds and runs one `tests/run` program; `Err` describes the failure.
 fn run_one(path: &Path, out_dir: &Path, sanitize: bool, cc: &Option<String>) -> Result<(), String> {
     let file = load(path);
-    let expect = parse_expect(&file.text);
+    let mut expect = parse_expect(&file.text);
     let exe = out_dir.join(path.file_stem().unwrap());
     let opts = BuildOptions {
         sanitize,
@@ -142,7 +159,23 @@ fn run_one(path: &Path, out_dir: &Path, sanitize: bool, cc: &Option<String>) -> 
         }
         Err(e) => return Err(format!("{}: build error: {e:?}", file.name)),
     }
-    let output = Command::new(&exe).output().unwrap();
+    let mut child = Command::new(&exe)
+        .current_dir(root())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Written from another thread, so a program that prints a lot before
+    // it reads can't block both sides. A program that exits without
+    // reading all of it is fine.
+    let mut input = child.stdin.take().unwrap();
+    let text = std::mem::take(&mut expect.stdin);
+    let writer = std::thread::spawn(move || {
+        let _ = input.write_all(text.as_bytes());
+    });
+    let output = child.wait_with_output().unwrap();
+    writer.join().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let code = output.status.code().unwrap_or(-1);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -195,6 +228,52 @@ fn run_all(sanitize: bool, cc: Option<String>) {
         "{} run test(s) failed:\n\n{}",
         failures.len(),
         failures.join("\n\n")
+    );
+}
+
+/// `read_line` on input that a `// stdin:` annotation can't express: a
+/// `\r\n` line ending, bytes that aren't UTF-8, trailing whitespace and a
+/// last line without a newline.
+#[test]
+fn read_line_raw_bytes() {
+    let src = r#"fn main() {
+    while let Some(line) = read_line() {
+        println("{:?} {}", line, line.len())
+    }
+    println("{:?}", read_line())
+}
+"#;
+    let file = SourceFile::new("raw_bytes.fe".to_string(), src.to_string());
+    let dir = ferro_driver::temp_dir("ferro-raw").unwrap();
+    let exe = dir.join("raw_bytes");
+    let opts = BuildOptions {
+        sanitize: true,
+        release: false,
+        cc: None,
+    };
+    if let Err(e) = ferro_driver::build_executable(&file, &exe, &opts, &mut Timings::default()) {
+        panic!("raw_bytes.fe failed to build: {e:?}");
+    }
+    let mut child = Command::new(&exe)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(b"1\r\n\xff x\n\r\n  \t\n4").unwrap();
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "",
+        "unexpected stderr"
+    );
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "\"1\" 1\n\"\u{fffd} x\" 5\n\"\" 0\n\"  \\t\" 3\n\"4\" 1\nNone\n"
     );
 }
 

@@ -1,0 +1,162 @@
+// `for` over a half-open integer range `lo..hi`: both bounds are
+// evaluated once, before the first iteration, left to right; an empty or
+// backwards range runs no iteration; the loop variable has the bounds'
+// type; and a range that ends at the largest value of its type stops
+// without overflowing.
+
+fn bound(name: String, n: int) -> int {
+    println("bound {}", name)
+    n
+}
+
+// A bound that returns leaves the function before the loop starts.
+fn early_lo() -> int {
+    for i in (return 1)..5 {
+        println("never {}", i)
+    }
+    0
+}
+
+fn early_hi(n: int) -> int {
+    for i in bound("lo", 0)..(return n) {
+        println("never {}", i)
+    }
+    0
+}
+
+// `break` leaves the innermost loop, here a `for` inside a `loop`.
+fn sum_until(limit: int) -> int {
+    var sum = 0
+    var rounds = 0
+    loop {
+        rounds += 1
+        for i in 0..10 {
+            if sum + i > limit {
+                break
+            }
+            sum += i
+        }
+        if rounds == 2 {
+            break sum
+        }
+    }
+}
+
+fn main() {
+    println("{} {} {}", early_lo(), early_hi(2), sum_until(20))
+    for i in 0..5 {
+        print(" {}", i)
+    }
+    println("")
+
+    // Empty and backwards ranges.
+    for i in 3..3 {
+        println("never {}", i)
+    }
+    for i in 5..2 {
+        println("never {}", i)
+    }
+
+    // Negative bounds.
+    for i in -3..2 {
+        print(" {}", i)
+    }
+    println("")
+
+    // The bounds' type is the loop variable's; a literal takes the other
+    // bound's type.
+    let lo: u8 = 250
+    let top: u8 = 255
+    for i in lo..top {
+        print(" {}", i)
+    }
+    println("")
+    for i in lo..255 {
+        let j: u8 = i
+        print(" {}", j)
+    }
+    println("")
+    let small: i8 = 127
+    for i in 124..small {
+        print(" {}", i)
+    }
+    println("")
+    let big = 9223372036854775807
+    for i in big - 2..big {
+        print(" {}", i)
+    }
+    println("")
+    let neg: i16 = -32768
+    for i in neg..-32766 {
+        print(" {}", i)
+    }
+    println("")
+
+    // Both bounds are evaluated once, before the loop, left to right.
+    var n = 3
+    for i in bound("lo", 0)..bound("hi", n) {
+        n += 10
+        print(" {}", i)
+    }
+    println(" n={}", n)
+
+    // `break` and `continue`, and nested loops.
+    var sum = 0
+    for i in 0..100 {
+        if i % 2 == 0 {
+            continue
+        }
+        if i > 9 {
+            break
+        }
+        sum += i
+    }
+    println("sum={}", sum)
+    for i in 1..4 {
+        for j in 0..i {
+            if j == 2 {
+                break
+            }
+            print(" {}{}", i, j)
+        }
+    }
+    println("")
+
+    // `continue` in an inner loop skips only that loop's iteration.
+    var count = 0
+    for _ in 0..3 {
+        for j in 0..4 {
+            if j % 2 == 1 {
+                continue
+            }
+            count += 1
+        }
+    }
+    println("count={}", count)
+
+    // The loop variable is a new variable each time, which shadows an
+    // outer one.
+    let i = 42
+    for i in 0..2 {
+        print(" {}", i)
+    }
+    println(" {}", i)
+}
+
+// expect:
+// bound lo
+// 1 2 18
+//  0 1 2 3 4
+//  -3 -2 -1 0 1
+//  250 251 252 253 254
+//  250 251 252 253 254
+//  124 125 126
+//  9223372036854775805 9223372036854775806
+//  -32768 -32767
+// bound lo
+// bound hi
+//  0 1 2 n=33
+// sum=25
+//  10 20 21 30 31
+// count=6
+//  0 1 42

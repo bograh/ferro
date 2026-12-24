@@ -1,0 +1,14 @@
+// A negative index panics like one past the end, also on assignment.
+fn main() {
+    var v = vec[1, 2]
+    let i = 0 - 2
+    v[i + 3] = 5
+    println("{:?}", v)
+    v[i] = 1
+    println("unreachable")
+}
+
+// expect:
+// [1, 5]
+// expect-exit: 101
+// expect-stderr: panic at vec_negative_index.fe:7:5: index out of bounds: the len is 2 but the index is -2

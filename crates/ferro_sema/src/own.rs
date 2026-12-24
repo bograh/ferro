@@ -1,9 +1,9 @@
 //! Ownership rules that need only the AST and its types:
 //!
 //! - where references may appear (E0310). References live only in
-//!   parameters and in the bindings of `match`, `if let` and `while let`,
-//!   so no reference outlives the call or match it was made for, and no
-//!   lifetimes are needed;
+//!   parameters, in the bindings of `match`, `if let` and `while let`, and
+//!   in `for` loop variables, so no reference outlives the call, match or
+//!   loop it was made for, and no lifetimes are needed;
 //! - what may be moved (E0305, E0306, E0307). Only whole variables are
 //!   moved, so the flow-sensitive check in `ferro_borrowck` (E0301) only
 //!   has to track whole variables;
@@ -14,9 +14,9 @@ mod alias;
 use ferro_diag::Diagnostic;
 use ferro_syntax::ast::*;
 
-use crate::check::Checker;
+use crate::check::{Checker, Generic};
 use crate::expr::PlaceMut;
-use crate::{Builtin, LocalId, MethodRes, Res, Ty, TyKind};
+use crate::{Builtin, BuiltinEnum, LocalId, MethodRes, Res, Ty, TyKind};
 
 /// Where a type is written, for the E0310 checks.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -68,10 +68,14 @@ impl Checker<'_> {
                 }
                 ok
             }
-            TypeExprKind::Generic(_, args) => {
+            TypeExprKind::Generic(name, args) => {
+                let what = match Generic::named(self.name(name.sym)) {
+                    Some(g) => format!("{} can't hold a reference", g.a_value()),
+                    None => "a type argument can't be a reference".to_string(),
+                };
                 let mut ok = true;
                 for a in args {
-                    ok &= self.reject_ref_types(a, "a box can't hold a reference");
+                    ok &= self.reject_ref_types(a, &what);
                 }
                 ok
             }
@@ -79,10 +83,11 @@ impl Checker<'_> {
         }
     }
 
-    /// Reports references that could outlive the call or match they were
-    /// made for (E0310): `&`/`&mut` anywhere but a call argument or the
-    /// scrutinee of `match`, `if let` or `while let`, and tuples and
-    /// `let`/`var` variables that would hold a reference.
+    /// Reports references that could outlive the call, match or loop
+    /// they were made for (E0310): `&`/`&mut` anywhere but a call
+    /// argument, the scrutinee of `match`, `if let` or `while let`, or the
+    /// target of a `for` loop, and tuples and `let`/`var` variables that
+    /// would hold a reference.
     pub(crate) fn check_ref_escapes(&mut self, body: &Block) {
         self.escapes_in_block(body);
     }
@@ -125,8 +130,8 @@ impl Checker<'_> {
                 if here {
                     self.err(
                         Diagnostic::error("E0310", "a reference can't be created here")
-                            .primary(span, "only allowed as a call argument or a `match` scrutinee")
-                            .hint("pass `&x` or `&mut x` straight to a function or method, or match on it with `match`, `if let` or `while let`"),
+                            .primary(span, "only allowed as a call argument, a `match` scrutinee or a `for` loop's target")
+                            .hint("pass `&x` or `&mut x` straight to a function or method, match on it with `match`, `if let` or `while let`, or loop over it with `for`"),
                     );
                 }
                 self.escapes_in(*a, false) || here
@@ -134,9 +139,13 @@ impl Checker<'_> {
             ExprKind::Unary(_, a)
             | ExprKind::Deref(a)
             | ExprKind::Field(a, _)
-            | ExprKind::TupleField(a, _, _) => self.escapes_in(*a, false),
-            ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) => {
+            | ExprKind::TupleField(a, _, _)
+            | ExprKind::Try(a) => self.escapes_in(*a, false),
+            ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) | ExprKind::Index(a, b) => {
                 self.escapes_in(*a, false) | self.escapes_in(*b, false)
+            }
+            ExprKind::Call(_, args) if self.builtin_variant(e).is_some() => {
+                self.escapes_in_payload(e, args)
             }
             ExprKind::Call(callee, args) => {
                 let is_call = !self.t.variant.contains_key(&e)
@@ -144,13 +153,16 @@ impl Checker<'_> {
                         self.t.res.get(callee),
                         Some(Res::Fn(_))
                             | Some(Res::Builtin(
-                                Builtin::Print | Builtin::Println | Builtin::Eprintln
+                                Builtin::Print
+                                    | Builtin::Println
+                                    | Builtin::Eprintln
+                                    | Builtin::ReadFile
                             ))
                     );
                 self.escapes_in_all(args, is_call)
             }
             ExprKind::MethodCall(recv, _, args) => {
-                // A call that didn't resolve (`std.mem.take`) is reported
+                // A call that didn't resolve (`std.mem.forget`) is reported
                 // already; its `&` arguments aren't reported again.
                 let is_call = !self.t.variant.contains_key(&e)
                     && matches!(
@@ -160,27 +172,18 @@ impl Checker<'_> {
                                 | MethodRes::Assoc(_)
                                 | MethodRes::MemSwap
                                 | MethodRes::MemReplace
+                                | MethodRes::MemTake
+                                | MethodRes::String(_)
+                                | MethodRes::Vec(_)
                         )
                     );
                 self.escapes_in(*recv, false) | self.escapes_in_all(args, is_call)
             }
             ExprKind::Tuple(elems) => {
-                let mut reported = false;
-                for &el in elems {
-                    if self.escapes_in(el, false) {
-                        reported = true;
-                    } else if self.t.tcx.contains_ref(self.t.ty(el)) {
-                        let msg = format!("this element is a `{}`", self.ty_name(self.t.ty(el)));
-                        let span = self.span(el);
-                        self.err(
-                            Diagnostic::error("E0310", "a tuple can't hold a reference")
-                                .primary(span, msg)
-                                .hint(ESCAPE_HINT),
-                        );
-                        reported = true;
-                    }
-                }
-                reported
+                self.escapes_in_elems(elems, "a tuple can't hold a reference")
+            }
+            ExprKind::VecLit(elems) => {
+                self.escapes_in_elems(elems, "a `Vec` can't hold a reference")
             }
             ExprKind::StructLit(_, fields) => fields
                 .iter()
@@ -197,6 +200,15 @@ impl Checker<'_> {
             }
             ExprKind::WhileLet(_, scrut, body) => {
                 self.escapes_in(*scrut, true) | self.escapes_in_block(body)
+            }
+            ExprKind::For(_, target, body) => {
+                let target = match target {
+                    ForTarget::Range(lo, hi) => {
+                        self.escapes_in(*lo, false) | self.escapes_in(*hi, false)
+                    }
+                    ForTarget::Expr(t) => self.escapes_in(*t, true),
+                };
+                target | self.escapes_in_block(body)
             }
             ExprKind::Match(scrut, arms) => {
                 let mut reported = self.escapes_in(*scrut, true);
@@ -216,6 +228,58 @@ impl Checker<'_> {
                 v.is_some_and(|v| self.escapes_in(v, false))
             }
         }
+    }
+
+    /// The built-in enum that the expression `e` builds a variant of
+    /// (`Some(x)`, `Ok(x)`, `Err(x)`), if any.
+    fn builtin_variant(&self, e: ExprId) -> Option<BuiltinEnum> {
+        let &(ty, _) = self.t.variant.get(&e)?;
+        self.t.tcx.builtin_enum_of(ty)
+    }
+
+    /// The argument of `Some`, `Ok` or `Err` (the expression `e`), which
+    /// must not hold a reference, as a tuple element must not. `Some(r)`
+    /// would make an `Option[&T]`. Returns true if it reported an error.
+    fn escapes_in_payload(&mut self, e: ExprId, args: &[ExprId]) -> bool {
+        let mut reported = false;
+        for &a in args {
+            if self.escapes_in(a, false) {
+                reported = true;
+            } else if self.t.tcx.contains_ref(self.t.ty(a)) {
+                let which = self.builtin_variant(e).expect("a built-in variant");
+                let msg = format!("{} can't hold a reference", Generic::of(which).a_value());
+                let label = format!("this is a `{}`", self.ty_name(self.t.ty(a)));
+                self.err(
+                    Diagnostic::error("E0310", msg)
+                        .primary(self.span(a), label)
+                        .hint(ESCAPE_HINT),
+                );
+                reported = true;
+            }
+        }
+        reported
+    }
+
+    /// The elements of a tuple or a vector literal, which must not hold
+    /// references (E0310 with message `msg`). Returns true if it reported
+    /// an error.
+    fn escapes_in_elems(&mut self, elems: &[ExprId], msg: &str) -> bool {
+        let mut reported = false;
+        for &el in elems {
+            if self.escapes_in(el, false) {
+                reported = true;
+            } else if self.t.tcx.contains_ref(self.t.ty(el)) {
+                let label = format!("this element is a `{}`", self.ty_name(self.t.ty(el)));
+                let span = self.span(el);
+                self.err(
+                    Diagnostic::error("E0310", msg.to_string())
+                        .primary(span, label)
+                        .hint(ESCAPE_HINT),
+                );
+                reported = true;
+            }
+        }
+        reported
     }
 
     fn escapes_in_all(&mut self, es: &[ExprId], allowed: bool) -> bool {
@@ -275,9 +339,12 @@ impl Checker<'_> {
 
 /// Walks a function body and checks every expression in a *consuming*
 /// position: one whose value is moved if it isn't Copy. That's every
-/// position except `&` operands, field bases, `&self` receivers,
-/// `.clone()` receivers, `print` arguments, assignment targets and
-/// scrutinees (which move only if a pattern binds by value).
+/// position except `&` operands, field bases, indexed vectors, `&self`
+/// receivers, `.clone()` receivers, `print` arguments, `for` targets
+/// (which are borrowed), the string
+/// operands of `+`, `==` and `!=` (and the right side of `+=`),
+/// assignment targets and scrutinees (which move only if a pattern binds
+/// by value).
 struct MoveCheck<'c, 'a> {
     cx: &'c mut Checker<'a>,
     /// The bindings of the arms whose guards are being checked.
@@ -362,6 +429,7 @@ impl MoveCheck<'_, '_> {
         }
         let span = self.cx.span(e);
         let text = self.cx.place_text(e);
+        let takes = self.cx.t.tcx.has_empty_value(self.cx.t.ty(e));
         let ty = self.cx.ty_name(self.cx.t.ty(e));
         let d = match &self.cx.m.expr(e).kind {
             ExprKind::Name(_) => match self.cx.t.res.get(&e) {
@@ -373,13 +441,33 @@ impl MoveCheck<'_, '_> {
                 }
                 _ => return,
             },
+            ExprKind::Index(base, index) => {
+                let can_change = !matches!(self.cx.place_mutability(e), PlaceMut::BehindRef(false));
+                let hint = if suggest_ref_match || !can_change {
+                    borrow_hint(&text, suggest_ref_match)
+                } else {
+                    format!(
+                        "copy it with `{text}.clone()`, {}, or remove it from the vector with `{}.remove({})`",
+                        swap_out(&format!("&mut {text}"), takes),
+                        self.cx.base_text(*base),
+                        self.cx.index_text(*index)
+                    )
+                };
+                Diagnostic::error(
+                    "E0306",
+                    format!("cannot move out of `{text}`, an element of a vector"),
+                )
+                .primary(span, format!("moves a `{ty}` out of a vector"))
+                .note("the element would leave a hole in the vector")
+                .hint(hint)
+            }
             ExprKind::Field(base, _) | ExprKind::TupleField(base, _, _) | ExprKind::Deref(base) => {
                 if self.through_ref(e) {
                     let msg = format!("cannot move out of `{text}`, which is behind a reference");
                     let behind_mut =
                         matches!(self.cx.place_mutability(e), PlaceMut::BehindRef(true));
                     let hint = if behind_mut && !suggest_ref_match {
-                        replace_hint(&text)
+                        replace_hint(&text, takes)
                     } else {
                         borrow_hint(&text, suggest_ref_match)
                     };
@@ -420,7 +508,8 @@ impl MoveCheck<'_, '_> {
                         borrow_hint(&text, true)
                     } else {
                         format!(
-                            "swap it out with `std.mem.replace(&mut {text}, new_value)`, copy it with `{text}.clone()`, or take `{base_text}` apart with a pattern (`let` or `match`)"
+                            "{}, copy it with `{text}.clone()`, or take `{base_text}` apart with a pattern (`let` or `match`)",
+                            swap_out(&format!("&mut {text}"), takes)
                         )
                     };
                     Diagnostic::error("E0306", msg)
@@ -440,13 +529,14 @@ impl MoveCheck<'_, '_> {
         self.cx.err(d);
     }
 
-    /// Whether the place `e` is part of a variable (`p.a.0`), rather than
-    /// of a temporary (`f().0`).
+    /// Whether the place `e` is part of a variable (`p.a.0`, `v[i]`),
+    /// rather than of a temporary (`f().0`).
     fn rooted_in_variable(&self, e: ExprId) -> bool {
         match &self.cx.m.expr(e).kind {
-            ExprKind::Field(base, _) | ExprKind::TupleField(base, _, _) | ExprKind::Deref(base) => {
-                self.rooted_in_variable(*base)
-            }
+            ExprKind::Field(base, _)
+            | ExprKind::TupleField(base, _, _)
+            | ExprKind::Deref(base)
+            | ExprKind::Index(base, _) => self.rooted_in_variable(*base),
             ExprKind::Name(_) => !self.cx.t.variant.contains_key(&e),
             _ => false,
         }
@@ -457,7 +547,9 @@ impl MoveCheck<'_, '_> {
     /// one doesn't count.
     fn through_ref(&self, e: ExprId) -> bool {
         match &self.cx.m.expr(e).kind {
-            ExprKind::Field(base, _) | ExprKind::TupleField(base, _, _) => {
+            ExprKind::Field(base, _)
+            | ExprKind::TupleField(base, _, _)
+            | ExprKind::Index(base, _) => {
                 let tcx = &self.cx.t.tcx;
                 tcx.deref_mutability(self.cx.t.ty(*base)).is_some() || self.through_ref(*base)
             }
@@ -503,18 +595,29 @@ impl MoveCheck<'_, '_> {
             | ExprKind::Deref(a)
             | ExprKind::Field(a, _)
             | ExprKind::TupleField(a, _, _) => self.visit(*a),
-            ExprKind::Unary(_, a) => self.consumed(*a),
-            ExprKind::Binary(_, a, b) => {
-                self.consumed(*a);
-                self.consumed(*b);
+            ExprKind::Index(a, index) => {
+                self.visit(*a);
+                self.consumed(*index);
             }
-            ExprKind::Assign(_, lhs, rhs) => {
+            // `?` takes its operand apart, like a moving `match`.
+            ExprKind::Unary(_, a) | ExprKind::Try(a) => self.consumed(*a),
+            ExprKind::Binary(_, a, b) => {
+                self.operand(*a);
+                self.operand(*b);
+            }
+            ExprKind::Assign(op, lhs, rhs) => {
                 self.visit(*lhs);
-                self.consumed(*rhs);
+                if op.is_some() {
+                    self.operand(*rhs);
+                } else {
+                    self.consumed(*rhs);
+                }
             }
             ExprKind::Call(callee, args) => {
-                let prints = matches!(self.cx.t.res.get(callee), Some(Res::Builtin(_)))
-                    && !self.cx.t.variant.contains_key(&e);
+                let prints = matches!(
+                    self.cx.t.res.get(callee),
+                    Some(Res::Builtin(b)) if b.prints() || *b == Builtin::Panic
+                ) && !self.cx.t.variant.contains_key(&e);
                 for &a in args {
                     // `print` arguments are only borrowed.
                     if prints {
@@ -531,13 +634,16 @@ impl MoveCheck<'_, '_> {
                     {
                         self.by_value_receiver(*recv, *name);
                     }
+                    Some(
+                        MethodRes::Unwrap | MethodRes::UnwrapOr | MethodRes::VariantToOption(_),
+                    ) => self.by_value_receiver(*recv, *name),
                     _ => self.visit(*recv),
                 }
                 for &a in args {
                     self.consumed(a);
                 }
             }
-            ExprKind::Tuple(elems) => {
+            ExprKind::Tuple(elems) | ExprKind::VecLit(elems) => {
                 for &el in elems {
                     self.consumed(el);
                 }
@@ -565,6 +671,18 @@ impl MoveCheck<'_, '_> {
                 self.scrutinee(*scrut, &[*pat], false);
                 self.block(body);
             }
+            ExprKind::For(_, target, body) => {
+                match target {
+                    ForTarget::Range(lo, hi) => {
+                        self.consumed(*lo);
+                        self.consumed(*hi);
+                    }
+                    // The vector is borrowed, never moved: its elements
+                    // are bound as references.
+                    ForTarget::Expr(t) => self.visit(*t),
+                }
+                self.block(body);
+            }
             ExprKind::Match(scrut, arms) => {
                 let pats: Vec<PatId> = arms.iter().map(|a| a.pat).collect();
                 self.scrutinee(*scrut, &pats, false);
@@ -588,6 +706,17 @@ impl MoveCheck<'_, '_> {
                     self.consumed(*v);
                 }
             }
+        }
+    }
+
+    /// `e` is an operand of a binary operator, or the right side of a
+    /// compound assignment. Those that aren't Copy (strings, for `+`,
+    /// `==` and `!=`) are only read.
+    fn operand(&mut self, e: ExprId) {
+        if self.cx.t.tcx.is_copy(self.cx.t.ty(e)) {
+            self.consumed(e);
+        } else {
+            self.visit(e);
         }
     }
 
@@ -650,17 +779,28 @@ impl MoveCheck<'_, '_> {
 }
 
 /// The hint for a move out of `text`, which is behind a `&mut`
-/// reference: swap a new value in with `std.mem.replace`, or copy it. For
+/// reference: swap a new value in with `std.mem.replace` (or take it with
+/// `std.mem.take`, if its type `takes` an empty value), or copy it. For
 /// `*r` with `r` a variable, the reference `r` itself is passed.
-fn replace_hint(text: &str) -> String {
+fn replace_hint(text: &str, takes: bool) -> String {
     let is_name = |r: &&str| r.chars().all(|c| c.is_alphanumeric() || c == '_');
     match text.strip_prefix('*').filter(is_name) {
-        Some(r) => format!(
-            "swap it out with `std.mem.replace({r}, new_value)`, or copy it with `{r}.clone()`"
-        ),
+        Some(r) => format!("{}, or copy it with `{r}.clone()`", swap_out(r, takes)),
         None => format!(
-            "swap it out with `std.mem.replace(&mut {text}, new_value)`, or copy it with `{text}.clone()`"
+            "{}, or copy it with `{text}.clone()`",
+            swap_out(&format!("&mut {text}"), takes)
         ),
+    }
+}
+
+/// How to get a value out from behind the `&mut` reference `r`: take it
+/// with `std.mem.take` if its type `takes` an empty value, otherwise swap
+/// another value in with `std.mem.replace`.
+fn swap_out(r: &str, takes: bool) -> String {
+    if takes {
+        format!("take it out with `std.mem.take({r})`")
+    } else {
+        format!("swap it out with `std.mem.replace({r}, new_value)`")
     }
 }
 

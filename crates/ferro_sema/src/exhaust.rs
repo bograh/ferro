@@ -142,8 +142,14 @@ impl Cx<'_> {
             }
             TyKind::Adt(_) | TyKind::Tuple(_) | TyKind::Unit => vec![Ctor::Single],
             TyKind::Never => vec![],
-            // Patterns don't look into boxes: only `_` and bindings match one.
-            TyKind::Float(_) | TyKind::Ref(..) | TyKind::Box(_) | TyKind::Error => {
+            // Patterns don't look into boxes, strings or vectors: only `_`
+            // and bindings match one.
+            TyKind::Float(_)
+            | TyKind::Ref(..)
+            | TyKind::Box(_)
+            | TyKind::String
+            | TyKind::Vec(_)
+            | TyKind::Error => {
                 vec![Ctor::Opaque]
             }
         }
@@ -230,8 +236,7 @@ impl Cx<'_> {
         };
         match (&p.ctor, self.tcx.kind(ty)) {
             (Ctor::Variant(v), TyKind::Adt(id)) => {
-                let def = self.tcx.adt(*id);
-                let name = format!("{}.{}", def.name, def.variants()[*v as usize].name);
+                let name = self.tcx.adt(*id).variant_path(*v);
                 let fs = fields(&p.ctor);
                 if fs.is_empty() {
                     name

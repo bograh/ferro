@@ -9,8 +9,15 @@
 //! Reading a place in a *consuming* position (a `let` initializer, an
 //! assignment's right side, a call argument, ...) moves it if its type
 //! isn't Copy (`Operand::Move`); sema has checked that such a place is a
-//! whole variable. `print` arguments, `&` operands, field bases, `&self`
+//! whole variable. `print` arguments, the string operands of `+`, `==`
+//! and `!=`, `&` operands, field bases, indexed vectors, `&self`
 //! receivers and scrutinees are read without moving.
+//!
+//! `v[i]` is a place with an `Index` projection; its index is computed
+//! into a temporary first. Codegen checks the index wherever the place is
+//! used, and a bad one panics at the location of the statement using it,
+//! so lowering reads an element that is an operand into a temporary
+//! right away, with the indexing expression's span.
 //!
 //! Lowering keeps a stack of *drop scopes*: a function's parameters, the
 //! variables of each block, match arm and `if let`/`while let`, and the
@@ -31,7 +38,11 @@ use ferro_syntax::{Interner, Symbol};
 
 use crate::fir::*;
 
+mod for_loop;
+mod option;
 mod pat;
+mod string;
+mod vec;
 
 pub fn lower_module(m: &Module, t: &Tables, interner: &Interner) -> FirModule {
     let fns = (0..t.fns.len())
@@ -315,16 +326,17 @@ impl<'a> FnLowerer<'a> {
 
     // ----- operands and places -------------------------------------------
 
-    /// True for expressions that name a memory location: `x`, `x.0`.
+    /// True for expressions that name a memory location: `x`, `x.0`,
+    /// `v[i]`.
     fn is_place_expr(&self, e: ExprId) -> bool {
         if self.t.variant.contains_key(&e) {
             return false;
         }
         match &self.m.expr(e).kind {
             ExprKind::Name(_) => true,
-            ExprKind::TupleField(base, _, _) | ExprKind::Field(base, _) => {
-                self.is_place_expr(*base)
-            }
+            ExprKind::TupleField(base, _, _)
+            | ExprKind::Field(base, _)
+            | ExprKind::Index(base, _) => self.is_place_expr(*base),
             // What a reference points to is a place, wherever the
             // reference came from.
             ExprKind::Deref(_) => true,
@@ -352,7 +364,25 @@ impl<'a> FnLowerer<'a> {
                 self.deref_place_of(*base).project(Proj::Field(index))
             }
             ExprKind::Deref(base) => self.place_of(*base).project(Proj::Deref),
+            ExprKind::Index(base, index) => {
+                let vec = self.deref_place_of(*base);
+                let i = self.temp(Ty::I64);
+                self.lower_into(&i, *index);
+                vec.project(Proj::Index(i.local))
+            }
             _ => self.temp_of(e),
+        }
+    }
+
+    /// The span for a statement that uses `place`, the place of `e`, from
+    /// an expression with span `span`: `e`'s own, if the place has an
+    /// index, so that a bad index panics at the indexing expression
+    /// (`&v[9]` at `v[9]`, not at the `&`).
+    fn place_span(&self, place: &Place, e: ExprId, span: Span) -> Span {
+        if place.index_locals().next().is_some() {
+            self.m.expr(e).span
+        } else {
+            span
         }
     }
 
@@ -421,6 +451,13 @@ impl<'a> FnLowerer<'a> {
             },
             _ => {
                 let place = self.place_of(e);
+                if self.t.tcx.is_copy(ty) && place.index_locals().next().is_some() {
+                    // Read the element now, so a bad index panics here.
+                    let tmp = self.temp(ty);
+                    let span = self.m.expr(e).span;
+                    self.assign(&tmp, Rvalue::Use(Operand::Copy(place)), span);
+                    return Operand::Copy(tmp);
+                }
                 self.read(place, ty)
             }
         }
@@ -469,6 +506,10 @@ impl<'a> FnLowerer<'a> {
             ExprKind::Ref(_, a) => self.place_of(a),
             _ => self.place_of(e).project(Proj::Deref),
         };
+        let span = match self.m.expr(e).kind {
+            ExprKind::Ref(_, a) => self.place_span(&place, a, span),
+            _ => span,
+        };
         let place = (0..c.boxes).fold(place, |p, _| p.project(Proj::Deref));
         let (_, mutable) = self.t.tcx.pointee(c.to).expect("coerced to a reference");
         let tmp = self.temp(c.to);
@@ -476,16 +517,30 @@ impl<'a> FnLowerer<'a> {
         Operand::Copy(tmp)
     }
 
-    /// The arguments of `print`/`println`/`eprintln`, left to right. They
-    /// are only borrowed: Copy values are read as for `operands`, and other
-    /// values are read where they are, without moving.
-    fn print_operands(&mut self, es: &[ExprId]) -> Vec<Operand> {
+    /// Operands that are only borrowed, left to right: the arguments of
+    /// `print`/`println`/`eprintln` and the string operands of `+`, `==`
+    /// and `!=`. Copy values are read as for `operands`, and other values
+    /// are read where they are, without moving. An element of a vector is
+    /// borrowed right away, so that a bad index panics at the indexing
+    /// expression, before the later operands are evaluated.
+    fn borrowed_operands(&mut self, es: &[ExprId]) -> Vec<Operand> {
         let n = es.len();
         es.iter()
             .enumerate()
             .map(|(i, &e)| {
-                if !self.t.tcx.is_copy(self.t.ty(e)) {
-                    Operand::Copy(self.place_of(e))
+                let ty = self.t.ty(e);
+                if !self.t.tcx.is_copy(ty) {
+                    let place = self.place_of(e);
+                    let ref_ty = self.t.tcx.lookup(&TyKind::Ref(false, ty));
+                    match ref_ty {
+                        Some(ref_ty) if place.index_locals().next().is_some() => {
+                            let span = self.place_span(&place, e, self.m.expr(e).span);
+                            let r = self.temp(ref_ty);
+                            self.assign(&r, Rvalue::Ref(false, place), span);
+                            Operand::Copy(r.project(Proj::Deref))
+                        }
+                        _ => Operand::Copy(place),
+                    }
                 } else if i + 1 < n {
                     self.stable_operand(e)
                 } else {
@@ -512,17 +567,34 @@ impl<'a> FnLowerer<'a> {
             | ExprKind::Float(_)
             | ExprKind::Char(_)
             | ExprKind::Bool(_)
-            | ExprKind::Unit
-            | ExprKind::Name(_)
+            | ExprKind::Unit => {
+                let op = self.operand(e);
+                self.assign(dest, Rvalue::Use(op), span);
+            }
+            ExprKind::Name(_)
             | ExprKind::TupleField(..)
             | ExprKind::Field(..)
-            | ExprKind::Deref(_) => {
-                let op = self.operand(e);
+            | ExprKind::Deref(_)
+            | ExprKind::Index(..) => {
+                let place = self.place_of(e);
+                let op = self.read(place, self.t.ty(e));
                 self.assign(dest, Rvalue::Use(op), span);
             }
             ExprKind::Ref(mutable, a) => {
                 let place = self.place_of(*a);
-                self.assign(dest, Rvalue::Ref(*mutable, place), span);
+                // `&(return 1)` never makes a reference.
+                if self.t.ty(e) != Ty::NEVER {
+                    let span = self.place_span(&place, *a, span);
+                    self.assign(dest, Rvalue::Ref(*mutable, place), span);
+                }
+            }
+            ExprKind::VecLit(elems) => {
+                let ops = self.operands(elems);
+                let ty = self.t.ty(e);
+                // `vec[return 1]` never makes a vector.
+                if ty != Ty::NEVER {
+                    self.assign(dest, Rvalue::Vec(ty, ops), span);
+                }
             }
             ExprKind::Unary(ast::UnOp::Neg, a)
                 if matches!(self.m.expr(*a).kind, ExprKind::Int(_) | ExprKind::Float(_)) =>
@@ -579,15 +651,19 @@ impl<'a> FnLowerer<'a> {
                     let op = self.operand(args[0]);
                     self.assign(dest, Rvalue::BoxNew(op), span);
                 }
-                MethodRes::MemSwap | MethodRes::MemReplace => {
+                MethodRes::MemSwap | MethodRes::MemReplace | MethodRes::MemTake => {
                     let ops = self.operands(args);
-                    let callee = if self.t.method[&e] == MethodRes::MemSwap {
-                        Callee::MemSwap
-                    } else {
-                        Callee::MemReplace
+                    let callee = match self.t.method[&e] {
+                        MethodRes::MemSwap => Callee::MemSwap,
+                        MethodRes::MemReplace => Callee::MemReplace,
+                        _ => Callee::MemTake,
                     };
                     self.emit_call(dest, callee, ops, span);
                 }
+                MethodRes::StringNew => self.assign(dest, Rvalue::Str(String::new()), span),
+                MethodRes::String(m) => self.lower_string_method(dest, m, *recv, args, span),
+                MethodRes::VecNew => self.assign(dest, Rvalue::Vec(self.t.ty(e), vec![]), span),
+                MethodRes::Vec(m) => self.lower_vec_method(dest, m, *recv, args, span),
                 MethodRes::BoxInner => {
                     if self.t.tcx.box_inner(self.t.ty(args[0])).is_none() {
                         // `Box.into_inner(return)`: nothing to unbox.
@@ -597,13 +673,26 @@ impl<'a> FnLowerer<'a> {
                     let op = self.operand(args[0]);
                     self.assign(dest, Rvalue::BoxInner(op), span);
                 }
+                MethodRes::IsVariant(vi) => self.lower_is_variant(dest, *recv, vi, span),
+                MethodRes::Unwrap => self.lower_unwrap(dest, e, *recv),
+                MethodRes::UnwrapOr => self.lower_unwrap_or(dest, *recv, args[0], span),
+                MethodRes::VariantToOption(vi) => self.lower_variant_to_option(dest, e, *recv, vi),
             },
             ExprKind::Binary(ast::BinOp::And, a, b) => self.short_circuit(dest, *a, *b, true),
             ExprKind::Binary(ast::BinOp::Or, a, b) => self.short_circuit(dest, *a, *b, false),
             ExprKind::Binary(op, a, b) => {
-                let ops = self.operands(&[*a, *b]);
+                // Strings are compared and joined where they are.
+                let ops = if [a, b].iter().all(|x| self.t.tcx.is_copy(self.t.ty(**x))) {
+                    self.operands(&[*a, *b])
+                } else {
+                    self.borrowed_operands(&[*a, *b])
+                };
                 let [l, r] = <[Operand; 2]>::try_from(ops).unwrap();
                 self.assign(dest, Rvalue::Binary(*op, l, r), span);
+            }
+            ExprKind::Assign(Some(_), lhs, rhs) if self.t.ty(*lhs) == Ty::STRING => {
+                self.lower_string_append(*lhs, *rhs, span);
+                self.assign_unit(dest, span);
             }
             ExprKind::Assign(op, lhs, rhs) => {
                 let place = self.place_of(*lhs);
@@ -631,6 +720,7 @@ impl<'a> FnLowerer<'a> {
                 self.assign_unit(dest, span);
             }
             ExprKind::Call(callee, args) => self.call(dest, e, *callee, args),
+            ExprKind::Try(a) => self.lower_try(dest, *a, span),
             ExprKind::If(cond, then, els) => {
                 let cond = self.scoped_operand(*cond);
                 let then_bb = self.new_block();
@@ -659,6 +749,7 @@ impl<'a> FnLowerer<'a> {
             ExprKind::WhileLet(pat, scrut, body) => {
                 self.lower_while_let(dest, span, *pat, *scrut, body)
             }
+            ExprKind::For(pat, target, body) => self.lower_for(dest, span, *pat, *target, body),
             ExprKind::While(cond, body) => {
                 let head = self.new_block();
                 let body_bb = self.new_block();
@@ -739,7 +830,8 @@ impl<'a> FnLowerer<'a> {
                 self.drop_scopes_from(0, span);
                 self.diverge(Terminator::Return);
             }
-            ExprKind::Str(_) | ExprKind::Error => {
+            ExprKind::Str(text) => self.assign(dest, Rvalue::Str(text.clone()), span),
+            ExprKind::Error => {
                 panic!(
                     "unexpected expression in lowering at {span:?}; type checking should have rejected it"
                 )
@@ -780,27 +872,30 @@ impl<'a> FnLowerer<'a> {
     fn receiver(&mut self, id: FnId, recv: ExprId) -> Operand {
         let info = self.t.fn_info(id);
         let param_ty = info.sig.params[0];
-        let recv_ty = self.t.ty(recv);
-        let span = self.m.expr(recv).span;
-        let kind = info.receiver.expect("method has a receiver");
-        match kind {
-            // Already a reference of the right kind (`self` inside another
-            // method): pass it on.
-            ReceiverKind::Ref | ReceiverKind::RefMut if recv_ty == param_ty => self.operand(recv),
-            // Borrow the value, reborrowing through references
-            // (`&*self` for a `&mut self` calling a `&self` method).
-            ReceiverKind::Ref | ReceiverKind::RefMut => {
-                let place = self.deref_place_of(recv);
-                let tmp = self.temp(param_ty);
-                let wanted_mut = kind == ReceiverKind::RefMut;
-                self.assign(&tmp, Rvalue::Ref(wanted_mut, place), span);
-                Operand::Copy(tmp)
-            }
+        match info.receiver.expect("method has a receiver") {
+            ReceiverKind::Ref | ReceiverKind::RefMut => self.borrowed_receiver(recv, param_ty),
             // A value receiver is moved before the arguments are evaluated
             // (`b.sum(b.bump())`). It is never a reference: sema rejects
             // moving out of one (E0305).
             ReceiverKind::Value => self.stable_operand(recv),
         }
+    }
+
+    /// The receiver `recv` of a method that takes `&self` or `&mut self`,
+    /// as the reference type `param_ty`.
+    fn borrowed_receiver(&mut self, recv: ExprId, param_ty: Ty) -> Operand {
+        // Already a reference of the right kind (`self` inside another
+        // method): pass it on.
+        if self.t.ty(recv) == param_ty {
+            return self.operand(recv);
+        }
+        // Borrow the value, reborrowing through references (`&*self` for
+        // a `&mut self` calling a `&self` method).
+        let (_, mutable) = self.t.tcx.pointee(param_ty).expect("a reference receiver");
+        let place = self.deref_place_of(recv);
+        let tmp = self.temp(param_ty);
+        self.assign(&tmp, Rvalue::Ref(mutable, place), self.m.expr(recv).span);
+        Operand::Copy(tmp)
     }
 
     /// A call to a user function whose arguments are already lowered.
@@ -841,6 +936,8 @@ impl<'a> FnLowerer<'a> {
                 });
                 return;
             }
+            Res::Builtin(Builtin::ReadLine) => (Callee::ReadLine, vec![]),
+            Res::Builtin(Builtin::ReadFile) => (Callee::ReadFile, self.operands(args)),
             Res::Builtin(b) => {
                 let pieces = self.t.fmt[&call].clone();
                 let callee = Callee::Print {
@@ -848,7 +945,7 @@ impl<'a> FnLowerer<'a> {
                     newline: b != Builtin::Print,
                     stderr: b == Builtin::Eprintln,
                 };
-                (callee, self.print_operands(&args[1..]))
+                (callee, self.borrowed_operands(&args[1..]))
             }
             Res::Local(_) => unreachable!("calling a local is rejected by type checking"),
         };

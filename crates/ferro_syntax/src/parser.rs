@@ -18,6 +18,7 @@ pub fn parse(file: &SourceFile, interner: &mut Interner, diags: &mut Diagnostics
     let self_value = interner.intern("self");
     let self_type = interner.intern("Self");
     let mut_sym = interner.intern("mut");
+    let vec_sym = interner.intern("vec");
     Parser {
         tokens,
         pos: 0,
@@ -27,6 +28,7 @@ pub fn parse(file: &SourceFile, interner: &mut Interner, diags: &mut Diagnostics
         self_value,
         self_type,
         mut_sym,
+        vec_sym,
         no_struct_lit: false,
     }
     .parse_module()
@@ -44,6 +46,8 @@ struct Parser<'a> {
     self_value: Symbol,
     self_type: Symbol,
     mut_sym: Symbol,
+    /// The symbol for `vec`: `vec[` always starts a vector literal.
+    vec_sym: Symbol,
     /// Set while parsing the condition of `if`/`while`, where `x {` starts
     /// the body rather than a struct literal (as in Rust).
     no_struct_lit: bool,
@@ -648,14 +652,26 @@ impl Parser<'_> {
 
     fn parse_parenthesized_inner<T>(
         &mut self,
+        item: impl FnMut(&mut Self) -> Option<T>,
+    ) -> Option<(Vec<T>, bool, Span)> {
+        self.parse_delimited(TokenKind::LParen, TokenKind::RParen, item)
+    }
+
+    /// `open item, item, ... close`, allowing line breaks and a trailing
+    /// comma. Returns the items, whether a trailing comma was present, and
+    /// the span of `close`.
+    fn parse_delimited<T>(
+        &mut self,
+        open: TokenKind,
+        close: TokenKind,
         mut item: impl FnMut(&mut Self) -> Option<T>,
     ) -> Option<(Vec<T>, bool, Span)> {
-        self.expect(TokenKind::LParen)?;
+        self.expect(open)?;
         let mut items = vec![];
         let mut trailing_comma = false;
         loop {
             self.skip_newlines();
-            if self.at(&TokenKind::RParen) {
+            if self.at(&close) {
                 break;
             }
             items.push(item(self)?);
@@ -666,7 +682,7 @@ impl Parser<'_> {
             }
         }
         self.skip_newlines();
-        let end = self.expect(TokenKind::RParen)?;
+        let end = self.expect(close)?;
         Some((items, trailing_comma, end))
     }
 
@@ -921,6 +937,10 @@ impl Parser<'_> {
 
     fn parse_expr(&mut self) -> Option<ExprId> {
         let lhs = self.parse_binary(1)?;
+        if matches!(self.peek(), TokenKind::DotDot | TokenKind::DotDotEq) {
+            self.range_error();
+            return None;
+        }
         let op = match self.peek() {
             TokenKind::Eq => None,
             TokenKind::PlusEq => Some(BinOp::Add),
@@ -1039,9 +1059,91 @@ impl Parser<'_> {
                         expr = self.alloc(ExprKind::Field(expr, name), span);
                     }
                 }
+                TokenKind::Question => {
+                    let end = self.bump().span;
+                    let span = self.span_of(expr).to(end);
+                    expr = self.alloc(ExprKind::Try(expr), span);
+                }
+                TokenKind::LBracket => {
+                    self.bump();
+                    let index = self.with_struct_lits(true, |p| {
+                        p.skip_newlines();
+                        let index = p.parse_expr()?;
+                        p.skip_newlines();
+                        Some(index)
+                    })?;
+                    let end = self.expect(TokenKind::RBracket)?;
+                    let span = self.span_of(expr).to(end);
+                    expr = self.alloc(ExprKind::Index(expr, index), span);
+                }
                 _ => return Some(expr),
             }
         }
+    }
+
+    /// E0103 for the `..` or `..=` at the current token, outside the
+    /// places a range may be: the target of a `for` loop (`a..b`) and a
+    /// pattern (`a..=b`).
+    fn range_error(&mut self) {
+        let span = self.peek_span();
+        let d = if self.at(&TokenKind::DotDot) {
+            Diagnostic::error(
+                "E0103",
+                "a range `a..b` can only be the target of a `for` loop",
+            )
+            .primary(span, "ranges aren't values")
+            .hint("loop over it with `for i in a..b { ... }`, or use a `while` loop")
+        } else {
+            Diagnostic::error("E0103", "an inclusive range `a..=b` can only be a pattern")
+                .primary(span, "not allowed in an expression")
+                .hint("a `for` loop takes a half-open range `a..b`, which stops before `b`")
+        };
+        self.diags.push(d);
+    }
+
+    /// E0103 for a `for` loop's range with no `which` (lower or upper)
+    /// bound, at the `..`: `for i in ..n` or `for i in n..`.
+    fn missing_bound(&mut self, which: &str, span: Span) {
+        self.diags.push(
+            Diagnostic::error("E0103", "a range in a `for` loop needs both bounds")
+                .primary(span, format!("no {which} bound"))
+                .hint("write both bounds, as in `for i in 0..n`; to loop without an end, use `loop` or `while`"),
+        );
+    }
+
+    /// `for pat in target { body }`. The target is a range `lo..hi` or an
+    /// expression, with no struct literals at its top level, as for the
+    /// condition of `while`.
+    fn parse_for(&mut self) -> Option<ExprId> {
+        let start = self.bump().span; // for
+        let pat = self.parse_pattern()?;
+        self.expect(TokenKind::In)?;
+        let target = self.with_struct_lits(false, |p| {
+            if matches!(p.peek(), TokenKind::DotDot | TokenKind::DotDotEq) {
+                p.missing_bound("lower", p.peek_span());
+                return None;
+            }
+            let lo = p.parse_binary(1)?;
+            match p.peek() {
+                TokenKind::DotDot => {
+                    let dots = p.bump().span;
+                    if p.at(&TokenKind::LBrace) {
+                        p.missing_bound("upper", dots);
+                        return None;
+                    }
+                    let hi = p.parse_binary(1)?;
+                    Some(ForTarget::Range(lo, hi))
+                }
+                TokenKind::DotDotEq => {
+                    p.range_error();
+                    None
+                }
+                _ => Some(ForTarget::Expr(lo)),
+            }
+        })?;
+        let body = self.parse_block()?;
+        let span = start.to(body.span);
+        Some(self.alloc(ExprKind::For(pat, target, body), span))
     }
 
     /// Call arguments: `( expr, ... )`. Returns them and the span of `)`.
@@ -1061,6 +1163,15 @@ impl Parser<'_> {
             TokenKind::False => ExprKind::Bool(false),
             TokenKind::Ident(_) if !self.no_struct_lit && self.peek_at(1) == &TokenKind::LBrace => {
                 return self.parse_struct_lit();
+            }
+            TokenKind::Ident(sym)
+                if sym == self.vec_sym && self.peek_at(1) == &TokenKind::LBracket =>
+            {
+                self.bump();
+                let (elems, _, end) = self.with_struct_lits(true, |p| {
+                    p.parse_delimited(TokenKind::LBracket, TokenKind::RBracket, Self::parse_expr)
+                })?;
+                return Some(self.alloc(ExprKind::VecLit(elems), span.to(end)));
             }
             TokenKind::Ident(sym) => ExprKind::Name(sym),
             TokenKind::SelfValue => ExprKind::Name(self.self_value),
@@ -1090,6 +1201,7 @@ impl Parser<'_> {
                 let span = span.to(body.span);
                 return Some(self.alloc(ExprKind::While(cond, body), span));
             }
+            TokenKind::For => return self.parse_for(),
             TokenKind::Loop => {
                 self.bump();
                 let body = self.parse_block()?;
@@ -1349,6 +1461,34 @@ mod tests {
     }
 
     #[test]
+    fn for_loops() {
+        assert_eq!(
+            body("for i in 0..n + 1 { f(i) }"),
+            "(block => (for i (.. 0 (+ n 1)) (block => (call f i))))"
+        );
+        assert_eq!(
+            body("for x in &mut v {\n  *x += 1\n}"),
+            "(block => (for x (&mut v) (block => (+= (* x) 1))))"
+        );
+        assert_eq!(
+            body("for (a, _) in &s.chars() {}"),
+            "(block => (for (tuple a _) (& (method s chars)) (block)))"
+        );
+        // The target has no struct literals at its top level.
+        assert_eq!(
+            body("for p in &ps { p }"),
+            "(block => (for p (& ps) (block => p)))"
+        );
+        // A range is only a `for` target; `..=` only a pattern.
+        assert_eq!(parse_str("fn f() { let r = 0..10 }").1, vec!["E0103"]);
+        assert_eq!(parse_str("fn f() { g(1..2) }").1, vec!["E0103"]);
+        assert_eq!(parse_str("fn f() { for i in 0..=9 {} }").1, vec!["E0103"]);
+        assert_eq!(parse_str("fn f() { for i in 0.. {} }").1, vec!["E0103"]);
+        assert_eq!(parse_str("fn f() { for i in ..9 {} }").1, vec!["E0103"]);
+        assert_eq!(parse_str("fn f() { for i 0..9 {} }").1, vec!["E0101"]);
+    }
+
+    #[test]
     fn functions() {
         assert_eq!(
             ok("fn add(a: int, b: int) -> int {\n  a + b\n}\n\nfn main() {}"),
@@ -1424,6 +1564,53 @@ mod tests {
         );
         // A `*` at the start of a line starts a new statement.
         assert_eq!(body("f()\n*r = 2"), "(block (call f); => (= (* r) 2))");
+    }
+
+    #[test]
+    fn question_mark() {
+        // `?` is postfix: it binds as tightly as calls and `.`, and tighter
+        // than prefix operators.
+        assert_eq!(body("f()?"), "(block => (? (call f)))");
+        assert_eq!(
+            body("a.b()?.c?.d(1)?"),
+            "(block => (? (method (? (. (? (method a b)) c)) d 1)))"
+        );
+        assert_eq!(body("-x? + *r?"), "(block => (+ (- (? x)) (* (? r))))");
+        assert_eq!(body("x??"), "(block => (? (? x)))");
+        assert_eq!(
+            body(
+                "let v = f()?
+v"
+            ),
+            "(block (let v (? (call f))) => v)"
+        );
+        // A `?` can't start a statement.
+        assert_eq!(parse_str("fn f() {\n  x\n  ?\n}").1, vec!["E0102"]);
+    }
+
+    #[test]
+    fn indexing_and_vec_literals() {
+        assert_eq!(body("v[i]"), "(block => (index v i))");
+        assert_eq!(
+            body("v[i][j + 1].x = 2"),
+            "(block => (= (. (index (index v i) (+ j 1)) x) 2))"
+        );
+        assert_eq!(body("&mut v[0]"), "(block => (&mut (index v 0)))");
+        assert_eq!(
+            body("f()[0].len()"),
+            "(block => (method (index (call f) 0) len))"
+        );
+        assert_eq!(body("vec[]"), "(block => (vec))");
+        assert_eq!(
+            body("vec[1, a + 2,\n  vec[3],\n]"),
+            "(block => (vec 1 (+ a 2) (vec 3)))"
+        );
+        // `vec[` always starts a literal; `vec` alone is a name.
+        assert_eq!(body("vec[0][1]"), "(block => (index (vec 0) 1))");
+        assert_eq!(body("vec + 1"), "(block => (+ vec 1))");
+        // A `[` on the next line doesn't index.
+        assert_eq!(parse_str("fn f() {\n  v\n  [1]\n}").1, vec!["E0102"]);
+        assert_eq!(parse_str("fn f() { v[1 }").1, vec!["E0101"]);
     }
 
     #[test]

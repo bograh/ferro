@@ -1,0 +1,32 @@
+// Elements can't be moved out of a vector (E0306): that would leave a
+// hole. Two indices of one vector may name the same element, so passing
+// a mutable borrow of one with any other borrow of the vector is E0303,
+// and changing a vector while a `match` holds one of its elements is
+// E0304.
+fn take(s: String) {}
+fn both(a: &mut String, b: &String) {}
+fn grow(v: &mut Vec[int], n: int) {}
+
+fn main() {
+    var v = vec["a", "b"]
+    let s = v[0] // error: E0306 @ 12
+    take(v[1]) // error: E0306 @ 13
+    match v[0] { // error: E0306 @ 14
+        t => println("{}", t)
+    }
+    var nested = vec[vec["x"]]
+    let inner = nested[0][0] // error: E0306 @ 18
+    both(&mut v[0], &v[1]) // error: E0303 @ 19
+    both(&mut nested[0][0], &nested[0][0]) // error: E0303 @ 20
+    std.mem.swap(&mut v[0], &mut v[1]) // error: E0303 @ 21
+    var nums = vec[1]
+    grow(&mut nums, nums[0]) // error: E0303 @ 23
+    match &v[0] {
+        x => v.push(x.clone()) // error: E0304 @ 25
+    }
+    var i = 0
+    while i < 2 {
+        let moved = v[i] // error: E0306 @ 29
+        i += 1
+    }
+}

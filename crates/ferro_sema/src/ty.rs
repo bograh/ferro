@@ -115,6 +115,12 @@ pub enum TyKind {
     /// `Box[T]`: a `T` on the heap, owned by the box. It is freed when the
     /// box is dropped.
     Box(Ty),
+    /// `String`: owned UTF-8 text on the heap, freed when the string is
+    /// dropped.
+    String,
+    /// `Vec[T]`: a growable list of `T`s on the heap, owned by the vector.
+    /// Its elements are dropped, in order, when it is dropped.
+    Vec(Ty),
     Never,
     Error,
 }
@@ -135,19 +141,77 @@ impl Ty {
     pub const UNIT: Ty = Ty(12);
     pub const NEVER: Ty = Ty(13);
     pub const ERROR: Ty = Ty(14);
+    pub const STRING: Ty = Ty(15);
 }
 
 /// Index into `TyCtx::adts`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AdtId(pub u32);
 
-/// A user-defined type.
+/// A user-defined type, or an instance of a built-in generic enum.
 #[derive(Clone, Debug)]
 pub struct AdtDef {
+    /// The type as written: `Point`, or `Option[i64]` for a built-in enum.
     pub name: String,
-    /// The span of the name in the declaration.
+    /// The span of the name in the declaration; empty for a built-in enum.
     pub span: Span,
     pub kind: AdtKind,
+    /// Which built-in enum this is an instance of, if any.
+    pub builtin: Option<BuiltinEnum>,
+}
+
+/// The built-in generic enums. Each instance (`Option[int]`,
+/// `Result[int, bool]`) is an ordinary enum, made by `TyCtx::option` or
+/// `TyCtx::result`. Their variants are written without the enum's name,
+/// and each variant field is called `0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BuiltinEnum {
+    /// `Option[T]`: `None` (variant 0) or `Some(T)` (variant 1).
+    Option,
+    /// `Result[T, E]`: `Ok(T)` (variant 0) or `Err(E)` (variant 1).
+    Result,
+}
+
+impl BuiltinEnum {
+    pub const NONE: u32 = 0;
+    pub const SOME: u32 = 1;
+    pub const OK: u32 = 0;
+    pub const ERR: u32 = 1;
+
+    /// The built-in enum that has a variant called `sym`: `Option` for
+    /// `Some` and `None`, `Result` for `Ok` and `Err`.
+    pub fn of_variant(sym: Symbol) -> Option<BuiltinEnum> {
+        match sym {
+            Symbol::SOME | Symbol::NONE => Some(BuiltinEnum::Option),
+            Symbol::OK | Symbol::ERR => Some(BuiltinEnum::Result),
+            _ => None,
+        }
+    }
+
+    /// `Option` or `Result`.
+    pub fn name(self) -> &'static str {
+        match self {
+            BuiltinEnum::Option => "Option",
+            BuiltinEnum::Result => "Result",
+        }
+    }
+
+    /// The variant that holds a value, which `?` and `unwrap` take out:
+    /// `Some` or `Ok`.
+    pub fn success(self) -> u32 {
+        match self {
+            BuiltinEnum::Option => BuiltinEnum::SOME,
+            BuiltinEnum::Result => BuiltinEnum::OK,
+        }
+    }
+
+    /// The other variant, which `?` returns early with: `None` or `Err`.
+    pub fn failure(self) -> u32 {
+        match self {
+            BuiltinEnum::Option => BuiltinEnum::NONE,
+            BuiltinEnum::Result => BuiltinEnum::ERR,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -203,6 +267,16 @@ impl AdtDef {
         self.variants().iter().position(|v| v.sym == sym)
     }
 
+    /// How variant `vi` is written in messages: `Shape.Circle`, or just
+    /// `Some` for a built-in enum.
+    pub fn variant_path(&self, vi: u32) -> String {
+        let v = &self.variants()[vi as usize].name;
+        match self.builtin {
+            Some(_) => v.clone(),
+            None => format!("{}.{v}", self.name),
+        }
+    }
+
     /// The type of every value directly inside this type, over all variants.
     pub fn all_field_tys(&self) -> Vec<Ty> {
         match &self.kind {
@@ -222,6 +296,9 @@ pub struct TyCtx {
     kinds: Vec<TyKind>,
     map: HashMap<TyKind, Ty>,
     pub adts: Vec<AdtDef>,
+    /// The instances of the built-in enums made so far, by their type
+    /// arguments.
+    builtin_enums: HashMap<(BuiltinEnum, Vec<Ty>), Ty>,
 }
 
 impl Default for TyCtx {
@@ -236,6 +313,7 @@ impl TyCtx {
             kinds: vec![],
             map: HashMap::new(),
             adts: vec![],
+            builtin_enums: HashMap::new(),
         };
         for it in IntTy::ALL {
             tcx.intern(TyKind::Int(it));
@@ -248,6 +326,7 @@ impl TyCtx {
             TyKind::Unit,
             TyKind::Never,
             TyKind::Error,
+            TyKind::String,
         ] {
             tcx.intern(kind);
         }
@@ -269,6 +348,80 @@ impl TyCtx {
         let id = AdtId(self.adts.len() as u32);
         self.adts.push(def);
         self.intern(TyKind::Adt(id))
+    }
+
+    /// `Option[t]`, made on first use.
+    pub fn option(&mut self, t: Ty) -> Ty {
+        self.builtin_enum(
+            BuiltinEnum::Option,
+            vec![t],
+            vec![
+                ("None", Symbol::NONE, None),
+                ("Some", Symbol::SOME, Some(t)),
+            ],
+        )
+    }
+
+    /// `Result[t, e]`, made on first use.
+    pub fn result(&mut self, t: Ty, e: Ty) -> Ty {
+        self.builtin_enum(
+            BuiltinEnum::Result,
+            vec![t, e],
+            vec![("Ok", Symbol::OK, Some(t)), ("Err", Symbol::ERR, Some(e))],
+        )
+    }
+
+    /// The instance of `which` for the type arguments `args`, with the
+    /// given variants (each a name and an optional field type).
+    fn builtin_enum(
+        &mut self,
+        which: BuiltinEnum,
+        args: Vec<Ty>,
+        variants: Vec<(&str, Symbol, Option<Ty>)>,
+    ) -> Ty {
+        let key = (which, args);
+        if let Some(&ty) = self.builtin_enums.get(&key) {
+            return ty;
+        }
+        let args: Vec<String> = key.1.iter().map(|t| self.display(*t)).collect();
+        let variants = variants
+            .into_iter()
+            .map(|(name, sym, field)| VariantDef {
+                name: name.to_string(),
+                sym,
+                span: Span::default(),
+                // Variant fields are matched by position, never by name.
+                fields: field
+                    .map(|ty| FieldDef {
+                        name: "0".to_string(),
+                        sym,
+                        ty,
+                    })
+                    .into_iter()
+                    .collect(),
+            })
+            .collect();
+        let ty = self.add_adt(AdtDef {
+            name: format!("{}[{}]", which.name(), args.join(", ")),
+            span: Span::default(),
+            kind: AdtKind::Enum(variants),
+            builtin: Some(which),
+        });
+        self.builtin_enums.insert(key, ty);
+        ty
+    }
+
+    /// Which built-in enum `ty` is an instance of, if any.
+    pub fn builtin_enum_of(&self, ty: Ty) -> Option<BuiltinEnum> {
+        self.adt_of(ty).and_then(|(_, def)| def.builtin)
+    }
+
+    /// The type that variant `vi` of the built-in enum `ty` holds: `T` for
+    /// `Some` and `Ok`, `E` for `Err`. `None` for `None` or another type.
+    pub fn builtin_payload(&self, ty: Ty, vi: u32) -> Option<Ty> {
+        let (_, def) = self.adt_of(ty)?;
+        def.builtin?;
+        def.variants()[vi as usize].fields.first().map(|f| f.ty)
     }
 
     pub fn adt(&self, id: AdtId) -> &AdtDef {
@@ -297,6 +450,14 @@ impl TyCtx {
     pub fn pointee(&self, ty: Ty) -> Option<(Ty, bool)> {
         match self.kind(ty) {
             TyKind::Ref(mutable, inner) => Some((*inner, *mutable)),
+            _ => None,
+        }
+    }
+
+    /// For `Vec[T]`, the element type `T`; otherwise `None`.
+    pub fn vec_elem(&self, ty: Ty) -> Option<Ty> {
+        match self.kind(ty) {
+            TyKind::Vec(elem) => Some(*elem),
             _ => None,
         }
     }
@@ -358,13 +519,21 @@ impl TyCtx {
         match self.kind(ty) {
             TyKind::Ref(..) => true,
             TyKind::Tuple(elems) => elems.iter().any(|t| self.contains_ref(*t)),
-            TyKind::Box(inner) => self.contains_ref(*inner),
+            TyKind::Box(inner) | TyKind::Vec(inner) => self.contains_ref(*inner),
+            // User types can't hold references (E0310 on their fields),
+            // but `Some(r)` would make an `Option[&T]`.
+            TyKind::Adt(id) if self.adt(*id).builtin.is_some() => self
+                .adt(*id)
+                .all_field_tys()
+                .iter()
+                .any(|t| self.contains_ref(*t)),
             _ => false,
         }
     }
 
-    /// True if dropping a value of type `ty` must free memory: a box, or
-    /// a tuple, struct or enum that holds one anywhere.
+    /// True if dropping a value of type `ty` must free memory: a box, a
+    /// string or a vector, or a tuple, struct or enum that holds one
+    /// anywhere.
     pub fn needs_drop(&self, ty: Ty) -> bool {
         self.needs_drop_inner(ty, &mut HashSet::new())
     }
@@ -374,13 +543,13 @@ impl TyCtx {
     /// of paths through them (`T2 { a: T1, b: T1 }` looks at `T1` once).
     fn needs_drop_inner(&self, ty: Ty, seen: &mut HashSet<AdtId>) -> bool {
         match self.kind(ty) {
-            TyKind::Box(_) => true,
+            TyKind::Box(_) | TyKind::String | TyKind::Vec(_) => true,
             TyKind::Tuple(elems) => elems.iter().any(|t| self.needs_drop_inner(*t, seen)),
             TyKind::Adt(id) => {
                 // A type seen before either needs no drop (otherwise the
                 // search would have stopped there) or is being looked at:
-                // a type that contains itself does so through a box, which
-                // answers the question on its own.
+                // a type that contains itself does so through a box or a
+                // vector, which answers the question on its own.
                 if !seen.insert(*id) {
                     return false;
                 }
@@ -406,7 +575,7 @@ impl TyCtx {
 
     /// True for types whose values are copied rather than moved: scalars,
     /// `()`, references, and tuples made only of such types. Structs,
-    /// enums and boxes are moved.
+    /// enums, boxes, strings and vectors are moved.
     pub fn is_copy(&self, ty: Ty) -> bool {
         match self.kind(ty) {
             TyKind::Int(_)
@@ -418,8 +587,17 @@ impl TyCtx {
             | TyKind::Error
             | TyKind::Ref(..) => true,
             TyKind::Tuple(elems) => elems.iter().all(|t| self.is_copy(*t)),
-            TyKind::Adt(_) | TyKind::Box(_) => false,
+            TyKind::Adt(_) | TyKind::Box(_) | TyKind::String | TyKind::Vec(_) => false,
         }
+    }
+
+    /// True for the types that `std.mem.take` works on: those with an
+    /// empty value to leave behind. That is `""` for a `String`, an empty
+    /// vector for a `Vec` and `None` for an `Option`.
+    pub fn has_empty_value(&self, ty: Ty) -> bool {
+        ty == Ty::STRING
+            || self.vec_elem(ty).is_some()
+            || self.builtin_enum_of(ty) == Some(BuiltinEnum::Option)
     }
 
     pub fn is_int(&self, ty: Ty) -> bool {
@@ -458,6 +636,8 @@ impl TyCtx {
             TyKind::Ref(false, inner) => format!("&{}", self.display(*inner)),
             TyKind::Ref(true, inner) => format!("&mut {}", self.display(*inner)),
             TyKind::Box(inner) => format!("Box[{}]", self.display(*inner)),
+            TyKind::String => "String".into(),
+            TyKind::Vec(elem) => format!("Vec[{}]", self.display(*elem)),
             TyKind::Never => "!".into(),
             TyKind::Error => "{error}".into(),
         }
@@ -479,6 +659,7 @@ mod tests {
         assert_eq!(tcx.intern(TyKind::Unit), Ty::UNIT);
         assert_eq!(tcx.intern(TyKind::Never), Ty::NEVER);
         assert_eq!(tcx.intern(TyKind::Error), Ty::ERROR);
+        assert_eq!(tcx.intern(TyKind::String), Ty::STRING);
         assert_eq!(tcx.display(Ty::I64), "i64");
         assert_eq!(tcx.display(Ty::F32), "f32");
         assert_eq!(tcx.display(Ty::UNIT), "()");
@@ -527,6 +708,7 @@ mod tests {
             name: "T".into(),
             span: Span::default(),
             kind: AdtKind::Struct(fields),
+            builtin: None,
         };
         let mut ty = tcx.add_adt(def(vec![field(Ty::I64)]));
         for _ in 0..64 {
@@ -536,6 +718,62 @@ mod tests {
         let boxed = tcx.intern(TyKind::Box(Ty::I64));
         let top = tcx.add_adt(def(vec![field(ty), field(boxed)]));
         assert!(tcx.needs_drop(top));
+    }
+
+    #[test]
+    fn builtin_enums_are_cached_instances() {
+        let mut tcx = TyCtx::new();
+        let o = tcx.option(Ty::I64);
+        assert_eq!(tcx.option(Ty::I64), o);
+        assert_ne!(tcx.option(Ty::BOOL), o);
+        let b = tcx.intern(TyKind::Box(Ty::I64));
+        let r = tcx.result(o, b);
+        assert_eq!(tcx.result(o, b), r);
+        assert_ne!(tcx.result(b, o), r);
+        assert_eq!(tcx.display(r), "Result[Option[i64], Box[i64]]");
+        let (_, def) = tcx.adt_of(o).unwrap();
+        assert_eq!(def.builtin, Some(BuiltinEnum::Option));
+        assert_eq!(def.variant_index(Symbol::NONE), Some(0));
+        assert_eq!(def.variant_path(BuiltinEnum::SOME), "Some");
+        assert_eq!(tcx.builtin_payload(o, BuiltinEnum::SOME), Some(Ty::I64));
+        assert_eq!(tcx.builtin_payload(o, BuiltinEnum::NONE), None);
+        assert_eq!(tcx.builtin_payload(r, BuiltinEnum::ERR), Some(b));
+        // Neither is Copy; they need a drop if what they hold does.
+        assert!(!tcx.is_copy(o) && !tcx.needs_drop(o));
+        assert!(tcx.needs_drop(r));
+        let rf = tcx.intern(TyKind::Ref(false, Ty::I64));
+        let opt_ref = tcx.option(rf);
+        assert!(tcx.contains_ref(opt_ref) && !tcx.contains_ref(r));
+    }
+
+    #[test]
+    fn strings_are_owned() {
+        let mut tcx = TyCtx::new();
+        assert_eq!(tcx.display(Ty::STRING), "String");
+        assert!(!tcx.is_copy(Ty::STRING) && tcx.needs_drop(Ty::STRING));
+        let pair = tcx.intern(TyKind::Tuple(vec![Ty::I64, Ty::STRING]));
+        let opt = tcx.option(Ty::STRING);
+        assert!(tcx.needs_drop(pair) && tcx.needs_drop(opt));
+        assert!(tcx.has_empty_value(Ty::STRING) && tcx.has_empty_value(opt));
+        let res = tcx.result(Ty::I64, Ty::STRING);
+        assert!(!tcx.has_empty_value(res) && !tcx.has_empty_value(pair));
+    }
+
+    #[test]
+    fn vectors_are_owned() {
+        let mut tcx = TyCtx::new();
+        let v = tcx.intern(TyKind::Vec(Ty::I64));
+        let vs = tcx.intern(TyKind::Vec(Ty::STRING));
+        assert_eq!(tcx.display(vs), "Vec[String]");
+        assert_eq!(tcx.vec_elem(v), Some(Ty::I64));
+        assert_eq!(tcx.vec_elem(Ty::STRING), None);
+        // A vector needs a drop even when its elements don't: it frees
+        // its buffer.
+        assert!(!tcx.is_copy(v) && tcx.needs_drop(v));
+        assert!(tcx.has_empty_value(v) && tcx.has_empty_value(vs));
+        let r = tcx.intern(TyKind::Ref(false, Ty::I64));
+        let vr = tcx.intern(TyKind::Vec(r));
+        assert!(tcx.contains_ref(vr) && !tcx.contains_ref(v));
     }
 
     #[test]

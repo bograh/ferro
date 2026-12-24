@@ -1,0 +1,43 @@
+// Misusing strings: operators they don't have (E0219), mismatched
+// operands (E0202), changing a string that isn't mutable (E0302) or that
+// is borrowed (E0303, E0304), moving one out of a field or a reference
+// (E0306, E0305), methods they don't have (E0225), and printing.
+type Person struct {
+    name: String
+}
+
+fn read_only(s: &String) {
+    s.push('!') // error: E0302 @ 10
+}
+
+fn steal(r: &String) -> String {
+    *r // error: E0305 @ 14
+}
+
+fn main() {
+    let fixed = "fixed"
+    var s = "text"
+    let _ = s < fixed // error: E0219 @ 20
+    s -= fixed // error: E0219 @ 21
+    let _ = s + '!' // error: E0202 @ 22
+    let _ = s == 1 // error: E0202 @ 23
+    fixed.push_str(&s) // error: E0302 @ 24
+    fixed += "more" // error: E0208 @ 25
+    s.push_str(&s) // error: E0303 @ 26
+    let _ = s + {
+        s = "changed" // error: E0303 @ 28
+        fixed
+    }
+    match &mut s {
+        t => {
+            let _ = s == fixed // error: E0304 @ 33
+        }
+    }
+    let p = Person { name: "Ann" }
+    let name = p.name // error: E0306 @ 37
+    let _ = s.lines() // error: E0225 @ 38
+    let _ = String.from(s) // error: E0225 @ 39
+    let _ = s.push_str("no reference") // error: E0202 @ 40
+    println(s) // error: E0215 @ 41
+    panic(fixed) // error: E0215 @ 42
+}

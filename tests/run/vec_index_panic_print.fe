@@ -1,0 +1,19 @@
+// A bad index in a printed value panics at the indexing expression, not
+// at the `println`, and before the later arguments are evaluated.
+fn loud() -> int {
+    println("evaluated")
+    1
+}
+
+fn main() {
+    let v = vec["a", "bc"]
+    println("{} {}", v[1], loud())
+    println("{} {}",
+        v[2], loud())
+}
+
+// expect:
+// evaluated
+// bc 1
+// expect-exit: 101
+// expect-stderr: panic at vec_index_panic_print.fe:12:9: index out of bounds: the len is 2 but the index is 2

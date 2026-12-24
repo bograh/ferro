@@ -265,6 +265,13 @@ pub enum ExprKind {
     StructLit(Ident, Vec<FieldInit>),
     /// `base.0`; the span is that of the index.
     TupleField(ExprId, u32, Span),
+    /// `e?`: the value inside an `Ok` or `Some`, or an early return of the
+    /// `Err` or `None`.
+    Try(ExprId),
+    /// `base[index]`: an element of a vector.
+    Index(ExprId, ExprId),
+    /// `vec[a, b, c]`: a new vector holding the elements.
+    VecLit(Vec<ExprId>),
     /// `if cond { then } else <else>` where `else` is a `Block` or `If` expr.
     If(ExprId, Block, Option<ExprId>),
     /// `if let pat = scrutinee { then } else <else>`
@@ -272,6 +279,8 @@ pub enum ExprKind {
     While(ExprId, Block),
     /// `while let pat = scrutinee { body }`
     WhileLet(PatId, ExprId, Block),
+    /// `for pat in target { body }`
+    For(PatId, ForTarget, Block),
     /// `match scrutinee { arms }`
     Match(ExprId, Vec<Arm>),
     Loop(Block),
@@ -281,6 +290,17 @@ pub enum ExprKind {
     Return(Option<ExprId>),
     /// Placeholder produced after a parse error.
     Error,
+}
+
+/// What a `for` loop iterates over.
+#[derive(Clone, Copy, Debug)]
+pub enum ForTarget {
+    /// `lo..hi`: the integers from `lo` up to, but not including, `hi`.
+    /// A range is only allowed here.
+    Range(ExprId, ExprId),
+    /// Any other expression. The type checker accepts a reference to a
+    /// vector: `&v`, `&mut v`, or a reference parameter.
+    Expr(ExprId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

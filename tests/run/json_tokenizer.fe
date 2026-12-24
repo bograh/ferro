@@ -1,0 +1,252 @@
+// A JSON tokenizer: turns text into a `Vec[Token]`, or an error message
+// that says where the problem is.
+//
+// Exercises an enum with `String` and `f64` payloads, a struct that holds
+// a `Vec[char]` made by `chars()`, `Result` and `Option` with `?` in the
+// helpers, `match` on chars with ranges and `|`, building strings with
+// `push` and `+`, `parse_float`, `for` loops over the tokens, and the drops
+// of half-built token lists when an error returns early (checked by the
+// sanitizers).
+
+type Token enum {
+    LBrace
+    RBrace
+    LBracket
+    RBracket
+    Colon
+    Comma
+    Str(s: String)
+    Num(n: f64)
+    True
+    False
+    Null
+}
+
+type Lexer struct {
+    chars: Vec[char]
+    pos: int
+}
+
+// The decimal digits of `n`, which is at least 0.
+fn digits(n: int) -> String {
+    if n < 10 {
+        var s = String.new()
+        s.push((48 + n).as_u8().as_char())
+        return s
+    }
+    digits(n / 10) + digits(n % 10)
+}
+
+impl Lexer {
+    fn new(text: &String) -> Lexer {
+        Lexer { chars: text.chars(), pos: 0 }
+    }
+
+    fn peek(&self) -> Option[char] {
+        if self.pos < self.chars.len() {
+            Some(self.chars[self.pos])
+        } else {
+            None
+        }
+    }
+
+    // The next char, or `None` at the end.
+    fn bump(&mut self) -> Option[char] {
+        let c = self.peek()?
+        self.pos += 1
+        Some(c)
+    }
+
+    // `msg` with the column (1-based) of the char at `pos`.
+    fn error(&self, msg: String, pos: int) -> String {
+        msg + " at column " + digits(pos + 1)
+    }
+
+    // The next char, or an error about `what` that started at `start`.
+    fn next_in(&mut self, what: &String, start: int) -> Result[char, String] {
+        match self.bump() {
+            Some(c) => Ok(c),
+            None => Err(self.error("unterminated " + *what, start)),
+        }
+    }
+
+    // A string; the opening quote has been read.
+    fn string(&mut self) -> Result[Token, String] {
+        let start = self.pos - 1
+        var s = String.new()
+        loop {
+            let c = self.next_in(&"string", start)?
+            if c == '"' {
+                return Ok(Token.Str(s))
+            }
+            if c != '\\' {
+                s.push(c)
+                continue
+            }
+            let escape = self.next_in(&"escape", self.pos - 1)?
+            s.push(match escape {
+                'n' => '\n',
+                't' => '\t',
+                '"' | '\\' | '/' => escape,
+                other => {
+                    var msg = "unknown escape `\\"
+                    msg.push(other)
+                    msg.push('`')
+                    return Err(self.error(msg, self.pos - 2))
+                }
+            })
+        }
+    }
+
+    // A number: the chars that can be part of one, parsed as a whole.
+    fn number(&mut self) -> Result[Token, String] {
+        let start = self.pos
+        var text = String.new()
+        while let Some(c) = self.peek() {
+            match c {
+                '0'..='9' | '-' | '+' | '.' | 'e' | 'E' => text.push(c),
+                _ => break,
+            }
+            self.pos += 1
+        }
+        match text.parse_float() {
+            Ok(n) => Ok(Token.Num(n)),
+            Err(e) => Err(self.error("bad number " + text + " (" + e + ")", start)),
+        }
+    }
+
+    // `true`, `false` or `null`.
+    fn word(&mut self) -> Result[Token, String] {
+        let start = self.pos
+        var w = String.new()
+        while let Some(c) = self.peek() {
+            if c < 'a' || c > 'z' {
+                break
+            }
+            w.push(c)
+            self.pos += 1
+        }
+        if w == "true" {
+            Ok(Token.True)
+        } else if w == "false" {
+            Ok(Token.False)
+        } else if w == "null" {
+            Ok(Token.Null)
+        } else {
+            Err(self.error("unknown word " + w, start))
+        }
+    }
+
+    // The next token, or `None` at the end of the text.
+    fn token(&mut self) -> Result[Option[Token], String] {
+        while let Some(c) = self.peek() {
+            if c != ' ' && c != '\n' && c != '\t' {
+                break
+            }
+            self.pos += 1
+        }
+        let c = match self.peek() {
+            Some(c) => c,
+            None => return Ok(None),
+        }
+        let tok = match c {
+            '{' | '}' | '[' | ']' | ':' | ',' => {
+                self.pos += 1
+                match c {
+                    '{' => Token.LBrace,
+                    '}' => Token.RBrace,
+                    '[' => Token.LBracket,
+                    ']' => Token.RBracket,
+                    ':' => Token.Colon,
+                    _ => Token.Comma,
+                }
+            }
+            '"' => {
+                self.pos += 1
+                self.string()?
+            }
+            '0'..='9' | '-' => self.number()?,
+            'a'..='z' => self.word()?,
+            _ => {
+                var msg = "unexpected "
+                msg += "'"
+                msg.push(c)
+                msg += "'"
+                return Err(self.error(msg, self.pos))
+            }
+        }
+        Ok(Some(tok))
+    }
+}
+
+fn tokenize(text: &String) -> Result[Vec[Token], String] {
+    var lexer = Lexer.new(text)
+    var tokens: Vec[Token] = Vec.new()
+    while let Some(tok) = lexer.token()? {
+        tokens.push(tok)
+    }
+    Ok(tokens)
+}
+
+// A summary that walks the tokens by reference.
+fn describe(tokens: &Vec[Token]) {
+    var strings = 0
+    var total = 0.0
+    var depth = 0
+    var deepest = 0
+    for t in tokens {
+        match t {
+            Token.Str(_) => strings += 1,
+            Token.Num(n) => total += n,
+            Token.LBrace | Token.LBracket => {
+                depth += 1
+                if depth > deepest {
+                    deepest = depth
+                }
+            }
+            Token.RBrace | Token.RBracket => depth -= 1,
+            _ => {}
+        }
+    }
+    println("{} tokens, {} strings, numbers add up to {}, nested {} deep", tokens.len(), strings, total, deepest)
+}
+
+fn main() {
+    let doc = "{\"name\": \"Ferro\", \"version\": 0.1,\n \"tags\": [\"fast\", \"safe\\n\"], \"stable\": false,\n \"parent\": null, \"year\": 2026, \"ratio\": -1.5e3, \"ok\": true}"
+    match tokenize(&doc) {
+        Ok(tokens) => {
+            println("{:?}", tokens)
+            describe(&tokens)
+        }
+        Err(e) => println("error: {}", e),
+    }
+
+    let bad = vec[
+        "[1, 2, @]",
+        "{\"a\": tru}",
+        "{\"a\": \"open",
+        "[\"x\\q\"]",
+        "[\"a\\",
+        "[1.2.3]",
+        "[\"ok\", -]",
+        "",
+    ]
+    for text in &bad {
+        match tokenize(text) {
+            Ok(tokens) => println("{:?} -> {:?}", *text, tokens),
+            Err(e) => println("{:?} -> error: {}", *text, e),
+        }
+    }
+}
+
+// expect:
+// [LBrace, Str("name"), Colon, Str("Ferro"), Comma, Str("version"), Colon, Num(0.1), Comma, Str("tags"), Colon, LBracket, Str("fast"), Comma, Str("safe\n"), RBracket, Comma, Str("stable"), Colon, False, Comma, Str("parent"), Colon, Null, Comma, Str("year"), Colon, Num(2026.0), Comma, Str("ratio"), Colon, Num(-1500.0), Comma, Str("ok"), Colon, True, RBrace]
+// 37 tokens, 11 strings, numbers add up to 526.0999999999999, nested 2 deep
+// "[1, 2, @]" -> error: unexpected '@' at column 8
+// "{\"a\": tru}" -> error: unknown word tru at column 7
+// "{\"a\": \"open" -> error: unterminated string at column 7
+// "[\"x\\q\"]" -> error: unknown escape `\q` at column 4
+// "[\"a\\" -> error: unterminated escape at column 4
+// "[1.2.3]" -> error: bad number 1.2.3 (invalid float literal) at column 2
+// "[\"ok\", -]" -> error: bad number - (invalid float literal) at column 8
+// "" -> []

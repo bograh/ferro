@@ -1,0 +1,103 @@
+// A borrow of a `!` value (`&(return n)`, `&mut (break)`) ends the call
+// it is an argument of before the call happens, like a `!` argument does.
+// The arguments before it are evaluated and dropped on the way out.
+type P struct {
+    x: int
+}
+
+impl P {
+    fn add(&self, n: &int) -> int {
+        self.x + *n
+    }
+}
+
+fn read(x: &int) -> int {
+    *x
+}
+
+fn bump(x: &mut int) -> int {
+    *x += 1
+    *x
+}
+
+fn both(s: &String, n: &int) -> int {
+    s.len() + *n
+}
+
+fn pick(n: int) -> int {
+    if n == 0 {
+        return read(&(return 10))
+    }
+    if n == 1 {
+        return bump(&mut (return 11))
+    }
+    if n == 2 {
+        let s = "owned"
+        return both(&s, &(return 12))
+    }
+    if n == 3 {
+        let p = P { x: 1 }
+        return p.add(&(return 13))
+    }
+    if n == 4 {
+        var v = vec["a"]
+        if v.contains(&(return 14)) {
+            v.push("b")
+        }
+        return v.len()
+    }
+    if n == 5 {
+        var s = "x"
+        s.push_str(&(return 15))
+        return s.len()
+    }
+    if n == 6 {
+        println("{}", &(return 16))
+    }
+    if n == 7 {
+        let r = read_file(&(return 17))
+        return r.unwrap().len()
+    }
+    if n == 8 {
+        var x = 1
+        std.mem.swap(&mut x, &mut (return 18))
+        return x
+    }
+    if n == 9 {
+        var s = "x"
+        s.push(return 19)
+        return s.len()
+    }
+    read(&n)
+}
+
+// In a loop, `&(continue)` and `&mut (break)` leave the call too.
+fn looped() -> int {
+    var i = 0
+    var total = 0
+    while i < 10 {
+        i += 1
+        let s = "dropped each time"
+        if i % 2 == 0 {
+            total += both(&s, &(continue))
+        }
+        if i > 6 {
+            total += bump(&mut (break))
+        }
+        total += i
+    }
+    total
+}
+
+fn main() {
+    var results: Vec[int] = Vec.new()
+    for n in 0..11 {
+        results.push(pick(n))
+    }
+    println("{:?}", results)
+    println("{}", looped())
+}
+
+// expect:
+// [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 10]
+// 9

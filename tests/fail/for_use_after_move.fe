@@ -1,0 +1,20 @@
+// The body of a `for` loop may run again, so moving a variable from
+// outside the loop in its body is a use after move (E0301), unless the
+// loop is left right after the move.
+fn take(s: String) {}
+
+fn main() {
+    let s = "once"
+    for i in 0..3 {
+        take(s) // error: E0301 @ 9
+    }
+    let t = "twice"
+    let v = vec[1, 2]
+    for x in &v {
+        if *x == 2 {
+            take(t)
+            break
+        }
+    }
+    println("{}", t) // error: E0301 @ 19
+}

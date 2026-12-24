@@ -1,0 +1,23 @@
+// `unwrap` on `None` panics at the method name, and the program exits
+// with status 101. Output printed before the panic is kept.
+fn find(n: int) -> Option[int] {
+    if n > 0 {
+        Some(n)
+    } else {
+        None
+    }
+}
+
+fn main() {
+    let a = find(3)
+    println("{}", a.unwrap())
+    let held = Some(Box.new(1))
+    let b = find(0)
+    println("{}", b.unwrap())
+    println("unreachable {:?}", held)
+}
+
+// expect:
+// 3
+// expect-exit: 101
+// expect-stderr: panic at unwrap_none.fe:16:21: called `unwrap()` on a `None` value

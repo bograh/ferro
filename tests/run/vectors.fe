@@ -1,0 +1,143 @@
+// Vectors of Copy elements: literals, `Vec.new()`, every method, indexing
+// (reads copy the element, writes replace it), nested vectors, `{:?}`,
+// and the order in which an indexed assignment evaluates its parts.
+
+type Point struct {
+    x: int
+    y: int
+}
+
+impl Point {
+    fn shift(&mut self, d: int) {
+        self.x += d
+        self.y += d
+    }
+
+    fn sum(&self) -> int {
+        self.x + self.y
+    }
+}
+
+fn fill(v: &mut Vec[int], n: int) {
+    var i = 0
+    while i < n {
+        v.push(i * i)
+        i += 1
+    }
+}
+
+fn total(v: &Vec[int]) -> int {
+    var s = 0
+    var i = 0
+    while i < v.len() {
+        s += v[i]
+        i += 1
+    }
+    s
+}
+
+fn bump(n: &mut int) {
+    *n += 100
+}
+
+fn idx(n: int) -> int {
+    println("index {}", n)
+    n
+}
+
+fn val(n: int) -> int {
+    println("value {}", n)
+    n
+}
+
+fn main() {
+    // Construction.
+    var v: Vec[int] = Vec.new()
+    println("{:?} {} {}", v, v.len(), v.is_empty())
+    fill(&mut v, 5)
+    println("{:?} {} {}", v, v.len(), total(&v))
+    let lit = vec[3, 1, 2]
+    let empty: Vec[bool] = vec[]
+    println("{:?} {:?} {:?}", lit, empty, vec['a', 'b'])
+
+    // Reads copy, writes replace, compound assignment reads then writes.
+    var a = vec[10, 20, 30]
+    let first = a[0]
+    a[0] = 11
+    a[1] += 5
+    a[2] = a[0] + a[1]
+    println("{} {:?}", first, a)
+    bump(&mut a[1])
+    println("{:?}", a)
+
+    // Methods.
+    a.push(40)
+    a.insert(0, 1)
+    a.insert(a.len(), 99)
+    println("{:?}", a)
+    let removed = a.remove(1)
+    a.swap(0, a.len() - 1)
+    println("{} {:?}", removed, a)
+    let last = a.pop()
+    println("{:?} {:?}", last, a)
+    println("{} {}", a.contains(&40), a.contains(&41))
+    a.clear()
+    let none = a.pop()
+    println("{:?} {} {:?}", a, a.is_empty(), none)
+    a.push(7)
+    println("{:?}", a)
+
+    // Elements that are structs: fields and methods through an index.
+    var ps = vec[Point { x: 1, y: 2 }, Point { x: 3, y: 4 }]
+    ps[0].x = 10
+    ps[1].shift(1)
+    println("{:?} {} {}", ps, ps[0].sum(), ps[1].y)
+
+    // Vectors of vectors.
+    var grid = vec[vec[1, 2], vec[3]]
+    grid[1].push(4)
+    grid[0][1] = 20
+    grid.push(vec[])
+    grid[2].push(grid[0][0] + grid[1][1])
+    println("{:?} {} {}", grid, grid[1][1], grid[2].len())
+
+    // The index is evaluated before the value, both before the store.
+    var order = vec[0, 0, 0]
+    order[idx(1)] = val(7)
+    order[idx(2)] += val(5)
+    println("{:?}", order)
+
+    // Options of Copy values are copied out of a vector.
+    let opts: Vec[Option[int]] = vec[Some(1), None]
+    if let Some(n) = opts[0] {
+        println("some {}", n)
+    }
+    match opts[1] {
+        Some(_) => println("some"),
+        None => println("none"),
+    }
+    println("{:?}", opts)
+}
+
+// expect:
+// [] 0 true
+// [0, 1, 4, 9, 16] 5 30
+// [3, 1, 2] [] ['a', 'b']
+// 10 [11, 25, 36]
+// [11, 125, 36]
+// [1, 11, 125, 36, 40, 99]
+// 11 [99, 125, 36, 40, 1]
+// Some(1) [99, 125, 36, 40]
+// true false
+// [] true None
+// [7]
+// [Point { x: 10, y: 2 }, Point { x: 4, y: 5 }] 12 5
+// [[1, 20], [3, 4], [5]] 4 1
+// index 1
+// value 7
+// index 2
+// value 5
+// [0, 7, 5]
+// some 1
+// none
+// [Some(1), None]

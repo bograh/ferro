@@ -1,0 +1,187 @@
+// Strings own their text: they are moved (into structs, enums, `Option`
+// and boxes), cloned deeply and freed when dropped or replaced. The
+// sanitized pass checks that every string is freed exactly once.
+
+type Person struct {
+    name: String
+    age: int
+}
+
+type Shape enum {
+    Circle(label: String, r: int)
+    Square(side: int)
+    Named(inner: Box[Shape], tag: String)
+}
+
+fn person(name: String, age: int) -> Person {
+    Person { name: name, age: age }
+}
+
+fn label(s: &Shape) -> String {
+    match s {
+        Circle(l, _) => l.clone()
+        Square(n) => "square " + n_text(n)
+        Named(inner, tag) => *tag + ":" + label(inner)
+    }
+}
+
+fn n_text(n: int) -> String {
+    match n {
+        1 => "one"
+        2 => "two"
+        _ => "many"
+    }
+}
+
+fn longest(a: String, b: String) -> String {
+    if b.len() > a.len() {
+        b
+    } else {
+        a
+    }
+}
+
+fn first_word(o: Option[String]) -> String {
+    match o {
+        Some(s) if s == "stop" => "STOP"
+        Some(s) if s.len() > 3 => s
+        Some(s) => s + "?"
+        None => "none"
+    }
+}
+
+fn main() {
+    // Moved into a struct, and out again by taking the struct apart.
+    let n = "Ada"
+    let p = person(n, 36)
+    println("{:?}", p)
+    let Person { name, age } = p
+    println("{} {}", name, age)
+
+    // Moved into enums, `Option` and a box; printed with `{:?}`.
+    let c = Shape.Circle("unit", 1)
+    let sq = Shape.Square(2)
+    let named = Shape.Named(Box.new(Shape.Circle("inner", 3)), "outer")
+    println("{} | {} | {}", label(&c), label(&sq), label(&named))
+    println("{:?}", named)
+    let some = Some("maybe")
+    let boxed: Box[String] = Box.new("in a box")
+    println("{:?} {}", some, boxed)
+    let unboxed = Box.into_inner(boxed)
+    println("{}", unboxed)
+
+    // Moving arms take the string out of the scrutinee.
+    println("{}", first_word(Some("hello")))
+    println("{}", first_word(Some("hi")))
+    println("{}", first_word(None))
+    println("{}", first_word(Some("stop")))
+    let pair = ("left", Some("right"))
+    match pair {
+        (l, Some(r)) => println("{} {}", r, l)
+        (l, None) => println("{}", l)
+    }
+    let words = Shape.Named(Box.new(Shape.Square(1)), "tag")
+    match words {
+        Named(inner, tag) => match Box.into_inner(inner) {
+            Square(n) => println("{} {}", tag, n)
+            other => println("{:?}", other)
+        }
+        _ => {}
+    }
+
+    // Reassigning frees the old value; a value moved on one path only is
+    // dropped by its flag.
+    var s = "first"
+    s = "second"
+    s = s + " and third"
+    println("{}", s)
+    var keep = "kept"
+    var i = 0
+    while i < 3 {
+        if i == 1 {
+            let moved = keep
+            println("moved {}", moved)
+            keep = "again " + n_text(i)
+        }
+        i += 1
+    }
+    println("{}", keep)
+    let maybe = "maybe moved"
+    if s.len() > 100 {
+        let gone = maybe
+        println("{}", gone)
+    }
+
+    // Moving in a loop: each iteration gets a fresh string.
+    var total = String.new()
+    var k = 0
+    loop {
+        let part = n_text(k)
+        if k == 3 {
+            break
+        }
+        total = longest(total, part)
+        k += 1
+    }
+    println("{}", total)
+
+    // A clone is independent of the original.
+    var a = Person { name: "Bo", age: 1 }
+    let b = a.clone()
+    a.name.push_str(&"b")
+    a.name += "y"
+    println("{:?} {:?}", a, b)
+    let opt = Some("x")
+    let opt2 = opt.clone()
+    println("{:?} {:?}", opt, opt2)
+
+    // `std.mem.take` leaves an empty string or `None` behind.
+    var title = "Dr"
+    let taken = std.mem.take(&mut title)
+    println("[{}] [{}]", title, taken)
+    var slot: Option[String] = Some("full")
+    let out = std.mem.take(&mut slot)
+    println("{:?} {:?}", slot, out)
+    var who = person("Cy", 2)
+    let old_name = std.mem.take(&mut who.name)
+    who.name = old_name + "rus"
+    println("{:?}", who)
+    println("{:?}", std.mem.take(&mut slot))
+
+    // Evaluation order: arguments are evaluated left to right, and `+`
+    // reads its operands only after both are evaluated.
+    var log = String.new()
+    let joined = note(&mut log, "a") + note(&mut log, "b")
+    println("{} {}", joined, log)
+}
+
+// Appends `s` to `log` and returns a copy of it.
+fn note(log: &mut String, s: String) -> String {
+    log.push_str(&s)
+    s
+}
+
+// expect:
+// Person { name: "Ada", age: 36 }
+// Ada 36
+// unit | square two | outer:inner
+// Named(Circle("inner", 3), "outer")
+// Some("maybe") in a box
+// in a box
+// hello
+// hi?
+// none
+// STOP
+// right left
+// tag 1
+// second and third
+// moved kept
+// again one
+// many
+// Person { name: "Boby", age: 1 } Person { name: "Bo", age: 1 }
+// Some("x") Some("x")
+// [] [Dr]
+// None Some("full")
+// Person { name: "Cyrus", age: 2 }
+// None
+// ab ab

@@ -1,0 +1,70 @@
+// `Option` and `Result` misuse found by the type checker: wrong type
+// arguments (E0236), variants whose type can't be inferred (E0237), `?`
+// on the wrong value or in the wrong function (E0238), and references
+// inside them (E0310).
+type Light enum { None, Red }
+
+type Holder struct {
+    a: Option // error: E0236 @ 8
+    b: Result[int] // error: E0236 @ 9
+    c: Option[int, int] // error: E0236 @ 10
+    d: Option[&int] // error: E0310 @ 11
+}
+
+fn refs(r: &int, s: Result[int, &mut int]) { // error: E0310 @ 14
+    let o = Some(r) // error: E0310 @ 15
+    let p = Some(&r) // error: E0310 @ 16
+    let q: Option[&int] = None // error: E0310 @ 17
+}
+
+fn inference() {
+    let a = None // error: E0237 @ 21
+    let b = Ok(1) // error: E0237 @ 22
+    let c = Err('x') // error: E0237 @ 23
+    println("{:?}", None) // error: E0237 @ 24
+    // The first branch decides the type, so a bare `None` first can't be
+    // inferred from the `Some` after it.
+    let d = if true { None } else { Some(1) } // error: E0237 @ 27
+    // Where a `Light` is expected, `None` is the user's variant.
+    let e: Light = None
+    let f: int = None // error: E0202 @ 30
+}
+
+fn not_option(n: int) -> Option[int] {
+    let x = n? // error: E0238 @ 34
+    Some(x)
+}
+
+fn behind_ref(o: &Option[int]) -> Option[int] {
+    let x = o? // error: E0238 @ 39
+    Some(x)
+}
+
+fn wrong_return(o: Option[int]) -> int {
+    o? // error: E0238 @ 44
+}
+
+fn option_in_result(o: Option[int]) -> Result[int, bool] {
+    Ok(o?) // error: E0238 @ 48
+}
+
+fn result_in_option(r: Result[int, bool]) -> Option[int] {
+    Some(r?) // error: E0238 @ 52
+}
+
+fn other_error(r: Result[int, bool]) -> Result[int, char] {
+    let v = r? // error: E0238 @ 56
+    Ok(v)
+}
+
+fn methods(o: Option[int], r: Result[int, bool]) {
+    let a = o.ok() // error: E0225 @ 61
+    let b = r.is_some() // error: E0225 @ 62
+    let c = o.unwrap_or(true) // error: E0202 @ 63
+    let d = Some(1, 2) // error: E0203 @ 64
+}
+
+fn main() {
+    let x = 1
+    x? // error: E0238 @ 69
+}

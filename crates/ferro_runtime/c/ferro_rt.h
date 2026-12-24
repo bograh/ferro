@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #ifndef FERRO_CHECKED
 #define FERRO_CHECKED 1
@@ -36,6 +37,84 @@ void ferro_write_f32(FILE *f, float v, bool debug);
 /* Display (`x`) or Debug (`'x'`) of a char (a Unicode scalar value). */
 void ferro_write_char(FILE *f, uint32_t c, bool debug);
 void ferro_write_newline(FILE *f);
+
+/* ----- strings --------------------------------------------------------------
+ * A `String` owns the `cap` bytes at `ptr` (NULL when `cap` is 0, so the
+ * empty string allocates nothing), of which the first `len` hold UTF-8
+ * text. There is no terminating NUL. The functions that take a `const`
+ * pointer only read the string. */
+typedef struct ferro_string {
+    char *ptr;
+    size_t len;
+    size_t cap;
+} ferro_string;
+
+/* The empty string. */
+static inline ferro_string ferro_string_new(void) {
+    ferro_string s = {NULL, 0, 0};
+    return s;
+}
+
+/* A new string holding a copy of the `len` bytes at `s`. */
+ferro_string ferro_string_from(const char *s, size_t len);
+ferro_string ferro_string_clone(const ferro_string *s);
+/* Frees the buffer. The string must not be used again. */
+void ferro_string_drop(ferro_string *s);
+bool ferro_string_eq(const ferro_string *a, const ferro_string *b);
+/* `a + b`: a new string; both operands are only read. */
+ferro_string ferro_string_concat(const ferro_string *a, const ferro_string *b);
+/* The length in bytes. */
+int64_t ferro_string_len(const ferro_string *s);
+/* Appends the char `c`, UTF-8 encoded. */
+void ferro_string_push(ferro_string *s, uint32_t c);
+/* Appends a copy of `t`, which may be `s` itself. */
+void ferro_string_push_str(ferro_string *s, const ferro_string *t);
+/* A copy without leading and trailing whitespace (Unicode White_Space,
+ * as Rust's `char::is_whitespace`). */
+ferro_string ferro_string_trim(const ferro_string *s);
+/* Copies with ASCII letters changed; other characters are kept. */
+ferro_string ferro_string_to_upper(const ferro_string *s);
+ferro_string ferro_string_to_lower(const ferro_string *s);
+/* Parse all of `s` as Rust's `i64::from_str` and `f64::from_str` do.
+ * On success they store the value in `*out` and return true; otherwise
+ * they store a new string with Rust's error message in `*err`. */
+bool ferro_string_parse_int(const ferro_string *s, int64_t *out, ferro_string *err);
+bool ferro_string_parse_float(const ferro_string *s, double *out, ferro_string *err);
+/* Display (the text) or Debug (quoted, with escapes) of a string. */
+void ferro_write_string(FILE *f, ferro_string s, bool debug);
+/* `s.chars()` and `s.split_whitespace()`: store a new buffer of chars or
+ * of strings, its length and its capacity, the parts of a `Vec`. */
+void ferro_string_chars(const ferro_string *s, uint32_t **ptr, size_t *len, size_t *cap);
+void ferro_string_split_whitespace(const ferro_string *s, ferro_string **ptr, size_t *len,
+                                   size_t *cap);
+
+/* ----- input ----------------------------------------------------------------- */
+
+/* `read_line()`: reads the next line of stdin into a new string in `*out`,
+ * without its "\n" or "\r\n", and returns true; returns false at the end
+ * of the input. Flushes stdout first. Invalid UTF-8 becomes U+FFFD. */
+bool ferro_read_line(ferro_string *out);
+/* `read_file(path)`: stores the whole file in a new string in `*out` and
+ * returns true. Otherwise stores a new message in `*err`, the path and
+ * the reason (`notes.txt: No such file or directory (os error 2)`), and
+ * returns false. A file that isn't valid UTF-8 is an error. */
+bool ferro_read_file(const ferro_string *path, ferro_string *out, ferro_string *err);
+
+/* ----- vectors --------------------------------------------------------------
+ * A `Vec[T]` is a generated struct `{ T *ptr; size_t len; size_t cap; }`
+ * that owns the `cap` elements at `ptr` (NULL when `cap` is 0), of which
+ * the first `len` hold values. The generated functions of each vector type
+ * use these. */
+
+/* Returns a buffer for `*cap` elements of `size` bytes, at least doubled,
+ * holding the first `len` elements of the full buffer `ptr`, which it
+ * frees. */
+void *ferro_vec_grow(void *ptr, size_t len, size_t *cap, size_t size);
+/* Panics for an index out of range, with Rust's messages: for indexing
+ * (and `swap`), for `insert`, and for `remove`. */
+_Noreturn void ferro_index_panic(size_t len, int64_t index, const char *loc);
+_Noreturn void ferro_insert_panic(size_t len, int64_t index, const char *loc);
+_Noreturn void ferro_remove_panic(size_t len, int64_t index, const char *loc);
 
 #define FERRO_OVERFLOW(cond, msg)                                              \
     do {                                                                       \

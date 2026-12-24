@@ -228,7 +228,7 @@ impl<'a> FnLowerer<'a> {
         Place::local(local)
     }
 
-    fn place_ty(&self, place: &Place) -> Ty {
+    pub(super) fn place_ty(&self, place: &Place) -> Ty {
         place
             .proj
             .iter()
@@ -258,7 +258,7 @@ impl<'a> FnLowerer<'a> {
     /// Tests `pat` against `place`, jumping to `fail` if it doesn't match,
     /// and assigns its bindings. Continues in the block where it matched.
     /// `fail` is `None` for irrefutable patterns, which need no tests.
-    fn match_pat(&mut self, pat: PatId, place: Place, fail: Option<BlockId>) {
+    pub(super) fn match_pat(&mut self, pat: PatId, place: Place, fail: Option<BlockId>) {
         let place = self.pat_place(pat, place);
         let PatKind::Or(alts) = &self.m.pat(pat).kind else {
             for (sub, place) in self.match_head(pat, place, fail) {

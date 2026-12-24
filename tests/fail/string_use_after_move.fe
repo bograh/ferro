@@ -1,0 +1,43 @@
+// E0301: a `String` is moved, not copied, so it can't be used after a
+// move. `+`, `==`, `print` and the methods only read it.
+type Person struct {
+    name: String
+}
+
+fn take(s: String) -> int {
+    s.len()
+}
+
+fn straight() {
+    let s = "text"
+    let t = s + "!" + s
+    let same = s == t
+    let p = Person { name: s }
+    println("{} {}", s, same) // error: E0301 @ 16
+}
+
+fn in_loop() {
+    let s = "again"
+    var i = 0
+    while i < 2 {
+        let n = take(s) // error: E0301 @ 23
+        i += 1
+    }
+}
+
+fn conditional(c: bool) -> int {
+    let s = "maybe"
+    if c {
+        let o = Some(s)
+    }
+    s.len() // error: E0301 @ 33
+}
+
+fn into_box() -> bool {
+    var s = "boxed"
+    let b = Box.new(s)
+    s += "more" // error: E0301 @ 39
+    *b == "boxed"
+}
+
+fn main() {}

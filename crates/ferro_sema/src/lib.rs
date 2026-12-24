@@ -4,15 +4,22 @@
 mod check;
 mod exhaust;
 mod expr;
+mod for_loop;
 pub mod format;
+mod option;
 mod own;
 mod pat;
+mod string;
 mod tables;
 mod ty;
+mod vec;
 
 pub use check::{check, check_with};
 pub use format::FmtPiece;
 pub use tables::{
-    Builtin, Coercion, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, MethodRes, Res, Tables,
+    Builtin, Coercion, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, MethodRes, Res,
+    StringMethod, Tables, VecMethod,
 };
-pub use ty::{AdtDef, AdtId, AdtKind, FieldDef, FloatTy, IntTy, Ty, TyCtx, TyKind, VariantDef};
+pub use ty::{
+    AdtDef, AdtId, AdtKind, BuiltinEnum, FieldDef, FloatTy, IntTy, Ty, TyCtx, TyKind, VariantDef,
+};

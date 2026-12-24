@@ -246,6 +246,15 @@ impl Dumper<'_> {
                 format!("({})", parts.join(" "))
             }
             ExprKind::TupleField(base, index, _) => format!("(.{index} {})", self.expr(*base)),
+            ExprKind::Try(a) => format!("(? {})", self.expr(*a)),
+            ExprKind::Index(base, index) => {
+                format!("(index {} {})", self.expr(*base), self.expr(*index))
+            }
+            ExprKind::VecLit(elems) => {
+                let mut parts = vec!["vec".to_string()];
+                parts.extend(elems.iter().map(|e| self.expr(*e)));
+                format!("({})", parts.join(" "))
+            }
             ExprKind::If(c, then, els) => match els {
                 Some(e) => format!(
                     "(if {} {} {})",
@@ -273,6 +282,15 @@ impl Dumper<'_> {
                 self.expr(*scrut),
                 self.block(body)
             ),
+            ExprKind::For(p, target, body) => {
+                let target = match target {
+                    ForTarget::Range(lo, hi) => {
+                        format!("(.. {} {})", self.expr(*lo), self.expr(*hi))
+                    }
+                    ForTarget::Expr(e) => self.expr(*e),
+                };
+                format!("(for {} {target} {})", self.pat(*p), self.block(body))
+            }
             ExprKind::Match(scrut, arms) => {
                 let mut parts = vec![format!("match {}", self.expr(*scrut))];
                 for arm in arms {

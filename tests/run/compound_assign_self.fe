@@ -1,0 +1,27 @@
+// The right side of `+=` may read the left side: `s += s` appends a copy
+// of what `s` held before, and so does `v[0] += v[1]` or `v[0] += v[0]`
+// for elements of one vector.
+fn main() {
+    var s = "ab"
+    s += s
+    println("{}", s)
+    var v = vec["x", "yz"]
+    v[0] += v[1]
+    println("{:?}", v)
+    v[1] += v[1]
+    v[0] += v[0]
+    println("{:?}", v)
+    var b = Box.new("q")
+    *b += *b
+    println("{}", b)
+    let i = 1
+    v[i] += v[i].clone() + "!"
+    println("{}", v[i])
+}
+
+// expect:
+// abab
+// ["xyz", "yz"]
+// ["xyzxyz", "yzyz"]
+// qq
+// yzyzyzyz!

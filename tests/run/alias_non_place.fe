@@ -1,0 +1,75 @@
+// A `for` loop or `match` over a reference to a temporary holds no
+// borrow of the variables used to make the temporary: `&make(&v)` and
+// `&s.chars()` are new values, so `v` and `s` can change in the body. A
+// reference that flows out of a block, `if` or `loop` still lends what it
+// points to, but only reads are needed here.
+type B struct {
+    items: Vec[String]
+}
+
+fn make(v: &Vec[String]) -> Vec[String] {
+    var out: Vec[String] = vec[]
+    for s in v {
+        out.push(s.clone() + "!")
+    }
+    out
+}
+
+fn bag(v: &Vec[String]) -> B {
+    B { items: make(v) }
+}
+
+fn count(v: &Vec[String], c: bool) -> int {
+    var n = 0
+    for s in if c { v } else { v } {
+        n += s.len()
+    }
+    for s in loop { break v } {
+        n += v.len()
+    }
+    n
+}
+
+fn first(v: &mut Vec[String]) -> int {
+    match {v} {
+        r => r.len()
+    }
+}
+
+fn main() {
+    var v = vec["a", "bb"]
+    for x in &make(&v) {
+        v.push(x.clone())
+    }
+    println("{:?}", v)
+    for x in &bag(&v).items {
+        v.clear()
+        println("{}", x)
+    }
+    var s = "abc"
+    for c in &s.chars() {
+        s.push(*c)
+    }
+    println("{}", s)
+    match &make(&v) {
+        m => {
+            v.push("z")
+            println("{} {}", m.len(), v.len())
+        }
+    }
+    let w = vec["xyz", "q"]
+    println("{}", count(&w, true))
+    var u = vec["p"]
+    println("{}", first(&mut u))
+}
+
+// expect:
+// ["a", "bb", "a!", "bb!"]
+// a!
+// bb!
+// a!!
+// bb!!
+// abcabc
+// 0 1
+// 8
+// 1

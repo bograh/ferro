@@ -1,0 +1,188 @@
+// `Option` and `Result`: building them with and without an expected type,
+// matching (nested and with guards), `{:?}`, the methods, `Option` of a
+// box (so drops are checked by the sanitizers), values passed through
+// functions and struct fields, and a user enum with its own `None`.
+type Point struct {
+    x: int
+    y: int
+}
+
+type Slot struct {
+    label: char
+    held: Option[Box[Point]]
+}
+
+// A user enum with variants called `None` and `Ok`: where a `Signal` is
+// expected or matched, they are its own.
+type Signal enum {
+    None
+    Ok(code: int)
+    Busy
+}
+
+fn half(n: int) -> Option[int] {
+    if n % 2 == 0 {
+        Some(n / 2)
+    } else {
+        None
+    }
+}
+
+fn check(n: int) -> Result[int, char] {
+    if n < 0 {
+        return Err('-')
+    }
+    if n > 100 {
+        Err('+')
+    } else {
+        Ok(n)
+    }
+}
+
+fn describe(r: Result[Option[int], char]) -> int {
+    match r {
+        Ok(Some(n)) if n > 10 => 2
+        Ok(Some(n)) => n
+        Ok(None) => -1
+        Err('+') => -2
+        Err(_) => -3
+    }
+}
+
+fn signal_code(s: Signal) -> int {
+    match s {
+        None => 0
+        Ok(c) => c
+        Busy => -1
+    }
+}
+
+fn first_box(a: Option[Box[Point]], b: Option[Box[Point]]) -> Option[Box[Point]] {
+    match a {
+        Some(p) => Some(p)
+        None => b
+    }
+}
+
+fn sum_held(s: &Slot) -> int {
+    match &s.held {
+        Some(p) => p.x + p.y
+        None => 0
+    }
+}
+
+fn main() {
+    // Without an expected type, `Some(e)` is an `Option` of `e`'s type.
+    let a = Some(5)
+    let b: Option[int] = None
+    let c: Result[int, char] = Ok(3)
+    let d: Result[int, char] = Err('x')
+    let u8s: Option[u8] = Some(200)
+    println("{:?} {:?} {:?} {:?} {:?}", a, b, c, d, u8s)
+    println("{:?} {:?} {:?}", half(10), half(7), Some((1, true)))
+    println("{:?} {:?} {:?}", check(5), check(-1), check(101))
+
+    // Nested values, built and matched.
+    println("{}", describe(Ok(Some(50))))
+    println("{}", describe(Ok(Some(7))))
+    println("{}", describe(Ok(None)))
+    println("{}", describe(Err('+')))
+    println("{}", describe(Err('?')))
+    let nested: Option[Result[int, char]] = Some(Err('e'))
+    println("{:?}", nested)
+    if let Some(Err(e)) = nested {
+        println("inner error {}", e)
+    }
+
+    // `is_*` borrow the value, through references and boxes too.
+    println("{} {} {} {}", a.is_some(), a.is_none(), c.is_ok(), d.is_err())
+    let boxed = Box.new(Some(1))
+    println("{} {:?}", boxed.is_some(), boxed)
+
+    // `unwrap`, `unwrap_or`, `ok` and `err` take the value.
+    println("{} {}", a.unwrap(), c.unwrap())
+    println("{} {}", b.unwrap_or(-1), d.unwrap_or(0))
+    let r1: Result[int, char] = Ok(9)
+    let r2: Result[int, char] = Err('z')
+    let r3: Result[int, char] = Ok(9)
+    let r4: Result[int, char] = Err('z')
+    println("{:?} {:?} {:?} {:?}", r1.ok(), r2.ok(), r3.err(), r4.err())
+
+    // Boxes inside `Option`: moved, matched and dropped.
+    let p1: Option[Box[Point]] = Some(Box.new(Point { x: 1, y: 2 }))
+    let p2 = Some(Box.new(Point { x: 3, y: 4 }))
+    let first = first_box(p1, p2)
+    println("{:?}", first)
+    let none_first = first_box(None, Some(Box.new(Point { x: 5, y: 6 })))
+    println("{}", none_first.unwrap().y)
+    let slot = Slot { label: 's', held: Some(Box.new(Point { x: 7, y: 8 })) }
+    let empty = Slot { label: 'e', held: None }
+    println("{} {} {} {}", slot.label, sum_held(&slot), empty.label, sum_held(&empty))
+    println("{:?}", slot)
+    let copy = slot.held.clone()
+    println("{:?}", copy)
+
+    // `unwrap_or` drops whichever value it doesn't return.
+    let some_box = Some(Box.new(10))
+    println("{}", *some_box.unwrap_or(Box.new(20)))
+    let no_box: Option[Box[int]] = None
+    println("{}", *no_box.unwrap_or(Box.new(30)))
+    let err_box: Result[Box[int], Box[int]] = Err(Box.new(40))
+    println("{}", *err_box.unwrap_or(Box.new(50)))
+    // `ok` drops the error, `err` the value.
+    let ok_box: Result[Box[int], Box[int]] = Ok(Box.new(60))
+    println("{:?}", ok_box.err())
+    let err_box2: Result[Box[int], Box[int]] = Err(Box.new(70))
+    println("{:?}", err_box2.ok())
+
+    // Moved values that are matched only in one branch.
+    let maybe = Some(Box.new(Point { x: 1, y: 1 }))
+    if half(8).unwrap() > 3 {
+        if let Some(p) = maybe {
+            println("took {}", p.x)
+        }
+    }
+
+    // The user enum's own variants win where it is expected or matched.
+    let s: Signal = None
+    let t: Signal = Ok(42)
+    println("{} {} {}", signal_code(s), signal_code(t), signal_code(Signal.Busy))
+    let o: Option[Signal] = Some(None)
+    println("{:?}", o)
+    match o {
+        Some(None) => println("some signal none")
+        Some(_) => println("some other signal")
+        None => println("no signal")
+    }
+}
+
+// expect:
+// Some(5) None Ok(3) Err('x') Some(200)
+// Some(5) None Some((1, true))
+// Ok(5) Err('-') Err('+')
+// 2
+// 7
+// -1
+// -2
+// -3
+// Some(Err('e'))
+// inner error e
+// true false true true
+// true Some(1)
+// 5 3
+// -1 0
+// Some(9) None None Some('z')
+// Some(Point { x: 1, y: 2 })
+// 6
+// s 15 e 0
+// Slot { label: 's', held: Some(Point { x: 7, y: 8 }) }
+// Some(Point { x: 7, y: 8 })
+// 10
+// 30
+// 50
+// None
+// None
+// took 1
+// 0 42 -1
+// Some(None)
+// some signal none
