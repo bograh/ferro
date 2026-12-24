@@ -1,0 +1,36 @@
+// A `for` loop iterates over an integer range `a..b`, or over a vector
+// through a reference. A vector by value, and any other value, is E0239.
+fn take(s: String) {}
+
+fn main() {
+    let v = vec[1, 2]
+    for x in v { // error: E0239 @ 7
+    }
+    for i in 10 { // error: E0239 @ 9
+    }
+    let s = "abc"
+    for c in &s { // error: E0239 @ 12
+    }
+    for f in 0.0..1.5 { // error: E0239 @ 14
+    }
+    // The bounds must have one type.
+    let n: u8 = 3
+    let m: i32 = 4
+    for i in n..m { // error: E0202 @ 19
+    }
+    // `&mut v` needs a mutable `v`.
+    for x in &mut v { // error: E0302 @ 22
+    }
+    // Only `loop` can break with a value.
+    for i in 0..3 {
+        break i // error: E0210 @ 26
+    }
+    // The loop variable's pattern must match every element.
+    let opts = vec[Some(1), None]
+    for Some(x) in &opts { // error: E0403 @ 30
+    }
+    // A reference to a vector can't be stored, even in a loop.
+    for x in &v {
+        let y = x // error: E0310 @ 34
+    }
+}

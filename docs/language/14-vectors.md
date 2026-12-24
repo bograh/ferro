@@ -5,10 +5,8 @@
 ```ferro
 fn total(v: &Vec[int]) -> int {
     var sum = 0
-    var i = 0
-    while i < v.len() {
-        sum += v[i]
-        i += 1
+    for x in v {
+        sum += *x
     }
     sum
 }
@@ -138,6 +136,55 @@ v.push(v[0])                            // fine: `v[0]` is read before `push` bo
 
 A `match` that borrows an element borrows the vector too: inside `match &v[0] { x => ... }`, changing `v` is E0304.
 
+## Iterating
+
+A [`for` loop](04-functions-and-control-flow.md#for) goes through a vector's elements in order. It borrows the vector rather than taking it, so the loop variable is a reference to each element:
+
+| Loop | Loop variable | Can change the elements |
+|---|---|---|
+| `for x in &v` | `x: &T` | no |
+| `for x in &mut v` | `x: &mut T` | yes, through `x`; needs `var v` (E0302) |
+
+```ferro
+var names = vec["ann", "bob"]
+for n in &mut names {
+    n.push('!')             // `n` is a `&mut String`
+}
+for n in &names {
+    println("{} ({} bytes)", n, n.len())
+}
+```
+
+As with any reference, write `*x` to get a Copy element's value (`sum += *x`) or to assign to it (`*x = 0`), while field access and method calls look through `x` by themselves (`n.push('!')`, `p.x`). A pattern takes each element apart the way [matching on a reference](10-ownership.md#matching-on-references) does: in `for (name, n) in &pairs`, `name` is a `&String` and `n` a copied `int`.
+
+What comes after `in` can be:
+
+- **Any vector place:** a variable, a field (`&self.items`), an element (`&grid[0]`), or a box holding a vector.
+- **A reference to a vector**, such as a `&Vec[T]` or `&mut Vec[T]` parameter, without another `&`: `for x in v` with `v: &Vec[int]`. A `&mut` reference gives `&mut T` elements; a `&mut` reached through a `&` gives only `&T`.
+- **A temporary**, such as `&s.chars()` or `&make_list()`. It is made once, lives until the loop ends, and is dropped after it, or when `return` leaves the loop.
+
+A vector by value, `for x in v` with `v: Vec[int]`, is E0239: iterate over `&v` or `&mut v`. To consume a vector element by element, use `while let Some(x) = v.pop()`, which goes from the end, or `v.remove(0)`.
+
+### The vector is borrowed for the whole loop
+
+The length is read once, before the first iteration, and the loop variable points into the vector. So while the loop runs, the vector must stay as it is. Inside the body, changing the vector is E0304, as it is while a [match binding borrows](10-ownership.md#while-a-loop-variable-borrows-e0304) from it:
+
+- moving it, assigning to it or to one of its elements, and borrowing it `&mut`, which includes `push`, `pop`, `clear` and every other `&mut self` method;
+- with `&mut v`, also borrowing it `&`, which includes `v.len()`, `v.contains(..)` and printing it.
+
+```ferro
+for x in &v {
+    println("{} of {}", x, v.len())   // fine: reading next to a `&` loop
+    v.push(*x)                        // error[E0304]: `x` borrows from `v`
+}
+for x in &mut v {
+    *x += 1                           // fine: through the loop variable
+    println("{}", v.len())            // error[E0304]: `x` mutably borrows `v`
+}
+```
+
+This also holds inside nested loops and matches in the body: an inner `for y in &v` inside `for x in &mut v` is E0304. Read what you need before the loop (`let n = v.len()`), or make the changes after it. To change a vector while walking through it, loop over the indices with `while` instead.
+
 ## Ownership
 
 `Vec[T]` is not Copy, whatever `T` is. Everything in [chapter 10](10-ownership.md) applies:
@@ -160,10 +207,8 @@ type Tree struct {
 
 fn count(t: &Tree) -> int {
     var n = 1
-    var i = 0
-    while i < t.kids.len() {
-        n += count(&t.kids[i])
-        i += 1
+    for kid in &t.kids {
+        n += count(kid)
     }
     n
 }
@@ -184,5 +229,5 @@ println("{:?}", " a  b\tc ".split_whitespace())    // ["a", "b", "c"]
 
 ## Planned
 
-- `for x in &v` and `for x in &mut v` loops (next in Plan 4). Until then, loop over the indices with `while`.
+- Iterators, and `for` loops that take a vector by value.
 - Slices, sorting, and the other methods of Rust's `Vec`.

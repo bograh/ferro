@@ -282,6 +282,15 @@ impl Dumper<'_> {
                 self.expr(*scrut),
                 self.block(body)
             ),
+            ExprKind::For(p, target, body) => {
+                let target = match target {
+                    ForTarget::Range(lo, hi) => {
+                        format!("(.. {} {})", self.expr(*lo), self.expr(*hi))
+                    }
+                    ForTarget::Expr(e) => self.expr(*e),
+                };
+                format!("(for {} {target} {})", self.pat(*p), self.block(body))
+            }
             ExprKind::Match(scrut, arms) => {
                 let mut parts = vec![format!("match {}", self.expr(*scrut))];
                 for arm in arms {

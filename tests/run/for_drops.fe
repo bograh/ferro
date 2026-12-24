@@ -1,0 +1,148 @@
+// Drops in `for` loops. Values made in the body are dropped at the end
+// of every iteration, and by `break`, `continue` and `return`. A
+// temporary target is dropped after the loop, or by a `return` from
+// inside it. The sanitized pass checks that everything is freed exactly
+// once.
+
+fn make(n: int) -> Vec[String] {
+    println("make {}", n)
+    var v: Vec[String] = Vec.new()
+    for i in 0..n {
+        var s = "w"
+        for _ in 0..i {
+            s.push('o')
+        }
+        v.push(s)
+    }
+    v
+}
+
+fn consume(s: String) {
+    println("consumed {}", s)
+}
+
+// An early `return` from inside a loop over a temporary.
+fn first_long(n: int, min: int) -> Option[String] {
+    for w in &make(n) {
+        let copy = w.clone()
+        if copy.len() >= min {
+            return Some(copy)
+        }
+    }
+    None
+}
+
+// `return` from nested loops, each over a temporary.
+fn find_pair(n: int) -> (int, int) {
+    for a in &make(n) {
+        let boxed = Box.new(a.len())
+        for b in &make(n) {
+            if *boxed + b.len() == 5 {
+                return (*boxed, b.len())
+            }
+        }
+    }
+    (0, 0)
+}
+
+// `?` inside a loop leaves it like `return`.
+fn sum_all(texts: &Vec[String]) -> Result[int, String] {
+    var sum = 0
+    for t in texts {
+        let trimmed = t.trim()
+        sum += trimmed.parse_int()?
+    }
+    Ok(sum)
+}
+
+fn main() {
+    // Owned values in the body, with `break` and `continue`.
+    let words = make(5)
+    var kept: Vec[String] = Vec.new()
+    for w in &words {
+        let loud = w.clone() + "!"
+        let b = Box.new(w.len())
+        if *b == 2 {
+            continue
+        }
+        if *b == 4 {
+            break
+        }
+        // A conditional move: `loud` is dropped when it isn't kept.
+        if *b != 3 {
+            kept.push(loud)
+        }
+    }
+    println("{:?}", kept)
+
+    // A value from outside, moved on one path and then `break`.
+    let token = "token"
+    for w in &words {
+        if w.len() == 3 {
+            consume(token)
+            break
+        }
+    }
+    println("after the loop")
+
+    // A temporary target, dropped after the loop; `break` leaves it to
+    // the end of the loop.
+    for w in &make(3) {
+        if w.len() == 2 {
+            break
+        }
+        println("temp {}", w)
+    }
+    println("{:?}", first_long(4, 3))
+    println("{:?}", first_long(2, 9))
+    println("{:?}", find_pair(4))
+
+    let ok = vec[" 1", "2 ", "3"]
+    let bad = vec["4", "x", "6"]
+    println("{:?} {:?}", sum_all(&ok), sum_all(&bad))
+
+    // `&mut` loops that replace owned elements drop the old values.
+    var names = make(3)
+    for n in &mut names {
+        *n = n.clone() + "?"
+    }
+    for n in &mut names {
+        let old = std.mem.take(n)
+        n.push_str(&old)
+        n.push_str(&old)
+    }
+    println("{:?}", names)
+
+    // A vector of vectors filled and emptied in loops.
+    var rows: Vec[Vec[String]] = Vec.new()
+    for i in 0..3 {
+        rows.push(make(i))
+    }
+    for row in &mut rows {
+        row.clear()
+        row.push("x")
+    }
+    println("{:?}", rows)
+}
+
+// expect:
+// make 5
+// ["w!"]
+// consumed token
+// after the loop
+// make 3
+// temp w
+// make 4
+// Some("woo")
+// make 2
+// None
+// make 4
+// make 4
+// (1, 4)
+// Ok(6) Err("invalid digit found in string")
+// make 3
+// ["w?w?", "wo?wo?", "woo?woo?"]
+// make 0
+// make 1
+// make 2
+// [["x"], ["x"], ["x"]]

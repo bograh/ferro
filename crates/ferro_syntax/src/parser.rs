@@ -937,6 +937,10 @@ impl Parser<'_> {
 
     fn parse_expr(&mut self) -> Option<ExprId> {
         let lhs = self.parse_binary(1)?;
+        if matches!(self.peek(), TokenKind::DotDot | TokenKind::DotDotEq) {
+            self.range_error();
+            return None;
+        }
         let op = match self.peek() {
             TokenKind::Eq => None,
             TokenKind::PlusEq => Some(BinOp::Add),
@@ -1077,6 +1081,53 @@ impl Parser<'_> {
         }
     }
 
+    /// E0103 for the `..` or `..=` at the current token, outside the
+    /// places a range may be: the target of a `for` loop (`a..b`) and a
+    /// pattern (`a..=b`).
+    fn range_error(&mut self) {
+        let span = self.peek_span();
+        let d = if self.at(&TokenKind::DotDot) {
+            Diagnostic::error(
+                "E0103",
+                "a range `a..b` can only be the target of a `for` loop",
+            )
+            .primary(span, "ranges aren't values")
+            .hint("loop over it with `for i in a..b { ... }`, or use a `while` loop")
+        } else {
+            Diagnostic::error("E0103", "an inclusive range `a..=b` can only be a pattern")
+                .primary(span, "not allowed in an expression")
+                .hint("a `for` loop takes a half-open range `a..b`, which stops before `b`")
+        };
+        self.diags.push(d);
+    }
+
+    /// `for pat in target { body }`. The target is a range `lo..hi` or an
+    /// expression, with no struct literals at its top level, as for the
+    /// condition of `while`.
+    fn parse_for(&mut self) -> Option<ExprId> {
+        let start = self.bump().span; // for
+        let pat = self.parse_pattern()?;
+        self.expect(TokenKind::In)?;
+        let target = self.with_struct_lits(false, |p| {
+            let lo = p.parse_binary(1)?;
+            match p.peek() {
+                TokenKind::DotDot => {
+                    p.bump();
+                    let hi = p.parse_binary(1)?;
+                    Some(ForTarget::Range(lo, hi))
+                }
+                TokenKind::DotDotEq => {
+                    p.range_error();
+                    None
+                }
+                _ => Some(ForTarget::Expr(lo)),
+            }
+        })?;
+        let body = self.parse_block()?;
+        let span = start.to(body.span);
+        Some(self.alloc(ExprKind::For(pat, target, body), span))
+    }
+
     /// Call arguments: `( expr, ... )`. Returns them and the span of `)`.
     fn parse_args(&mut self) -> Option<(Vec<ExprId>, Span)> {
         let (args, _, end) = self.parse_parenthesized(Self::parse_expr)?;
@@ -1132,6 +1183,7 @@ impl Parser<'_> {
                 let span = span.to(body.span);
                 return Some(self.alloc(ExprKind::While(cond, body), span));
             }
+            TokenKind::For => return self.parse_for(),
             TokenKind::Loop => {
                 self.bump();
                 let body = self.parse_block()?;
@@ -1388,6 +1440,32 @@ mod tests {
             body("loop { continue }"),
             "(block => (loop (block => (continue))))"
         );
+    }
+
+    #[test]
+    fn for_loops() {
+        assert_eq!(
+            body("for i in 0..n + 1 { f(i) }"),
+            "(block => (for i (.. 0 (+ n 1)) (block => (call f i))))"
+        );
+        assert_eq!(
+            body("for x in &mut v {\n  *x += 1\n}"),
+            "(block => (for x (&mut v) (block => (+= (* x) 1))))"
+        );
+        assert_eq!(
+            body("for (a, _) in &s.chars() {}"),
+            "(block => (for (tuple a _) (& (method s chars)) (block)))"
+        );
+        // The target has no struct literals at its top level.
+        assert_eq!(
+            body("for p in &ps { p }"),
+            "(block => (for p (& ps) (block => p)))"
+        );
+        // A range is only a `for` target; `..=` only a pattern.
+        assert_eq!(parse_str("fn f() { let r = 0..10 }").1, vec!["E0103"]);
+        assert_eq!(parse_str("fn f() { g(1..2) }").1, vec!["E0103"]);
+        assert_eq!(parse_str("fn f() { for i in 0..=9 {} }").1, vec!["E0103"]);
+        assert_eq!(parse_str("fn f() { for i 0..9 {} }").1, vec!["E0101"]);
     }
 
     #[test]

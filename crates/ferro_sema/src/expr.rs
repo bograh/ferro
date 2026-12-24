@@ -161,6 +161,7 @@ impl Checker<'_> {
                 self.if_let(*pat, *scrut, then, *els, expected)
             }
             ExprKind::WhileLet(pat, scrut, body) => self.while_let(*pat, *scrut, body),
+            ExprKind::For(pat, target, body) => self.for_expr(*pat, *target, body),
             ExprKind::Match(scrut, arms) => self.match_expr(*scrut, arms, expected),
             ExprKind::While(cond, body) => {
                 self.expect(*cond, Ty::BOOL);
@@ -268,7 +269,7 @@ impl Checker<'_> {
     }
 
     /// True for literals whose type comes from context: `1`, `-1`, `1.5`.
-    fn is_number_literal(&self, e: ExprId) -> bool {
+    pub(crate) fn is_number_literal(&self, e: ExprId) -> bool {
         match &self.m.expr(e).kind {
             ExprKind::Int(_) | ExprKind::Float(_) => true,
             ExprKind::Unary(UnOp::Neg, a) => self.is_number_literal(*a),
@@ -464,7 +465,7 @@ impl Checker<'_> {
 
     /// True for the expression forms that can name a place: `x`, `x.f`,
     /// `x.0`, `*r` and `v[i]`.
-    fn is_place_form(&self, e: ExprId) -> bool {
+    pub(crate) fn is_place_form(&self, e: ExprId) -> bool {
         matches!(
             self.m.expr(e).kind,
             ExprKind::Name(_)
@@ -739,13 +740,14 @@ impl Checker<'_> {
             self.err(Diagnostic::error("E0209", "`break` outside of a loop").primary(span, ""));
             return Ty::NEVER;
         };
-        if value.is_some() && cx.kind == LoopKind::While {
+        if value.is_some() && cx.kind != LoopKind::Loop {
+            let label = format!("cannot break with a value from `{}`", cx.kind.keyword());
             self.err(
                 Diagnostic::error(
                     "E0210",
                     "`break` with a value is only allowed inside `loop`",
                 )
-                .primary(span, "cannot break with a value from `while`"),
+                .primary(span, label),
             );
             return Ty::NEVER;
         }

@@ -13,10 +13,8 @@ fn fib(n: int) -> int {
 }
 
 fn main() {
-    var i = 0
-    while i < 10 {
+    for i in 0..10 {
         print("{} ", fib(i))
-        i += 1
     }
     println("")
 }
@@ -32,7 +30,7 @@ $ ferro run fib.fe
 1. [Lexical structure](01-lexical-structure.md): source files, comments, line breaks, literals, keywords
 2. [Values and variables](02-values-and-variables.md): types, number literals, conversions, `let` and `var`, assignment, scope
 3. [Expressions and operators](03-expressions-and-operators.md): arithmetic, comparison, logic, precedence, blocks
-4. [Functions and control flow](04-functions-and-control-flow.md): `fn`, `if`, `while`, `loop`, `break`, `continue`, `return`
+4. [Functions and control flow](04-functions-and-control-flow.md): `fn`, `if`, `while`, `for` over ranges and vectors, `loop`, `break`, `continue`, `return`
 5. [Printing, panics and overflow](05-printing-panics-and-overflow.md): `print`, `println`, format strings, `panic`, runtime checks
 6. [Tuples](06-tuples.md): tuple values and types, `.0` access, destructuring with `let`
 7. [Structs and methods](07-structs-and-methods.md): declaring structs, literals, fields, `impl`, methods, `Self`
@@ -42,7 +40,7 @@ $ ferro run fib.fe
 11. [Boxes](11-boxes.md): `Box[T]`, `*b`, `Box.into_inner`, recursive types, a binary search tree, deep `.clone()`
 12. [Option and Result](12-option-and-result.md): `Option[T]`, `Result[T, E]`, `Some`/`None`/`Ok`/`Err`, type inference, the `?` operator, `unwrap` and the other methods
 13. [Strings](13-strings.md): `String`, literals as values, printing, `==`, `+`, the methods, `chars`/`split_whitespace`, `parse_int`/`parse_float`, ownership, `std.mem.take`
-14. [Vectors](14-vectors.md): `Vec[T]`, `vec[...]` literals, the methods, indexing and bounds checks, elements and ownership, the aliasing rule for elements, recursive types through `Vec`
+14. [Vectors](14-vectors.md): `Vec[T]`, `vec[...]` literals, the methods, indexing and bounds checks, `for` loops over `&v` and `&mut v`, elements and ownership, the aliasing rules for elements and loops, recursive types through `Vec`
 15. Input and files (*planned*, Plan 4)
 16. [The `ferro` tool](16-the-ferro-tool.md): `run`, `build`, `check`, and their flags
 17. [Error reference](17-errors.md): every compiler error code and what it means
@@ -70,7 +68,8 @@ $ ferro run fib.fe
 | `Option`, `Result`, `Some`/`None`/`Ok`/`Err`, `?`, `unwrap` and friends | Implemented |
 | `String`: literals, `==`, `+`, methods, `parse_int`/`parse_float`; `std.mem.take` | Implemented |
 | `Vec[T]`, `vec[...]`, indexing with bounds checks, `String.chars`/`split_whitespace` | Implemented |
-| `for`, input and files | Planned (Plan 4) |
+| `for` loops over integer ranges, `&v` and `&mut v`; loop-variable borrows | Implemented |
+| Input and files | Planned (Plan 4) |
 | Traits, generics, closures | Planned (v0.2) |
 | Packages, `ferro test`, `ferro fmt` | Planned (v0.3) |
 | Goroutines and channels | Planned (v0.4) |

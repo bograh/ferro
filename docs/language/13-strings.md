@@ -89,7 +89,7 @@ println("[{}] [{}] {}", s.trim(), s.to_upper(), s.len())   // [Ferro !] [  FERRO
 - **`trim`** removes Unicode whitespace, as Rust's does: spaces, tabs, newlines, and characters such as U+00A0 and U+3000.
 - **`to_upper` and `to_lower` are ASCII-only.** `"é".to_upper()` is `"é"`. Full Unicode case mapping is *planned*.
 - **Aliasing.** `s.push_str(&s)` is E0303: `s` would be changed while it is read. Append a copy instead: `s.push_str(&s.clone())`, or `s += s`, which reads the right side first.
-- **`chars` and `split_whitespace`** return new [vectors](14-vectors.md); the string is unchanged. `"héllo".chars()` is `['h', 'é', 'l', 'l', 'o']`, five `char`s for six bytes. `split_whitespace` splits on the same Unicode whitespace as `trim`, so `" a  b\tc ".split_whitespace()` is `["a", "b", "c"]`, and a string of only whitespace gives an empty vector.
+- **`chars` and `split_whitespace`** return new [vectors](14-vectors.md); the string is unchanged. `"héllo".chars()` is `['h', 'é', 'l', 'l', 'o']`, five `char`s for six bytes. `split_whitespace` splits on the same Unicode whitespace as `trim`, so `" a  b\tc ".split_whitespace()` is `["a", "b", "c"]`, and a string of only whitespace gives an empty vector. To loop over them, borrow the vector: `for c in &s.chars() { ... }` makes `c` a `&char` for each character, and the vector is dropped after the loop (see [Iterating](14-vectors.md#iterating)).
 - **Other methods** are E0225.
 
 ### `parse_int` and `parse_float`

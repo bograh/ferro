@@ -372,6 +372,90 @@ fn f() -> (String, i64) {
     }
 
     #[test]
+    fn for_loops_drop_their_temporaries() {
+        // The cloned vector lives until the loop ends: `break` (bb9) goes
+        // to the exit, which drops it, and `return` (bb5) drops it too.
+        // `b` is dropped at the end of every iteration and on both exits.
+        let src = "fn f(v: &Vec[int]) -> int {
+    for x in &v.clone() {
+        let b = Box.new(*x)
+        if *b == 2 { return 1 }
+        if *b == 3 { break }
+    }
+    0
+}
+fn main() {}";
+        let expected = "\
+fn f(_1: &Vec[i64]) -> i64 {
+    let _2: ()
+    let _3: Vec[i64]
+    let _4: &Vec[i64]
+    let _5: i64
+    let _6: i64
+    let _7: bool
+    let _8: &i64
+    let _9: &i64 // x
+    let _10: ()
+    let _11: Box[i64] // b
+    let _12: ()
+    let _13: bool
+    let _14: i64
+    let _15: bool
+    let _16: i64
+  bb0:
+    _3 = clone((*_1))
+    _4 = &_3
+    _5 = Vec.len(_4) -> bb1
+  bb1:
+    _6 = 0
+    goto bb2
+  bb2:
+    _7 = _6 < _5
+    branch _7 -> bb3, bb4
+  bb3:
+    _8 = &_3[_6]
+    _9 = _8
+    _6 = _6 + 1
+    _11 = box_new((*_9))
+    _14 = (*_11)
+    _13 = _14 == 2
+    branch _13 -> bb5, bb6
+  bb4:
+    drop _3
+    _2 = ()
+    _0 = 0
+    return
+  bb5:
+    _0 = 1
+    drop _11
+    drop _3
+    return
+  bb6:
+    _12 = ()
+    goto bb7
+  bb7:
+    _16 = (*_11)
+    _15 = _16 == 3
+    branch _15 -> bb9, bb10
+  bb8:
+    goto bb7
+  bb9:
+    drop _11
+    goto bb4
+  bb10:
+    _10 = ()
+    goto bb11
+  bb11:
+    drop _11
+    goto bb2
+  bb12:
+    goto bb11
+}
+";
+        assert_eq!(elaborated(src, 0), expected);
+    }
+
+    #[test]
     fn reassignment_drops_the_old_value() {
         // In the loop, `a` may have been moved by `take`: the assignment
         // drops the old value only if the flag is set, then sets it. A call

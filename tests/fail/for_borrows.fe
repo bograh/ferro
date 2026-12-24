@@ -1,0 +1,61 @@
+// A `for` loop over `&v` or `&mut v` borrows `v` for its whole body:
+// the loop variable is a reference to each element. Inside the body, `v`
+// can't be moved, assigned or borrowed `&mut`, and under `&mut v` it
+// can't be borrowed `&` either (E0304). This holds in nested loops and
+// matches too.
+fn take(v: Vec[int]) {}
+fn grow(v: &mut Vec[int]) {}
+fn look(v: &Vec[int]) {}
+
+type Bag struct {
+    items: Vec[int]
+}
+
+fn main() {
+    var v = vec[1, 2, 3]
+    for x in &v {
+        v = vec[4] // error: E0304 @ 17
+    }
+    for x in &v {
+        v.push(*x) // error: E0304 @ 20
+    }
+    for x in &v {
+        take(v) // error: E0304 @ 23
+    }
+    for x in &v {
+        grow(&mut v) // error: E0304 @ 26
+        look(&v)
+    }
+    for x in &mut v {
+        println("{}", v.len()) // error: E0304 @ 30
+    }
+    for x in &mut v {
+        look(&v) // error: E0304 @ 33
+        v[0] = 1 // error: E0304 @ 34
+    }
+    // Nested loops and matches in the body.
+    for x in &mut v {
+        for y in &v { // error: E0304 @ 38
+        }
+    }
+    for _ in &v {
+        for i in 0..2 {
+            match i {
+                0 => v.clear() // error: E0304 @ 44
+                _ => {}
+            }
+        }
+    }
+    // A field, and a reference parameter.
+    var bag = Bag { items: vec[1] }
+    for x in &bag.items {
+        bag.items.push(1) // error: E0304 @ 52
+        bag = Bag { items: vec[] } // error: E0304 @ 53
+    }
+}
+
+fn through_ref(v: &mut Vec[int]) {
+    for x in v {
+        v.push(1) // error: E0304 @ 59
+    }
+}

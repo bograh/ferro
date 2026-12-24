@@ -38,6 +38,7 @@ use ferro_syntax::{Interner, Symbol};
 
 use crate::fir::*;
 
+mod for_loop;
 mod option;
 mod pat;
 mod string;
@@ -732,6 +733,7 @@ impl<'a> FnLowerer<'a> {
             ExprKind::WhileLet(pat, scrut, body) => {
                 self.lower_while_let(dest, span, *pat, *scrut, body)
             }
+            ExprKind::For(pat, target, body) => self.lower_for(dest, span, *pat, *target, body),
             ExprKind::While(cond, body) => {
                 let head = self.new_block();
                 let body_bb = self.new_block();

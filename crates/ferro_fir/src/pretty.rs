@@ -858,6 +858,85 @@ fn g() -> Option[i64] {
     }
 
     #[test]
+    fn for_loops() {
+        // A range: the bounds are computed once; the counter is stepped
+        // right after the loop variable is bound, while it is below the
+        // end, so it never overflows.
+        let got = pretty(
+            "fn f(n: u8) { for i in 1..n { g(i) } }\nfn g(i: u8) {}\nfn main() {}",
+            0,
+        );
+        let expected = "\
+fn f(_1: u8) -> () {
+    let _2: u8
+    let _3: u8
+    let _4: bool
+    let _5: u8 // i
+    let _6: ()
+  bb0:
+    _2 = 1
+    _3 = _1
+    goto bb1
+  bb1:
+    _4 = _2 < _3
+    branch _4 -> bb2, bb3
+  bb2:
+    _5 = _2
+    _2 = _2 + 1
+    _6 = g(_5) -> bb4
+  bb3:
+    _0 = ()
+    return
+  bb4:
+    goto bb1
+}
+";
+        assert_eq!(got, expected);
+        // A vector: the length is read once, and the loop variable is a
+        // reference to the element at the counter. A temporary vector is
+        // dropped after the loop.
+        let got = pretty(
+            "fn f(s: &String) { for c in &mut s.chars() { *c = 'x' } }\nfn main() {}",
+            0,
+        );
+        let expected = "\
+fn f(_1: &String) -> () {
+    let _2: Vec[char]
+    let _3: &Vec[char]
+    let _4: i64
+    let _5: i64
+    let _6: bool
+    let _7: &mut char
+    let _8: &mut char // c
+    let _9: ()
+  bb0:
+    _2 = String.chars(_1) -> bb1
+  bb1:
+    _3 = &_2
+    _4 = Vec.len(_3) -> bb2
+  bb2:
+    _5 = 0
+    goto bb3
+  bb3:
+    _6 = _5 < _4
+    branch _6 -> bb4, bb5
+  bb4:
+    _7 = &mut _2[_5]
+    _8 = _7
+    _5 = _5 + 1
+    (*_8) = 'x'
+    _9 = ()
+    goto bb3
+  bb5:
+    drop _2
+    _0 = ()
+    return
+}
+";
+        assert_eq!(got, expected);
+    }
+
+    #[test]
     fn loop_with_break_value() {
         let got = pretty("fn f() -> int { loop { break 7 } }\nfn main() {}", 0);
         let expected = "\

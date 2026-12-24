@@ -127,7 +127,9 @@ The scrutinee is evaluated again before each iteration. `break` and `continue` w
 
 ## Patterns in `let`
 
-The left side of `let` is a pattern too, but it must match **every** possible value. This is called being *irrefutable*. Examples are `let (a, _) = pair`, `let Point { x, .. } = p`, and a variant of an enum that has only one variant. A pattern that can fail, such as `let Circle(r) = s` or `let 1 = n`, is E0403. Use `if let` or `match` for those. (See [below](#patterns-in-let-exactly) for how this is decided.)
+The left side of `let` is a pattern too, but it must match **every** possible value. This is called being *irrefutable*. Examples are `let (a, _) = pair`, `let Point { x, .. } = p`, and a variant of an enum that has only one variant. A pattern that can fail, such as `let Circle(r) = s` or `let 1 = n`, is E0403. Use `if let` or `match` for those.
+
+The variable of a [`for` loop](04-functions-and-control-flow.md#for) is an irrefutable pattern in the same way: `for (name, n) in &pairs` is fine, and `for Some(x) in &options` is E0403. A loop over a vector matches each element through a reference, as described [below](#matching-through-references). (See [below](#patterns-in-let-exactly) for how this is decided.)
 
 A pattern that binds a struct or an enum by value takes the matched value apart, so the value is moved; see [Patterns and moves](10-ownership.md#patterns-and-moves).
 

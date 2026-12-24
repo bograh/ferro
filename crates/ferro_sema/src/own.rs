@@ -1,9 +1,9 @@
 //! Ownership rules that need only the AST and its types:
 //!
 //! - where references may appear (E0310). References live only in
-//!   parameters and in the bindings of `match`, `if let` and `while let`,
-//!   so no reference outlives the call or match it was made for, and no
-//!   lifetimes are needed;
+//!   parameters, in the bindings of `match`, `if let` and `while let`, and
+//!   in `for` loop variables, so no reference outlives the call, match or
+//!   loop it was made for, and no lifetimes are needed;
 //! - what may be moved (E0305, E0306, E0307). Only whole variables are
 //!   moved, so the flow-sensitive check in `ferro_borrowck` (E0301) only
 //!   has to track whole variables;
@@ -83,10 +83,11 @@ impl Checker<'_> {
         }
     }
 
-    /// Reports references that could outlive the call or match they were
-    /// made for (E0310): `&`/`&mut` anywhere but a call argument or the
-    /// scrutinee of `match`, `if let` or `while let`, and tuples and
-    /// `let`/`var` variables that would hold a reference.
+    /// Reports references that could outlive the call, match or loop
+    /// they were made for (E0310): `&`/`&mut` anywhere but a call
+    /// argument, the scrutinee of `match`, `if let` or `while let`, or the
+    /// target of a `for` loop, and tuples and `let`/`var` variables that
+    /// would hold a reference.
     pub(crate) fn check_ref_escapes(&mut self, body: &Block) {
         self.escapes_in_block(body);
     }
@@ -129,8 +130,8 @@ impl Checker<'_> {
                 if here {
                     self.err(
                         Diagnostic::error("E0310", "a reference can't be created here")
-                            .primary(span, "only allowed as a call argument or a `match` scrutinee")
-                            .hint("pass `&x` or `&mut x` straight to a function or method, or match on it with `match`, `if let` or `while let`"),
+                            .primary(span, "only allowed as a call argument, a `match` scrutinee or a `for` loop's target")
+                            .hint("pass `&x` or `&mut x` straight to a function or method, match on it with `match`, `if let` or `while let`, or loop over it with `for`"),
                     );
                 }
                 self.escapes_in(*a, false) || here
@@ -196,6 +197,15 @@ impl Checker<'_> {
             }
             ExprKind::WhileLet(_, scrut, body) => {
                 self.escapes_in(*scrut, true) | self.escapes_in_block(body)
+            }
+            ExprKind::For(_, target, body) => {
+                let target = match target {
+                    ForTarget::Range(lo, hi) => {
+                        self.escapes_in(*lo, false) | self.escapes_in(*hi, false)
+                    }
+                    ForTarget::Expr(t) => self.escapes_in(*t, true),
+                };
+                target | self.escapes_in_block(body)
             }
             ExprKind::Match(scrut, arms) => {
                 let mut reported = self.escapes_in(*scrut, true);
@@ -328,7 +338,8 @@ impl Checker<'_> {
 /// Walks a function body and checks every expression in a *consuming*
 /// position: one whose value is moved if it isn't Copy. That's every
 /// position except `&` operands, field bases, indexed vectors, `&self`
-/// receivers, `.clone()` receivers, `print` arguments, the string
+/// receivers, `.clone()` receivers, `print` arguments, `for` targets
+/// (which are borrowed), the string
 /// operands of `+`, `==` and `!=` (and the right side of `+=`),
 /// assignment targets and scrutinees (which move only if a pattern binds
 /// by value).
@@ -654,6 +665,18 @@ impl MoveCheck<'_, '_> {
             }
             ExprKind::WhileLet(pat, scrut, body) => {
                 self.scrutinee(*scrut, &[*pat], false);
+                self.block(body);
+            }
+            ExprKind::For(_, target, body) => {
+                match target {
+                    ForTarget::Range(lo, hi) => {
+                        self.consumed(*lo);
+                        self.consumed(*hi);
+                    }
+                    // The vector is borrowed, never moved: its elements
+                    // are bound as references.
+                    ForTarget::Expr(t) => self.visit(*t),
+                }
                 self.block(body);
             }
             ExprKind::Match(scrut, arms) => {

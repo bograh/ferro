@@ -72,7 +72,7 @@ fn let var type struct enum impl match if else for in while loop
 break continue return true false self Self
 ```
 
-`for` and `in` are reserved now and will be used by planned features. `mut` is not a keyword: it only appears after `&`, in `&mut T`, `&mut x` and `&mut self`.
+`for` and `in` start a [`for` loop](04-functions-and-control-flow.md#for). `mut` is not a keyword: it only appears after `&`, in `&mut T`, `&mut x` and `&mut self`.
 
 ## Operators and punctuation
 

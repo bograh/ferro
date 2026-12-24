@@ -279,6 +279,8 @@ pub enum ExprKind {
     While(ExprId, Block),
     /// `while let pat = scrutinee { body }`
     WhileLet(PatId, ExprId, Block),
+    /// `for pat in target { body }`
+    For(PatId, ForTarget, Block),
     /// `match scrutinee { arms }`
     Match(ExprId, Vec<Arm>),
     Loop(Block),
@@ -288,6 +290,17 @@ pub enum ExprKind {
     Return(Option<ExprId>),
     /// Placeholder produced after a parse error.
     Error,
+}
+
+/// What a `for` loop iterates over.
+#[derive(Clone, Copy, Debug)]
+pub enum ForTarget {
+    /// `lo..hi`: the integers from `lo` up to, but not including, `hi`.
+    /// A range is only allowed here.
+    Range(ExprId, ExprId),
+    /// Any other expression. The type checker accepts a reference to a
+    /// vector: `&v`, `&mut v`, or a reference parameter.
+    Expr(ExprId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

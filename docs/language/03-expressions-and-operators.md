@@ -26,6 +26,8 @@ Using an operator on a type it doesn't support, such as `true + true`, `-x` with
 
 Binary operators group left to right: `10 - 4 - 3` is `(10 - 4) - 3`. Use parentheses to override precedence. Prefix operators bind tighter than binary ones and looser than calls, field access, indexing and `?`: `*p.x` is `*(p.x)`, `&v[0]` is `&(v[0])`, `-x?` is `-(x?)`, and `-*r * 2` is `(-(*r)) * 2`. `&&x` is `&(&x)`.
 
+`a..b` is not an operator: a range is only allowed as what a [`for` loop](04-functions-and-control-flow.md#for) iterates over, and `..` anywhere else is E0103. Its bounds are whole expressions, so `for i in 0..n + 1` counts up to `n`.
+
 Assignment is an expression of type `()`, so assignments don't chain: `a = b = 1` parses, but it is a type error (E0202), because `b = 1` has type `()`.
 
 `&&` and `||` evaluate their right side only when needed:

@@ -9,7 +9,8 @@
 //!   operands of `+`, `==` and `!=` are borrowed like call arguments;
 //! - E0304: in an arm whose bindings borrow from the scrutinee, the
 //!   scrutinee's place can't be moved, assigned or borrowed `&mut` (nor
-//!   borrowed `&`, if the bindings are `&mut`).
+//!   borrowed `&`, if the bindings are `&mut`). The same holds for the
+//!   vector a `for` loop iterates over, in the whole loop body.
 //!
 //! Places are compared as *paths*: a root variable and a list of field,
 //! deref and element steps. Two paths overlap when one is a prefix of the
@@ -485,6 +486,18 @@ impl<'c, 'a> Uses<'c, 'a> {
                     u.block(body);
                 });
             }
+            ExprKind::For(_, target, body) => self.transient(|u| {
+                match *target {
+                    ForTarget::Range(lo, hi) => {
+                        u.value(lo);
+                        u.value(hi);
+                    }
+                    // `&v` borrows `v`; a reference lends its pointee.
+                    // The loop variable never moves an element out.
+                    ForTarget::Expr(t) => u.scrutinee(t, &[]),
+                }
+                u.block(body);
+            }),
             ExprKind::Match(scrut, arms) => {
                 let pats: Vec<PatId> = arms.iter().map(|a| a.pat).collect();
                 self.match_scrutinee(e, *scrut, &pats);
@@ -618,6 +631,8 @@ impl Checker<'_> {
             // A `break` in a loop body leaves that loop only.
             ExprKind::While(cond, _) => self.breaks_with_ref(*cond),
             ExprKind::WhileLet(_, scrut, _) => self.breaks_with_ref(*scrut),
+            ExprKind::For(_, ForTarget::Range(lo, hi), _) => any(&[*lo, *hi]),
+            ExprKind::For(_, ForTarget::Expr(t), _) => self.breaks_with_ref(*t),
             ExprKind::Loop(_) => false,
             ExprKind::Block(b) => block(b),
         }
@@ -636,16 +651,18 @@ impl Checker<'_> {
     }
 }
 
-/// A place that the bindings of a match arm borrow from.
+/// A place that the bindings of a match arm, or a `for` loop variable,
+/// borrow from.
 struct Held {
     path: Path,
     mutable: bool,
-    /// The scrutinee's place as written: `p`, `*r`.
+    /// The scrutinee's or the vector's place as written: `p`, `*r`.
     text: String,
-    /// The binding that holds the borrow, and its name.
+    /// The binding that holds the borrow (for a loop, its pattern), and
+    /// how messages name it: `` `x` `` or `` the loop variable `x` ``.
     binding: Span,
-    binding_name: String,
-    /// `match`, `if let` or `while let`.
+    holder: String,
+    /// `match`, `if let`, `while let` or `for`.
     construct: &'static str,
 }
 
@@ -743,6 +760,23 @@ impl AliasCheck<'_, '_> {
                     let mut uses = Uses::new(self.cx);
                     uses.block(body);
                     self.check_arm(&held, uses.out);
+                }
+                self.block(body);
+            }
+            ExprKind::For(pat, target, body) => {
+                match *target {
+                    ForTarget::Range(lo, hi) => {
+                        self.expr(lo);
+                        self.expr(hi);
+                    }
+                    ForTarget::Expr(t) => {
+                        self.expr(t);
+                        if let Some(held) = self.loop_held(t, *pat) {
+                            let mut uses = Uses::new(self.cx);
+                            uses.block(body);
+                            self.check_arm(&held, uses.out);
+                        }
+                    }
                 }
                 self.block(body);
             }
@@ -920,8 +954,8 @@ impl AliasCheck<'_, '_> {
                 (path, mutable, format!("*{}", self.cx.place_text(scrut)))
             }
         };
-        let binding_name = match &self.cx.m.pat(binding).kind {
-            PatKind::Binding(name) => self.cx.name(name.sym).to_string(),
+        let holder = match &self.cx.m.pat(binding).kind {
+            PatKind::Binding(name) => format!("`{}`", self.cx.name(name.sym)),
             _ => unreachable!("ref_binding returns bindings"),
         };
         Some(Held {
@@ -929,8 +963,42 @@ impl AliasCheck<'_, '_> {
             mutable,
             text,
             binding: self.cx.m.pat(binding).span,
-            binding_name,
+            holder,
             construct,
+        })
+    }
+
+    /// The vector that a `for` loop over `target`, with loop variable
+    /// pattern `pat`, borrows for its whole body, if it is a place: `v`
+    /// for `&v` and `&mut v`, `*r` for a reference `r`. Unlike a match
+    /// arm, the loop holds the borrow even if `pat` binds nothing: the
+    /// loop reads the vector's elements while it runs.
+    fn loop_held(&self, target: ExprId, pat: PatId) -> Option<Held> {
+        let tcx = &self.cx.t.tcx;
+        let ty = self.cx.t.ty(target);
+        tcx.pointee(ty)?;
+        tcx.vec_elem(tcx.auto_deref(ty))?;
+        let mutable = tcx.deref_mutability(ty) == Some(true);
+        let (path, text) = match self.cx.m.expr(target).kind {
+            ExprKind::Ref(_, a) => (self.cx.path_of(a)?, self.cx.place_text(a)),
+            _ => (
+                self.cx.path_of(target)?.deref(1),
+                format!("*{}", self.cx.place_text(target)),
+            ),
+        };
+        let holder = match &self.cx.m.pat(pat).kind {
+            PatKind::Binding(name) => {
+                format!("the loop variable `{}`", self.cx.name(name.sym))
+            }
+            _ => "the loop variable".to_string(),
+        };
+        Some(Held {
+            path,
+            mutable,
+            text,
+            binding: self.cx.m.pat(pat).span,
+            holder,
+            construct: "for",
         })
     }
 
@@ -1107,24 +1175,25 @@ fn guard_conflict(cx: &Checker<'_>, scrut: ExprId, text: &str, u: &Use) -> Diagn
         .hint("make the change in the arm's body, or before the `match`")
 }
 
-/// E0304 for the access `u` inside an arm that borrows `held`.
+/// E0304 for the access `u` inside an arm or a loop body that borrows
+/// `held`.
 fn arm_conflict(held: &Held, u: &Use) -> Diagnostic {
-    let (ut, b, c) = (&u.text, &held.binding_name, held.construct);
+    let (ut, b, c) = (&u.text, &held.holder, held.construct);
     let (msg, label) = match u.access {
         Access::Move => (
-            format!("cannot move out of `{ut}` while `{b}` borrows it"),
+            format!("cannot move out of `{ut}` while {b} borrows it"),
             format!("`{ut}` is moved here"),
         ),
         Access::Assign => (
-            format!("cannot assign to `{ut}` while `{b}` borrows it"),
+            format!("cannot assign to `{ut}` while {b} borrows it"),
             format!("`{ut}` is assigned here"),
         ),
         Access::Mut => (
-            format!("cannot borrow `{ut}` as mutable while `{b}` borrows it"),
+            format!("cannot borrow `{ut}` as mutable while {b} borrows it"),
             "mutable borrow here".to_string(),
         ),
         Access::Shared | Access::Read => (
-            format!("cannot borrow `{ut}` while `{b}` borrows it as mutable"),
+            format!("cannot borrow `{ut}` while {b} borrows it as mutable"),
             "shared borrow here".to_string(),
         ),
     };
@@ -1135,6 +1204,7 @@ fn arm_conflict(held: &Held, u: &Use) -> Diagnostic {
     let scope = match c {
         "match" => "the arm",
         "if let" => "the block",
+        "for" => "the loop",
         _ => "the loop body",
     };
     let how = if held.mutable {
@@ -1142,29 +1212,52 @@ fn arm_conflict(held: &Held, u: &Use) -> Diagnostic {
     } else {
         "borrows"
     };
-    let borrows = format!("`{b}` {how} from `{}` until the end of {scope}", held.text);
-    let hint = match u.access {
-        Access::Move if held.mutable => format!("move it after the `{c}`"),
-        Access::Move => format!(
-            "move it after the `{c}`, or move a copy: `{}.clone()`",
-            ut.strip_prefix('*').unwrap_or(ut)
-        ),
-        Access::Mut | Access::Assign if held.mutable => {
-            format!("change it through the bindings, or after the `{c}`")
-        }
-        Access::Mut | Access::Assign => format!(
-            "do this after the `{c}`, or match on a `&mut` reference and change the value through the bindings"
-        ),
-        Access::Shared | Access::Read => {
-            format!("read it through the bindings, or after the `{c}`")
-        }
+    let borrows = format!("{b} {how} from `{}` until the end of {scope}", held.text);
+    let copy = ut.strip_prefix('*').unwrap_or(ut);
+    let (note, hint) = if c == "for" {
+        let note = format!(
+            "the loop variable is a reference to each element of `{}` in turn, so the loop borrows all of it",
+            held.text
+        );
+        let hint = match u.access {
+            Access::Move if held.mutable => "move it after the loop".to_string(),
+            Access::Move => format!("move it after the loop, or move a copy: `{copy}.clone()`"),
+            Access::Mut | Access::Assign if held.mutable => {
+                "change the elements through the loop variable, or make the change after the loop"
+                    .to_string()
+            }
+            Access::Mut | Access::Assign => {
+                "make the change after the loop, or loop over a `&mut` reference and change the elements through the loop variable"
+                    .to_string()
+            }
+            Access::Shared | Access::Read => {
+                "use the loop variable, or read what you need before or after the loop".to_string()
+            }
+        };
+        (note, hint)
+    } else {
+        let note = format!(
+            "matching on a reference makes the bindings borrow from `{}`",
+            held.text
+        );
+        let hint = match u.access {
+            Access::Move if held.mutable => format!("move it after the `{c}`"),
+            Access::Move => format!("move it after the `{c}`, or move a copy: `{copy}.clone()`"),
+            Access::Mut | Access::Assign if held.mutable => {
+                format!("change it through the bindings, or after the `{c}`")
+            }
+            Access::Mut | Access::Assign => format!(
+                "do this after the `{c}`, or match on a `&mut` reference and change the value through the bindings"
+            ),
+            Access::Shared | Access::Read => {
+                format!("read it through the bindings, or after the `{c}`")
+            }
+        };
+        (note, hint)
     };
     Diagnostic::error("E0304", msg)
         .primary(u.span, label)
         .secondary(held.binding, borrows)
-        .note(format!(
-            "matching on a reference makes the bindings borrow from `{}`",
-            held.text
-        ))
+        .note(note)
         .hint(hint)
 }

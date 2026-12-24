@@ -1,6 +1,6 @@
 # 10. Ownership and references
 
-Ferro manages memory without a garbage collector, the way Rust does: every value has one owner, and other code can *borrow* it through a reference. Unlike Rust, Ferro has no lifetimes. References can't be stored or returned, so a reference never outlives the call or `match` that made it.
+Ferro manages memory without a garbage collector, the way Rust does: every value has one owner, and other code can *borrow* it through a reference. Unlike Rust, Ferro has no lifetimes. References can't be stored or returned, so a reference never outlives the call, `match` or loop that made it.
 
 This chapter covers moves, `.clone()`, references, the aliasing rules, `std.mem.swap` and `std.mem.replace`, and drops, which free memory when its owner goes away. Boxes, the values that own heap memory, have [their own chapter](11-boxes.md).
 
@@ -307,14 +307,15 @@ fn pair(t: (int, &int)) { ... }        // error[E0310]: a tuple can't hold a ref
 fn deep(r: &&int) { ... }              // error[E0310]: a reference can't point to another reference
 ```
 
-A `&` or `&mut` expression can only appear in two positions:
+A `&` or `&mut` expression can only appear in three positions:
 
 - as an argument of a call, including method calls and `print`/`println`/`eprintln`;
-- as the value matched by `match`, `if let` or `while let`.
+- as the value matched by `match`, `if let` or `while let`;
+- as what a `for` loop iterates over: `for x in &v`.
 
 Anywhere else, such as `let r = &x`, `(1, &x)` or `(&x).method()`, it is E0310. A `let` or `var` variable can't hold a reference either, even one that came from a parameter (`let q = p`), and neither can a tuple.
 
-Parameters and the variables bound by `match`, `if let` and `while let` patterns are the only variables that hold references.
+Parameters, the variables bound by `match`, `if let` and `while let` patterns, and the variables of `for` loops over vectors are the only variables that hold references.
 
 ## Matching on references
 
@@ -335,7 +336,7 @@ The same happens when the value matched is already a reference, such as a `&self
 
 ## Aliasing
 
-A `&mut` reference is the only way to reach its place while it exists, and the place behind a `&` reference doesn't change while it exists. These are Rust's borrowing rules. Since references in Ferro live only for one call or one `match` arm, the compiler checks them without lifetimes, in two places.
+A `&mut` reference is the only way to reach its place while it exists, and the place behind a `&` reference doesn't change while it exists. These are Rust's borrowing rules. Since references in Ferro live only for one call, one `match` arm or one loop, the compiler checks them without lifetimes, in two places.
 
 Two places *overlap* when one is part of the other: `p` and `p.x` overlap, `p.x` and `p.y` don't, and `r.x` (with `r: &Point`) is part of `*r`. An index is only known when the program runs, so every element of a vector counts as the same place: `v[0]` and `v[1]` overlap each other and `v`, and so do `v[0].x` and `v[1].y`. A reference passed as an argument borrows what it points to, with its own mutability, or with the parameter's if it is [converted](#passing-references-to-functions): a `&mut` passed as `&T` borrows shared.
 
@@ -408,6 +409,25 @@ t = Tree.Leaf                  // fine: the arm is over
 ```
 
 Changing the matched place in a guard is a separate error, E0308, which applies to every guard, whatever its arm binds: see [Guards](09-pattern-matching.md#guards).
+
+### While a loop variable borrows (E0304)
+
+A [`for` loop over a vector](14-vectors.md#iterating) works the same way. Its variable is a reference to each element in turn, so the vector is borrowed for the whole loop, from the first iteration to the last, `&` or `&mut` as the loop says. In the body:
+
+- you can't move the vector, assign to it or to an element, or borrow it `&mut`, which includes calling a `&mut self` method on it such as `push` or `clear`;
+- in a `for x in &mut v` loop, you can't borrow it `&` either, which includes `v.len()` and printing it.
+
+```ferro
+fn refill(v: &mut Vec[int]) {
+    for x in v {
+        if *x == 0 {
+            v.push(1)          // error[E0304]: the loop variable `x` borrows from `*v`
+        }
+    }
+}
+```
+
+The rule covers everything in the body, including nested loops and matches, and it holds even when the loop variable is `_`: the loop itself reads the vector's elements. Unlike a match arm, a loop borrows the vector even if its elements are scalars: the loop variable is a reference, not a copy. A loop over a temporary vector, `for c in &s.chars()`, borrows no variable, so `s` may change in the body.
 
 The check is conservative: the whole matched place is borrowed, not just the part a binding points to. Arms whose bindings are all copies (scalar fields) don't borrow anything, so they may change the matched place. With `&` bindings, reading the matched place, borrowing it `&` again and printing it are all fine.
 

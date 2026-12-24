@@ -56,8 +56,21 @@ pub fn check_with(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LoopKind {
+    /// `while` and `while let`.
     While,
     Loop,
+    For,
+}
+
+impl LoopKind {
+    /// The keyword that starts the loop, for messages.
+    pub(crate) fn keyword(self) -> &'static str {
+        match self {
+            LoopKind::While => "while",
+            LoopKind::Loop => "loop",
+            LoopKind::For => "for",
+        }
+    }
 }
 
 pub(crate) struct LoopCx {
@@ -1802,6 +1815,91 @@ fn main() { var v = vec[\"a\"]\n let _ = std.mem.take(&mut v)\n let _ = std.mem.
         assert_eq!(
             codes("type T struct { t: Option[T] }\nfn main() {}"),
             ["E0229"]
+        );
+    }
+
+    #[test]
+    fn for_loops() {
+        ok("type P struct { v: Vec[String] }
+fn f(p: &mut P, r: &Vec[(int, String)], b: Box[Vec[int]]) -> int {
+ var n: u8 = 0
+ for i in 0..n { n += i }
+ for i in 1..3 { let _: int = i }
+ for s in &mut p.v { s.push('x')\n let _: int = s.len() }
+ for (k, s) in r { let _: int = k + s.len() }
+ for x in &b { let _: int = *x }
+ for c in &p.v[0].chars() { let _: char = *c }
+ var m = 0
+ for x in &mut vec[1, 2] { *x += 1\n m += *x\n if m > 2 { break }\n continue }
+ m
+}
+fn main() {}");
+        // A literal bound takes the other bound's type; both must agree.
+        assert_eq!(
+            body_codes("let n: u8 = 1\n for i in 0..n { let _: u8 = i }"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            body_codes("let n: u8 = 1\n let m: i16 = 2\n for _ in n..m {}"),
+            ["E0202"]
+        );
+        // The loop variable is a reference to the element, and only a
+        // `&mut` target lets it change the element.
+        assert_eq!(
+            body_codes("let v = vec[1]\n for x in &v { let _: int = x }"),
+            ["E0202"]
+        );
+        assert_eq!(
+            body_codes("var v = vec[1]\n for x in &v { *x = 2 }"),
+            ["E0302"]
+        );
+        assert_eq!(
+            codes(
+                "fn f(v: &&mut Vec[int]) {}\nfn g(v: &mut Vec[int]) { for x in &v { *x = 2 } }\nfn main() {}"
+            ),
+            ["E0310", "E0302"]
+        );
+        // Only ranges and references to vectors are iterable.
+        assert_eq!(body_codes("let v = vec[1]\n for x in v {}"), ["E0239"]);
+        assert_eq!(body_codes("for x in 3 {}"), ["E0239"]);
+        assert_eq!(body_codes("for x in &\"ab\" {}"), ["E0239"]);
+        assert_eq!(body_codes("for x in 'a'..'c' {}"), ["E0239"]);
+        assert_eq!(body_codes("for x in Box.new(vec[1]) {}"), ["E0239"]);
+        let t = texts("fn main() { let names = vec[\"a\"]\n for n in names {} }");
+        assert!(t.contains("iterate over `&names` or `&mut names`"), "{t}");
+        // `break` in a `for` has no value; the pattern can't fail.
+        assert_eq!(body_codes("for i in 0..2 { break i }"), ["E0210"]);
+        assert_eq!(body_codes("for 1 in 0..2 {}"), ["E0403"]);
+        // The loop variable borrows the vector for the whole body.
+        assert_eq!(
+            body_codes("var v = vec[1]\n for x in &v { v.push(*x) }"),
+            ["E0304"]
+        );
+        assert_eq!(
+            body_codes("var v = vec[1]\n for x in &mut v { *x = v.len() }"),
+            ["E0304"]
+        );
+        assert_eq!(
+            body_codes("var v = vec[1]\n for x in &v { let _ = v.len() + v[0] + *x }"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            body_codes("var v = vec[1]\n for _ in &mut v { for _ in &v {} }"),
+            ["E0304"]
+        );
+        // A temporary target is no variable's.
+        assert_eq!(
+            body_codes("var v = vec[1]\n for x in &v.clone() { v.push(*x) }"),
+            Vec::<&str>::new()
+        );
+        let t = texts("fn main() { var v = vec[1]\n for x in &v { v.clear() } }");
+        assert!(
+            t.contains("cannot borrow `v` as mutable while the loop variable `x` borrows it"),
+            "{t}"
+        );
+        assert!(
+            t.contains("the loop variable `x` borrows from `v` until the end of the loop"),
+            "{t}"
         );
     }
 
