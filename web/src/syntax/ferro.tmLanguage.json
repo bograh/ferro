@@ -53,11 +53,10 @@
           }
         },
         {
-          "match": "\\b(type)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s+(struct|enum)\\b",
+          "match": "\\b(type)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s+(?:struct|enum)\\b|\\s*\\[)",
           "captures": {
             "1": { "name": "keyword.declaration.type.ferro" },
-            "2": { "name": "entity.name.type.ferro" },
-            "3": { "name": "keyword.declaration.type.ferro" }
+            "2": { "name": "entity.name.type.ferro" }
           }
         }
       ]
@@ -92,7 +91,7 @@
       "patterns": [
         { "name": "support.function.builtin.ferro", "match": "\\b(?:print|println|eprintln|panic|read_line|read_file)\\b(?=\\s*\\()" },
         { "name": "support.function.builtin.ferro", "match": "\\bvec\\b(?=\\[)" },
-        { "name": "entity.name.function.call.ferro", "match": "\\b[a-z_][A-Za-z0-9_]*\\b(?=\\()" }
+        { "name": "entity.name.function.call.ferro", "match": "\\b[a-z_][A-Za-z0-9_]*\\b(?=\\(|\\[(?:[^\\[\\]]|\\[(?:[^\\[\\]]|\\[[^\\[\\]]*\\])*\\])*\\]\\()" }
       ]
     },
     "operators": {
