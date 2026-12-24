@@ -1,0 +1,116 @@
+// A priority queue for any type of item and any type of priority, used to
+// plan work and to sort numbers. Shows generic types and functions, `impl`
+// blocks with bounds, and type arguments that are written out.
+
+type Entry[P, T] struct {
+    priority: P
+    item: T
+}
+
+// A binary heap: the entry at `i` comes before those at `2 * i + 1` and
+// `2 * i + 2`, so the next one is always at index 0.
+type Queue[P, T] struct {
+    entries: Vec[Entry[P, T]]
+}
+
+impl[P, T] Queue[P, T] {
+    fn new() -> Self {
+        Self { entries: vec[] }
+    }
+
+    fn len(&self) -> int {
+        self.entries.len()
+    }
+}
+
+// Only adding and taking entries compares priorities. Items can be of any
+// type, because they are only moved.
+impl[P: Ord, T] Queue[P, T] {
+    fn push(&mut self, priority: P, item: T) {
+        self.entries.push(Entry { priority, item })
+        var i = self.entries.len() - 1
+        while i > 0 && self.before(i, (i - 1) / 2) {
+            self.entries.swap(i, (i - 1) / 2)
+            i = (i - 1) / 2
+        }
+    }
+
+    // Takes out the entry with the lowest priority value.
+    fn pop(&mut self) -> Option[(P, T)] {
+        if self.entries.is_empty() {
+            return None
+        }
+        let end = self.entries.len() - 1
+        self.entries.swap(0, end)
+        let Entry { priority, item } = self.entries.pop()?
+        self.sink()
+        Some((priority, item))
+    }
+
+    // Moves the first entry down to where it belongs.
+    fn sink(&mut self) {
+        var i = 0
+        loop {
+            var next = i
+            for child in (2 * i + 1)..(2 * i + 3) {
+                if child < self.entries.len() && self.before(child, next) {
+                    next = child
+                }
+            }
+            if next == i {
+                return
+            }
+            self.entries.swap(i, next)
+            i = next
+        }
+    }
+
+    fn before(&self, i: int, j: int) -> bool {
+        self.entries[i].priority < self.entries[j].priority
+    }
+}
+
+// Every value is its own priority, so there is no item to store.
+fn sorted[T: Ord](values: Vec[T]) -> Vec[T] {
+    var values = values
+    var queue = Queue[T, ()].new()
+    while let Some(v) = values.pop() {
+        queue.push(v, ())
+    }
+    var out: Vec[T] = vec[]
+    while let Some((v, _)) = queue.pop() {
+        out.push(v)
+    }
+    out
+}
+
+type Task struct {
+    name: String
+    minutes: int
+}
+
+fn main() {
+    var plan: Queue[int, Task] = Queue.new()
+    plan.push(3, Task { name: "write docs", minutes: 45 })
+    plan.push(1, Task { name: "fix the build", minutes: 20 })
+    plan.push(2, Task { name: "review", minutes: 30 })
+    println("{} tasks", plan.len())
+    var start = 0
+    while let Some((_, task)) = plan.pop() {
+        println("{}: {}", start, task.name)
+        start += task.minutes
+    }
+
+    println("{:?}", sorted(vec[5, 1, 4, 1, 3]))
+    println("{:?}", sorted(vec[2.5, -1.0, 0.5]))
+    println("{:?}", sorted("ferro".chars()))
+}
+
+// expect:
+// 3 tasks
+// 0: fix the build
+// 20: review
+// 50: write docs
+// [1, 1, 3, 4, 5]
+// [-1.0, 0.5, 2.5]
+// ['e', 'f', 'o', 'r', 'r']
