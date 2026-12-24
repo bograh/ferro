@@ -165,4 +165,3 @@ The rules, all E0238 when broken:
 
 - `map`, `and_then`, `expect` and the other combinators.
 - `==` on `Option` and `Result`.
-- Generic types and functions of your own (v0.2).
