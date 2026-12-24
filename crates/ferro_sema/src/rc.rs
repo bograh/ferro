@@ -278,6 +278,12 @@ impl Checker<'_> {
     /// is matched on if `scrutinee` is set.
     pub(crate) fn move_out_of_rc(&self, e: ExprId, rc: AroundRc, scrutinee: bool) -> Diagnostic {
         let text = self.place_text(e);
+        let label = format!("moves a `{}` out of an `Rc`", self.ty_name(self.t.ty(e)));
+        if self.copy_of_contents(rc).is_none() {
+            return Diagnostic::error("E0305", "cannot move a value out of an `Rc`")
+                .primary(self.span(e), label)
+                .hint("store the `Rc` in a variable first, then borrow what it holds or copy it with `.clone()`");
+        }
         let copy = match self.m.expr(e).kind {
             ExprKind::Deref(_) => format!("({text}).clone()"),
             _ => format!("{text}.clone()"),
@@ -295,7 +301,6 @@ impl Checker<'_> {
             hint += &format!("; `Rc.try_unwrap({r})` takes it out if there is no other handle");
         }
         let msg = format!("cannot move out of `{text}`, which is inside an `Rc`");
-        let label = format!("moves a `{}` out of an `Rc`", self.ty_name(self.t.ty(e)));
         Diagnostic::error("E0305", msg)
             .primary(self.span(e), label)
             .hint(hint)

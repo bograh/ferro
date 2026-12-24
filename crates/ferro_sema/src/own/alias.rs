@@ -833,6 +833,9 @@ struct Held {
     /// written: `p`, `*r`.
     sources: Vec<Source>,
     mutable: bool,
+    /// Whether the borrowed value is inside an `Rc`: then the handle must
+    /// stay, and a `&mut` to the value is no alternative.
+    in_rc: bool,
     /// The binding that holds the borrow (for a loop, its pattern), and
     /// how messages name it: `` `x` `` or `` the loop variable `x` ``.
     binding: Span,
@@ -1172,9 +1175,14 @@ impl AliasCheck<'_, '_> {
             PatKind::Binding(name) => format!("`{}`", self.cx.name(name.sym)),
             _ => unreachable!("ref_binding returns bindings"),
         };
+        let in_rc = match self.cx.m.expr(scrut).kind {
+            ExprKind::Ref(_, a) => self.cx.around_rc(a).is_some(),
+            _ => false,
+        };
         Some(Held {
             sources,
             mutable,
+            in_rc,
             binding: self.cx.m.pat(binding).span,
             holder,
             construct,
@@ -1207,9 +1215,14 @@ impl AliasCheck<'_, '_> {
             }
             _ => "the loop variable".to_string(),
         };
+        let in_rc = match self.cx.m.expr(target).kind {
+            ExprKind::Ref(_, a) => self.cx.around_rc_deref(a).is_some(),
+            _ => self.cx.around_rc_deref(target).is_some(),
+        };
         Some(Held {
             sources,
             mutable,
+            in_rc,
             binding: self.cx.m.pat(pat).span,
             holder,
             construct: "for",
@@ -1491,6 +1504,19 @@ fn arm_conflict(held: &Held, text: &str, u: &Use) -> Diagnostic {
             }
         };
         (note, hint)
+    };
+    let hint = match u.access {
+        Access::Mut | Access::Assign if held.in_rc => {
+            let after = if c == "for" {
+                "loop"
+            } else {
+                &format!("`{c}`")
+            };
+            format!(
+                "do this after the {after}: this `Rc` keeps the value alive while {b} borrows from it"
+            )
+        }
+        _ => hint,
     };
     Diagnostic::error("E0304", msg)
         .primary(u.span, label)
