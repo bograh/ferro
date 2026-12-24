@@ -9,8 +9,8 @@ use ferro_syntax::{Interner, Symbol};
 
 use crate::own::TypePos;
 use crate::{
-    AdtDef, AdtId, AdtKind, FieldDef, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, Tables,
-    Ty, TyKind, VariantDef,
+    AdtDef, AdtKind, FieldDef, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, Tables, Ty,
+    TyKind, VariantDef,
 };
 
 pub fn check(module: &Module, interner: &Interner, diags: &mut Diagnostics) -> Tables {
@@ -241,6 +241,7 @@ impl Checker<'_> {
     /// fields can refer to types declared later), then rejects infinitely
     /// sized types.
     fn collect_types(&mut self) {
+        self.t.tcx.begin_decls();
         let mut decls = vec![];
         for item in &self.m.items {
             let (name, kind) = match item {
@@ -275,6 +276,7 @@ impl Checker<'_> {
                 span: name.span,
                 kind,
                 builtin: None,
+                generic: None,
             });
             self.type_by_name.insert(name.sym, ty);
             decls.push((ty, item));
@@ -286,11 +288,15 @@ impl Checker<'_> {
                 Item::Fn(_) | Item::Impl(_) => unreachable!(),
             };
             let (id, _) = self.t.tcx.adt_of(*ty).unwrap();
-            self.t.tcx.adts[id.0 as usize].kind = kind;
+            self.t.tcx.set_adt_kind(id, kind);
         }
+        // Only the program's own templates can be endless, and it can't
+        // declare any yet.
+        let endless = self.t.tcx.finish_decls();
+        debug_assert!(endless.is_empty());
         for (ty, _) in &decls {
-            let (id, def) = self.t.tcx.adt_of(*ty).unwrap();
-            if self.contains_adt(*ty, id, &mut vec![]) {
+            let (_, def) = self.t.tcx.adt_of(*ty).unwrap();
+            if self.t.tcx.contains_itself(*ty) {
                 let msg = format!("recursive type `{}` has infinite size", def.name);
                 let hint = format!(
                     "a type can't contain itself directly; hold the inner value in a box, `Box[{}]`, or in a vector, `Vec[{}]`",
@@ -358,28 +364,6 @@ impl Checker<'_> {
             });
         }
         fields
-    }
-
-    /// True if a value of type `ty` contains a value of ADT `target` by
-    /// value. Boxes and vectors hold their contents on the heap, so they
-    /// don't count. `visiting` guards against cycles that don't involve
-    /// `target`.
-    fn contains_adt(&self, ty: Ty, target: AdtId, visiting: &mut Vec<AdtId>) -> bool {
-        let field_tys: Vec<Ty> = match self.t.tcx.kind(ty) {
-            TyKind::Tuple(elems) => elems.clone(),
-            TyKind::Adt(id) => {
-                if visiting.contains(id) {
-                    return false;
-                }
-                visiting.push(*id);
-                self.t.tcx.adt(*id).all_field_tys()
-            }
-            _ => return false,
-        };
-        field_tys.into_iter().any(|t| {
-            matches!(self.t.tcx.kind(t), TyKind::Adt(id) if *id == target)
-                || self.contains_adt(t, target, visiting)
-        })
     }
 
     fn collect_fns(&mut self) {

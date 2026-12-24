@@ -9,7 +9,7 @@ use ferro_syntax::ast::*;
 use crate::LocalId;
 use crate::check::{Checker, LoopCx, LoopKind};
 use crate::format::parse_format;
-use crate::{Builtin, BuiltinEnum, Coercion, FmtPiece, Res, StringMethod, Ty, TyKind};
+use crate::{Bound, Builtin, BuiltinEnum, Coercion, FmtPiece, Res, StringMethod, Ty, TyKind};
 
 /// See `Checker::place_mutability`.
 pub(crate) enum PlaceMut {
@@ -364,19 +364,8 @@ impl Checker<'_> {
             Sub | Mul | Div | Rem => matches!(kind, TyKind::Int(_) | TyKind::Float(_)),
             BitAnd | BitOr | BitXor => matches!(kind, TyKind::Int(_) | TyKind::Bool),
             Shl | Shr => matches!(kind, TyKind::Int(_)),
-            Lt | Le | Gt | Ge => matches!(
-                kind,
-                TyKind::Int(_) | TyKind::Float(_) | TyKind::Char | TyKind::Bool
-            ),
-            Eq | Ne => matches!(
-                kind,
-                TyKind::Int(_)
-                    | TyKind::Float(_)
-                    | TyKind::Char
-                    | TyKind::Bool
-                    | TyKind::Unit
-                    | TyKind::String
-            ),
+            Lt | Le | Gt | Ge => self.t.tcx.satisfies(ty, Bound::Ord),
+            Eq | Ne => self.t.tcx.satisfies(ty, Bound::Eq),
             And | Or => matches!(kind, TyKind::Bool),
         }
     }
@@ -973,7 +962,7 @@ impl Checker<'_> {
         let found = self
             .t
             .tcx
-            .adts
+            .adts()
             .iter()
             .find(|def| def.builtin.is_none() && def.variant_index(sym).is_some());
         match found {

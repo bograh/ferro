@@ -84,7 +84,7 @@ impl Checker<'_> {
                         .tcx
                         .adt_of(self.t.tcx.strip_refs(ty))
                         .is_some_and(|(_, d)| d.is_enum());
-                    if let Some((def, vi)) = self.t.tcx.adts.iter().find_map(|d| {
+                    if let Some((def, vi)) = self.t.tcx.adts().iter().find_map(|d| {
                         let vi = d.variant_index(name.sym).filter(|_| scrut_is_enum)?;
                         Some((d, vi as u32))
                     }) {
