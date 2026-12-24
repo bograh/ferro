@@ -1,4 +1,9 @@
-# 6. Tuples
+---
+title: Tuples
+description: "Tuple values and types, field access, and taking tuples apart with let."
+sidebar:
+  label: 6. Tuples
+---
 
 A tuple groups a fixed number of values, which may have different types:
 

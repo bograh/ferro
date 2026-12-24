@@ -1,4 +1,9 @@
-# 14. Vectors
+---
+title: Vectors
+description: "Vec[T]: literals, methods, indexing, bounds checks and loops."
+sidebar:
+  label: 14. Vectors
+---
 
 `Vec[T]` is a growable list of values of one type, stored on the heap. A vector owns its elements: it is moved rather than copied, `.clone()` copies it with every element, and when it is dropped it drops its elements and frees its memory.
 

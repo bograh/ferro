@@ -1,4 +1,9 @@
-# 10. Ownership and references
+---
+title: Ownership and references
+description: "Moves, clone, references, the aliasing rules and when memory is freed."
+sidebar:
+  label: 10. Ownership and references
+---
 
 Ferro manages memory without a garbage collector, the way Rust does: every value has one owner, and other code can *borrow* it through a reference. Unlike Rust, Ferro has no lifetimes. References can't be stored or returned, so a reference never outlives the call, `match` or loop that made it.
 

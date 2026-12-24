@@ -1,4 +1,9 @@
-# 13. Strings
+---
+title: Strings
+description: "The String type: literals, operators, methods and parsing."
+sidebar:
+  label: 13. Strings
+---
 
 `String` is Ferro's text type: a growable sequence of bytes holding UTF-8 text, stored on the heap. A string owns its text, so it is moved rather than copied, `.clone()` makes an independent copy, and the text is freed when the string is dropped.
 

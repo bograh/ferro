@@ -1,4 +1,9 @@
-# 4. Functions and control flow
+---
+title: Functions and control flow
+description: "fn, if, while, for over ranges and vectors, loop, break, continue and return."
+sidebar:
+  label: 4. Functions and control flow
+---
 
 ## Functions
 

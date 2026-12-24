@@ -1,4 +1,9 @@
-# 17. Error reference
+---
+title: Error reference
+description: "Every compiler error and warning code, and what it means."
+sidebar:
+  label: 17. Error reference
+---
 
 Every compiler error and warning has a code. Errors print in this format:
 

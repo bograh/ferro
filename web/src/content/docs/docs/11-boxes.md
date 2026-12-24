@@ -1,4 +1,9 @@
-# 11. Boxes
+---
+title: Boxes
+description: "Box[T]: values on the heap, recursive types and deterministic drops."
+sidebar:
+  label: 11. Boxes
+---
 
 A `Box[T]` holds a `T` on the heap. The box owns its value: when the box goes away, the value and its memory are freed with it (see [Drops](10-ownership.md#drops)). Boxes are how a type can contain itself, as lists and trees do.
 
@@ -165,7 +170,7 @@ fn main() {
 }
 ```
 
-When the tree is dropped at the end of `main`, every node is freed with it. [`examples/bintree.fe`](../../examples/bintree.fe) is a longer version of this program.
+When the tree is dropped at the end of `main`, every node is freed with it. [`examples/bintree.fe`](../../../../../examples/bintree.fe) is a longer version of this program.
 
 ## Patterns and boxes
 

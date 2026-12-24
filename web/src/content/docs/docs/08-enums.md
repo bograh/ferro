@@ -1,4 +1,9 @@
-# 8. Enums
+---
+title: Enums
+description: "Declaring enums, variants with fields, and building enum values."
+sidebar:
+  label: 8. Enums
+---
 
 ## Declaring an enum
 

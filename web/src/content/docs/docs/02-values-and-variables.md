@@ -1,4 +1,9 @@
-# 2. Values and variables
+---
+title: Values and variables
+description: "Types, number literals, conversions, let and var, assignment and scope."
+sidebar:
+  label: 2. Values and variables
+---
 
 ## Types
 

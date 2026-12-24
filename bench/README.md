@@ -1,6 +1,6 @@
 # Compile-speed benchmark
 
-This directory measures how fast `ferro check` is on a large program, and checks the 50 ms budget from the v0.1 [definition of done](../docs/language/README.md#v01-definition-of-done). It needs Python 3 and nothing beyond its standard library.
+This directory measures how fast `ferro check` is on a large program, and checks the 50 ms budget from the v0.1 [definition of done](../web/src/content/docs/docs/index.md#v01-definition-of-done). It needs Python 3 and nothing beyond its standard library.
 
 ## Running it
 

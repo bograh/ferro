@@ -1,4 +1,9 @@
-# 1. Lexical structure
+---
+title: Lexical structure
+description: "Source files, comments, line breaks, literals and keywords."
+sidebar:
+  label: 1. Lexical structure
+---
 
 ## Source files
 

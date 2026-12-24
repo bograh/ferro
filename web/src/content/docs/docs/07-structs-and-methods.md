@@ -1,4 +1,9 @@
-# 7. Structs and methods
+---
+title: Structs and methods
+description: "Declaring structs, literals, fields, impl blocks, methods and Self."
+sidebar:
+  label: 7. Structs and methods
+---
 
 ## Declaring a struct
 

@@ -1,4 +1,9 @@
-# 16. The `ferro` tool
+---
+title: The ferro tool
+description: "The run, build and check commands, their flags and exit statuses."
+sidebar:
+  label: 16. The ferro tool
+---
 
 ```
 ferro <command> <file.fe> [options]

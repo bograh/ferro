@@ -1,8 +1,13 @@
-# The Ferro Language
+---
+title: The Ferro language
+description: "A guide to everything that works in the Ferro compiler today."
+sidebar:
+  label: Overview
+---
 
 Ferro is a compiled language that takes Go's readability and fast builds and combines them with Rust's guarantees: ownership without a garbage collector, enums with data, and `Result`/`Option` instead of nil.
 
-This guide describes **what works in the compiler today**. Features that are designed but not built yet are listed under [Roadmap](#roadmap) and are marked in the text as *planned*. For the full design, see the [v0.1 design spec](../superpowers/specs/2026-12-08-ferro-v0.1-design.md).
+This guide describes **what works in the compiler today**. Features that are designed but not built yet are listed under [Roadmap](#roadmap) and are marked in the text as *planned*. For the full design, see the [v0.1 design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md).
 
 ## A first program
 
@@ -25,7 +30,7 @@ $ ferro run fib.fe
 0 1 1 2 3 5 8 13 21 34
 ```
 
-For longer programs, see the [examples](../../examples/README.md): FizzBuzz, a binary search tree, a JSON tokenizer, a word counter and more.
+For longer programs, see the [examples](../../../../../examples/README.md): FizzBuzz, a binary search tree, a JSON tokenizer, a word counter and more.
 
 ## Chapters
 
@@ -77,7 +82,7 @@ For longer programs, see the [examples](../../examples/README.md): FizzBuzz, a b
 | The `ferro` tool: `run`, `build`, `check`, `--release`, `--emit=c`, `--timings`, `--cc`, `--color` | Implemented |
 | Coloured diagnostics | Implemented |
 | Example programs in `examples/` | Implemented |
-| Compile-speed benchmark in [`bench/`](../../bench/README.md) | Implemented |
+| Compile-speed benchmark in [`bench/`](../../../../../bench/README.md) | Implemented |
 | Traits, generics, closures | Planned (v0.2) |
 | Packages, `ferro test`, `ferro fmt` | Planned (v0.3) |
 | Goroutines and channels | Planned (v0.4) |
@@ -85,9 +90,9 @@ For longer programs, see the [examples](../../examples/README.md): FizzBuzz, a b
 
 ## v0.1 definition of done
 
-Section 6 of the [design spec](../superpowers/specs/2026-12-08-ferro-v0.1-design.md#6-v01-definition-of-done) lists what v0.1 needs before it is finished. Each item, and how it is checked:
+Section 6 of the [design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#6-v01-definition-of-done) lists what v0.1 needs before it is finished. Each item, and how it is checked:
 
-- [x] **The example programs compile and print what they should.** [`examples/`](../../examples/) holds `fizzbuzz.fe`, `bintree.fe` (`Box`, recursion, enums), `json_tokenizer.fe` (enums, `match`, `Result`, `?`), `wordfreq.fe` (a `Vec` of `(String, int)` with linear search, `read_file`) and `shapes.fe`. The test harness (`cargo test -p ferro_tests`) builds and runs each one and compares its output with the `// expect:` block at the end of the file.
+- [x] **The example programs compile and print what they should.** [`examples/`](../../../../../examples/) holds `fizzbuzz.fe`, `bintree.fe` (`Box`, recursion, enums), `json_tokenizer.fe` (enums, `match`, `Result`, `?`), `wordfreq.fe` (a `Vec` of `(String, int)` with linear search, `read_file`) and `shapes.fe`. The test harness (`cargo test -p ferro_tests`) builds and runs each one and compares its output with the `// expect:` block at the end of the file.
 - [x] **Each ownership rule, and E0401, has a fail test.** The harness checks that every file in `tests/fail/` produces exactly the errors its `// error:` comments list. Among them:
 
   | Code | Fail tests |
@@ -102,7 +107,7 @@ Section 6 of the [design spec](../superpowers/specs/2026-12-08-ferro-v0.1-design
   | E0401 | `exhaustiveness.fe`, `option_exhaustiveness.fe` |
 
 - [x] **Every run test passes, and stays clean under ASan and UBSan.** The harness builds and runs every program in `tests/run/` and `examples/` in three passes: a plain debug build, a debug build with `tcc` (skipped when `tcc` isn't installed), and a build with `-fsanitize=address,undefined`, where any sanitizer report fails the test.
-- [x] **`ferro check` takes under 50 ms on each example.** `python3 bench/run.py` times `ferro check` on every `examples/*.fe` and prints `PASS` or `FAIL` against the budget. See [`bench/`](../../bench/README.md).
+- [x] **`ferro check` takes under 50 ms on each example.** `python3 bench/run.py` times `ferro check` on every `examples/*.fe` and prints `PASS` or `FAIL` against the budget. See [`bench/`](../../../../../bench/README.md).
 - [x] **`ferro run examples/*.fe` works on Linux x86-64 with `cc`.** With `CC` unset, the sanitized pass builds with `cc`, and so does the plain pass when `tcc` isn't installed. `CC=clang cargo test -p ferro_tests` reruns the plain and sanitized passes with clang. `ferro run` builds a program the same way and then runs it.
 
 Three parts of the spec are not done in v0.1, by choice:
@@ -113,4 +118,4 @@ Three parts of the spec are not done in v0.1, by choice:
 
 ## Roadmap
 
-See §7 of the [design spec](../superpowers/specs/2026-12-08-ferro-v0.1-design.md#7-roadmap-beyond-this-spec).
+See §7 of the [design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#7-roadmap-beyond-this-spec).

@@ -1,4 +1,9 @@
-# 12. Option and Result
+---
+title: Option and Result
+description: "Missing values, operations that can fail, and the ? operator."
+sidebar:
+  label: 12. Option and Result
+---
 
 Ferro has no `nil` and no exceptions. A value that may be missing is an `Option[T]`, and an operation that may fail returns a `Result[T, E]`. Both are ordinary enums that the language provides, so everything in [Enums](08-enums.md) and [Pattern matching](09-pattern-matching.md) works on them.
 

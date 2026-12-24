@@ -1,4 +1,9 @@
-# 9. Pattern matching
+---
+title: Pattern matching
+description: "match, if let, while let, every pattern form, guards and exhaustiveness."
+sidebar:
+  label: 9. Pattern matching
+---
 
 A *pattern* describes the shape of a value. It can test the value (is this a `Circle`? is this number between 1 and 9?) and take it apart into variables. Patterns appear in `match`, `if let`, `while let` and `let`.
 

@@ -1,4 +1,9 @@
-# 3. Expressions and operators
+---
+title: Expressions and operators
+description: "Arithmetic, comparison, logic, precedence and blocks."
+sidebar:
+  label: 3. Expressions and operators
+---
 
 ## Operators
 

@@ -1,4 +1,9 @@
-# 5. Printing, panics and overflow
+---
+title: Printing, panics and overflow
+description: "print, println, format strings, panic and the checks made at run time."
+sidebar:
+  label: 5. Printing, panics and overflow
+---
 
 ## Printing
 

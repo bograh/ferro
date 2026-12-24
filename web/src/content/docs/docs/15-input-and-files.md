@@ -1,4 +1,9 @@
-# 15. Input and files
+---
+title: Input and files
+description: "Reading standard input and files with read_line and read_file."
+sidebar:
+  label: 15. Input and files
+---
 
 Two built-in functions bring text into a program: `read_line` reads standard input one line at a time, and `read_file` reads a whole file. Both return a [`String`](13-strings.md) wrapped in an [`Option` or a `Result`](12-option-and-result.md), because there may be nothing left to read, or the file may not open.
 
