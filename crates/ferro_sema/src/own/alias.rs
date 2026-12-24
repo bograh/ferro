@@ -307,6 +307,8 @@ impl Checker<'_> {
             | ExprKind::Unit
             | ExprKind::Name(_)
             | ExprKind::Continue
+            | ExprKind::TypeArgs(..)
+            | ExprKind::Type(_)
             | ExprKind::Error => {}
             ExprKind::Ref(_, a)
             | ExprKind::Deref(a)
@@ -614,6 +616,8 @@ impl<'c, 'a> Uses<'c, 'a> {
             | ExprKind::Unit
             | ExprKind::Name(_)
             | ExprKind::Continue
+            | ExprKind::TypeArgs(..)
+            | ExprKind::Type(_)
             | ExprKind::Error => {}
             ExprKind::Ref(mutable, a) => {
                 let access = if *mutable {
@@ -772,6 +776,8 @@ impl Checker<'_> {
             | ExprKind::Unit
             | ExprKind::Name(_)
             | ExprKind::Continue
+            | ExprKind::TypeArgs(..)
+            | ExprKind::Type(_)
             | ExprKind::Error => false,
             ExprKind::Break(Some(v)) => {
                 self.t.tcx.contains_ref(self.t.ty(*v)) || self.breaks_with_ref(*v)
@@ -865,6 +871,8 @@ impl AliasCheck<'_, '_> {
             | ExprKind::Unit
             | ExprKind::Name(_)
             | ExprKind::Continue
+            | ExprKind::TypeArgs(..)
+            | ExprKind::Type(_)
             | ExprKind::Error => {}
             ExprKind::Ref(_, a)
             | ExprKind::Deref(a)

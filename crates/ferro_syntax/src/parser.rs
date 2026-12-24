@@ -191,6 +191,29 @@ impl Parser<'_> {
         self.tokens.len() - 1
     }
 
+    /// The index of the token that closes the bracket at token index `open`.
+    /// `None` if it isn't closed, or if a bracket in between isn't.
+    fn closing_bracket(&self, open: usize) -> Option<usize> {
+        let mut closers = vec![];
+        for (i, tok) in self.tokens.iter().enumerate().skip(open) {
+            match tok.kind {
+                TokenKind::LParen => closers.push(TokenKind::RParen),
+                TokenKind::LBracket => closers.push(TokenKind::RBracket),
+                TokenKind::LBrace => closers.push(TokenKind::RBrace),
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    if closers.pop().as_ref() != Some(&tok.kind) {
+                        return None;
+                    }
+                    if closers.is_empty() {
+                        return Some(i);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// After an error inside an `impl` body that ends at token index
     /// `close`: skip to the next `fn` in the body, or to its closing `}`.
     fn recover_in_impl(&mut self, close: usize) {
@@ -244,16 +267,131 @@ impl Parser<'_> {
         self.module
     }
 
+    /// `[T: A + B, U]` after the name of a function or type, or after
+    /// `impl`; nothing without brackets.
+    ///
+    /// An error in the brackets doesn't lose the item, whose uses would then
+    /// be errors too. `resume` tells whether the rest of the header starts
+    /// at the current token, for when the `]` is missing. `None`: the rest
+    /// wasn't found.
+    fn parse_generics(&mut self, resume: impl Fn(&Self) -> bool) -> Option<Vec<GenericParam>> {
+        let mut params = vec![];
+        if !self.at(&TokenKind::LBracket) {
+            return Some(params);
+        }
+        let open = self.pos;
+        self.bump();
+        loop {
+            self.skip_newlines();
+            if self.at(&TokenKind::RBracket) {
+                self.bump();
+                if params.is_empty() {
+                    let span = self.tokens[open].span.to(self.prev_span());
+                    self.diags.push(
+                        Diagnostic::error("E0101", "empty type parameter list")
+                            .primary(span, "expected a type parameter")
+                            .hint("name one, as in `[T]`, or remove the brackets"),
+                    );
+                }
+                return Some(params);
+            }
+            if self.parse_generic_param(&mut params).is_none() {
+                return self.recover_generics(open, params, resume);
+            }
+        }
+    }
+
+    /// `T` or `T: A + B`, and the `,` after it. Adds the parameter to
+    /// `params` as soon as its name is known.
+    fn parse_generic_param(&mut self, params: &mut Vec<GenericParam>) -> Option<()> {
+        let name = self.expect_ident("a type parameter")?;
+        let bounds = vec![];
+        params.push(GenericParam { name, bounds });
+        let mut after = "`:`, `,` or `]` after the type parameter";
+        if self.eat(&TokenKind::Colon) {
+            loop {
+                self.skip_newlines();
+                let bound = self.expect_ident("a bound, such as `Copy`")?;
+                params.last_mut()?.bounds.push(bound);
+                if !self.eat(&TokenKind::Plus) {
+                    break;
+                }
+            }
+            after = "`+`, `,` or `]` after the bound";
+        }
+        self.skip_newlines();
+        if !self.eat(&TokenKind::Comma) && !self.at(&TokenKind::RBracket) {
+            self.error_expected(after);
+            return None;
+        }
+        Some(())
+    }
+
+    /// After an error in the `[` at token index `open`: skips to the end of
+    /// the brackets, and takes the names on the way for parameters.
+    fn recover_generics(
+        &mut self,
+        open: usize,
+        mut params: Vec<GenericParam>,
+        resume: impl Fn(&Self) -> bool,
+    ) -> Option<Vec<GenericParam>> {
+        let close = self.closing_bracket(open);
+        while Some(self.pos) != close {
+            match *self.peek() {
+                _ if close.is_none() && resume(self) => return Some(params),
+                TokenKind::LBrace
+                | TokenKind::RBrace
+                | TokenKind::Fn
+                | TokenKind::Type
+                | TokenKind::Impl
+                | TokenKind::Eof
+                    if close.is_none() =>
+                {
+                    // The caller's recovery skips one token first. That must
+                    // not be the start of the next item.
+                    self.pos -= 1;
+                    return None;
+                }
+                // Not a bound, which comes after `:` or `+`.
+                TokenKind::Ident(sym)
+                    if matches!(
+                        self.tokens[self.pos - 1].kind,
+                        TokenKind::LBracket
+                            | TokenKind::Comma
+                            | TokenKind::Newline
+                            | TokenKind::Ident(_)
+                    ) =>
+                {
+                    let span = self.peek_span();
+                    params.push(GenericParam {
+                        name: Ident { sym, span },
+                        bounds: vec![],
+                    });
+                }
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
+                    self.pos = self.closing_bracket(self.pos).unwrap_or(self.pos);
+                }
+                _ => {}
+            }
+            self.bump();
+        }
+        self.bump();
+        Some(params)
+    }
+
     /// `type Name struct { ... }`
     fn parse_type_decl(&mut self) -> Option<Item> {
         let start = self.expect(TokenKind::Type)?;
         let name = self.expect_ident("a type name")?;
+        let generics =
+            self.parse_generics(|p| matches!(p.peek(), TokenKind::Struct | TokenKind::Enum))?;
         match self.peek() {
             TokenKind::Struct => {
                 self.bump();
                 let (fields, end) = self.parse_field_decls()?;
                 Some(Item::Struct(StructDecl {
                     name,
+                    generics,
                     fields,
                     span: start.to(end),
                 }))
@@ -263,6 +401,7 @@ impl Parser<'_> {
                 let (variants, end) = self.parse_variant_decls()?;
                 Some(Item::Enum(EnumDecl {
                     name,
+                    generics,
                     variants,
                     span: start.to(end),
                 }))
@@ -342,16 +481,22 @@ impl Parser<'_> {
         Some((variants, end))
     }
 
-    /// `impl Name { fn ... }`
+    /// `impl Name { fn ... }` or `impl[T] Name[T] { fn ... }`
     fn parse_impl(&mut self) -> Option<Item> {
         let start = self.expect(TokenKind::Impl)?;
-        let ty = match *self.peek() {
-            TokenKind::SelfType => {
-                self.error_expected("a type name");
-                return None;
+        // `impl[T Name[T] {`: a name before `[` or `{` is the type.
+        let generics = self.parse_generics(|p| {
+            matches!(p.peek(), TokenKind::Ident(_))
+                && matches!(p.peek_at(1), TokenKind::LBracket | TokenKind::LBrace)
+        });
+        let Some(generics) = generics else {
+            // No type: skip the functions, which belong to nothing.
+            if self.peek_at(1) == &TokenKind::LBrace {
+                self.pos = self.matching_brace(self.pos + 1);
             }
-            _ => self.expect_ident("a type name")?,
+            return None;
         };
+        let ty = self.parse_impl_type(&generics)?;
         self.expect(TokenKind::LBrace)?;
         let close = self.matching_brace(self.pos - 1);
         let mut fns = vec![];
@@ -372,10 +517,55 @@ impl Parser<'_> {
         }
         let end = self.expect(TokenKind::RBrace)?;
         Some(Item::Impl(ImplDecl {
+            generics,
             ty,
             fns,
             span: start.to(end),
         }))
+    }
+
+    /// `Name` or `Name[T]` after `impl`.
+    fn parse_impl_type(&mut self, generics: &[GenericParam]) -> Option<TypeExpr> {
+        let TokenKind::Ident(sym) = *self.peek() else {
+            self.error_expected("a type name");
+            return None;
+        };
+        let (start, span) = (self.pos, self.peek_span());
+        if let Some(ty) = self.parse_type() {
+            return Some(ty);
+        }
+        // An error in the brackets. Carry on with the only arguments that
+        // are allowed here, the parameters of the `impl`.
+        match self.closing_bracket(start + 1) {
+            Some(close) => self.pos = close + 1,
+            None => {
+                while !matches!(
+                    self.peek(),
+                    TokenKind::LBrace
+                        | TokenKind::Fn
+                        | TokenKind::Type
+                        | TokenKind::Impl
+                        | TokenKind::Eof
+                ) {
+                    self.bump();
+                }
+                if !self.at(&TokenKind::LBrace) {
+                    self.pos -= 1; // as in `recover_generics`
+                    return None;
+                }
+            }
+        }
+        let args = generics
+            .iter()
+            .map(|p| TypeExpr {
+                kind: TypeExprKind::Named(p.name.sym),
+                span: p.name.span,
+            })
+            .collect();
+        Some(TypeExpr {
+            kind: TypeExprKind::Generic(Ident { sym, span }, args),
+            span: span.to(self.prev_span()),
+        })
     }
 
     /// `self`, `&self` or `&mut self` at the start of a parameter list.
@@ -420,6 +610,7 @@ impl Parser<'_> {
     fn parse_fn(&mut self) -> Option<FnDecl> {
         let start = self.expect(TokenKind::Fn)?;
         let name = self.expect_ident("a function name")?;
+        let generics = self.parse_generics(|p| p.at(&TokenKind::LParen))?;
         self.expect(TokenKind::LParen)?;
         self.skip_newlines();
         let receiver = self.parse_receiver();
@@ -456,6 +647,7 @@ impl Parser<'_> {
         let span = start.to(body.span);
         Some(FnDecl {
             name,
+            generics,
             receiver,
             params,
             ret,
@@ -965,7 +1157,12 @@ impl Parser<'_> {
         self.bump();
         let rhs = self.parse_expr()?;
         let span = self.span_of(lhs).to(self.span_of(rhs));
-        Some(self.alloc(ExprKind::Assign(op, lhs, rhs), span))
+        let kind = if self.is_error(lhs) {
+            ExprKind::Error // `v[] = 1`
+        } else {
+            ExprKind::Assign(op, lhs, rhs)
+        };
+        Some(self.alloc(kind, span))
     }
 
     fn binop(kind: &TokenKind) -> Option<(BinOp, u8)> {
@@ -1045,6 +1242,9 @@ impl Parser<'_> {
 
     fn parse_postfix(&mut self) -> Option<ExprId> {
         let mut expr = self.parse_primary()?;
+        // After an error in the brackets of `f[..](x)`, all of it is an
+        // `Error`, so that the type checker reports nothing about it.
+        let mut broken = self.is_error(expr);
         loop {
             match self.peek() {
                 TokenKind::LParen => {
@@ -1077,20 +1277,68 @@ impl Parser<'_> {
                     expr = self.alloc(ExprKind::Try(expr), span);
                 }
                 TokenKind::LBracket => {
-                    self.bump();
-                    let index = self.with_struct_lits(true, |p| {
-                        p.skip_newlines();
-                        let index = p.parse_expr()?;
-                        p.skip_newlines();
-                        Some(index)
-                    })?;
-                    let end = self.expect(TokenKind::RBracket)?;
-                    let span = self.span_of(expr).to(end);
-                    expr = self.alloc(ExprKind::Index(expr, index), span);
+                    let after_name = matches!(self.module.expr(expr).kind,
+                        ExprKind::Name(sym) if sym != self.self_value);
+                    expr = self.parse_brackets(expr)?;
+                    // `Name[..] {` starts a struct literal where `Name {` does.
+                    if after_name && !self.no_struct_lit && self.at(&TokenKind::LBrace) {
+                        let open = self.pos;
+                        broken |= self.is_error(expr);
+                        expr = match self.parse_struct_lit(expr) {
+                            Some(lit) => lit,
+                            None => self.skip_brackets(expr, open)?,
+                        };
+                    }
+                    broken |= self.is_error(expr);
+                }
+                _ if broken => {
+                    let span = self.span_of(expr);
+                    return Some(self.alloc(ExprKind::Error, span));
                 }
                 _ => return Some(expr),
             }
         }
+    }
+
+    fn is_error(&self, e: ExprId) -> bool {
+        matches!(self.module.expr(e).kind, ExprKind::Error)
+    }
+
+    /// `[index]` or `[type, ...]` after `base`. An `Error` if something in
+    /// the brackets is wrong but their end is clear.
+    fn parse_brackets(&mut self, base: ExprId) -> Option<ExprId> {
+        let open = self.pos;
+        let items = self.with_struct_lits(true, |p| {
+            p.parse_delimited(TokenKind::LBracket, TokenKind::RBracket, Self::parse_expr)
+        });
+        let Some((items, trailing_comma, end)) = items else {
+            return self.skip_brackets(base, open);
+        };
+        let kind = match items[..] {
+            [] => {
+                let span = self.tokens[open].span.to(end);
+                self.diags.push(
+                    Diagnostic::error("E0101", "empty brackets")
+                        .primary(span, "expected an index or a type argument"),
+                );
+                ExprKind::Error
+            }
+            // `f[g[]]`
+            _ if items.iter().any(|&e| self.is_error(e)) => ExprKind::Error,
+            [index] if !trailing_comma => ExprKind::Index(base, index),
+            _ => ExprKind::TypeArgs(base, items),
+        };
+        let span = self.span_of(base).to(end);
+        Some(self.alloc(kind, span))
+    }
+
+    /// After an error in the bracket at token index `open`: skips to its
+    /// end and makes an `Error` of it and the `base` before it. `None` if it
+    /// isn't closed.
+    fn skip_brackets(&mut self, base: ExprId, open: usize) -> Option<ExprId> {
+        self.pos = self.closing_bracket(open)? + 1;
+        let span = self.span_of(base).to(self.prev_span());
+        Some(self.alloc(ExprKind::Error, span))
     }
 
     /// E0103 for the `..` or `..=` at the current token, outside the
@@ -1173,9 +1421,6 @@ impl Parser<'_> {
             TokenKind::Str(s) => ExprKind::Str(s),
             TokenKind::True => ExprKind::Bool(true),
             TokenKind::False => ExprKind::Bool(false),
-            TokenKind::Ident(_) if !self.no_struct_lit && self.peek_at(1) == &TokenKind::LBrace => {
-                return self.parse_struct_lit();
-            }
             TokenKind::Ident(sym)
                 if sym == self.vec_sym && self.peek_at(1) == &TokenKind::LBracket =>
             {
@@ -1187,9 +1432,6 @@ impl Parser<'_> {
             }
             TokenKind::Ident(sym) => ExprKind::Name(sym),
             TokenKind::SelfValue => ExprKind::Name(self.self_value),
-            TokenKind::SelfType if !self.no_struct_lit && self.peek_at(1) == &TokenKind::LBrace => {
-                return self.parse_struct_lit();
-            }
             TokenKind::SelfType => ExprKind::Name(self.self_type),
             TokenKind::LParen => return self.parse_paren(),
             TokenKind::LBrace => {
@@ -1242,8 +1484,12 @@ impl Parser<'_> {
                 return None;
             }
         };
-        self.bump();
-        Some(self.alloc(kind, span))
+        let is_name = matches!(self.bump().kind, TokenKind::Ident(_) | TokenKind::SelfType);
+        let expr = self.alloc(kind, span);
+        if is_name && !self.no_struct_lit && self.at(&TokenKind::LBrace) {
+            return self.parse_struct_lit(expr);
+        }
+        Some(expr)
     }
 
     /// The optional operand of `break` / `return`. Returns `Some(None)` when
@@ -1283,17 +1529,8 @@ impl Parser<'_> {
         self.with_struct_lits(false, Self::parse_expr)
     }
 
-    /// `Name { field: value, shorthand, ... }`
-    fn parse_struct_lit(&mut self) -> Option<ExprId> {
-        let name = if self.at(&TokenKind::SelfType) {
-            let span = self.bump().span;
-            Ident {
-                sym: self.self_type,
-                span,
-            }
-        } else {
-            self.expect_ident("a struct name")?
-        };
+    /// `{ field: value, shorthand, ... }` after `Name` or `Name[..]`.
+    fn parse_struct_lit(&mut self, name: ExprId) -> Option<ExprId> {
         self.expect(TokenKind::LBrace)?;
         let mut fields = vec![];
         let end = self.with_struct_lits(true, |p| {
@@ -1317,7 +1554,8 @@ impl Parser<'_> {
             while p.eat(&TokenKind::Newline) {}
             p.expect(TokenKind::RBrace)
         })?;
-        Some(self.alloc(ExprKind::StructLit(name, fields), name.span.to(end)))
+        let span = self.span_of(name).to(end);
+        Some(self.alloc(ExprKind::StructLit(name, fields), span))
     }
 
     fn parse_if(&mut self) -> Option<ExprId> {
@@ -1638,6 +1876,183 @@ v"
         assert_eq!(ok("fn f(a: Box[]) {}"), "(fn f (a: Box[]) (block))");
         let (_, codes) = parse_str("fn f(a: Box[int) {}");
         assert_eq!(codes, vec!["E0101"]);
+    }
+
+    #[test]
+    fn type_parameters() {
+        assert_eq!(
+            ok("fn f[T: A + B, U](x: T) -> U {}"),
+            "(fn f[T: A + B, U] (x: T) -> U (block))"
+        );
+        assert_eq!(
+            ok("type S[T] struct { x: T }\ntype E[K: Eq, V] enum { A(k: K, v: V), B }"),
+            "(struct S[T] (x: T))\n(enum E[K: Eq, V] (A (k: K) (v: V)) B)"
+        );
+        assert_eq!(
+            ok("impl[T: A] S[T] {\n  fn map[U](self, u: U) -> S[U] {}\n}"),
+            "(impl[T: A] S[T] (fn map[U] (self u: U) -> S[U] (block)))"
+        );
+        // An `impl` for one instance parses; the type checker rejects it.
+        assert_eq!(ok("impl S[int] {}"), "(impl S[int])");
+        // Line breaks and a trailing comma.
+        assert_eq!(
+            ok("fn f[\n  T: A +\n    B,\n  U,\n](x: T) {}"),
+            "(fn f[T: A + B, U] (x: T) (block))"
+        );
+        assert_eq!(ok("impl[\n  T\n] S[\n  T,\n] {}"), "(impl[T] S[T])");
+    }
+
+    #[test]
+    fn type_parameter_errors_recover() {
+        // One error each, and the item is still there.
+        let one_error = |src: &str, expected: &str| {
+            let (dump, codes) = parse_str(src);
+            assert_eq!(codes, vec!["E0101"], "{src}");
+            assert_eq!(dump, expected, "{src}");
+        };
+        one_error("fn f[](x: int) {}", "(fn f (x: int) (block))");
+        one_error("type S[] struct {}", "(struct S)");
+        one_error("impl[] S {}", "(impl S)");
+        one_error("fn f[,](x: int) {}", "(fn f (x: int) (block))");
+        one_error("fn f[T: ](x: T) {}", "(fn f[T] (x: T) (block))");
+        one_error("fn f[T: A +, U]() {}", "(fn f[T: A, U] () (block))");
+        one_error("fn f[T U: A]() {}", "(fn f[T, U] () (block))");
+        one_error("fn f[1, U]() {}", "(fn f[U] () (block))");
+        one_error("fn f[T: G[int], U]() {}", "(fn f[T: G, U] () (block))");
+        one_error("fn f[T: Fn(int)](x: T) {}", "(fn f[T: Fn] (x: T) (block))");
+        one_error("impl[T] S[T U] {}", "(impl[T] S[T])");
+        // Without the `]`, the rest of the header is found by its look.
+        one_error("fn f[T(x: T) {}", "(fn f[T] (x: T) (block))");
+        one_error("type S[T struct {}", "(struct S[T])");
+        one_error("type E[T enum { A }", "(enum E[T] A)");
+        one_error(
+            "impl[T S[T] {\n  fn g(&self) {}\n}",
+            "(impl[T] S[T] (fn g (&self) (block)))",
+        );
+        one_error("impl[T S {}", "(impl[T] S)");
+        one_error(
+            "impl[T] S[T {\n  fn g(&self) { v[0] }\n}",
+            "(impl[T] S[T] (fn g (&self) (block => (index v 0))))",
+        );
+        // If it can't be found, only this item is lost.
+        one_error("fn f[T\nfn main() {}", "(fn main () (block))");
+        one_error("type S[T { x: T }\nfn main() {}", "(fn main () (block))");
+        one_error(
+            "impl[T {\n  fn g(&self) {}\n}\nfn main() {}",
+            "(fn main () (block))",
+        );
+        one_error("impl[T] S[T\nfn main() {}", "(fn main () (block))");
+        one_error(
+            "impl S {\n  fn a[T {}\n  fn b() {}\n}",
+            "(impl S (fn b () (block)))",
+        );
+        one_error("fn f[T", "");
+    }
+
+    #[test]
+    fn type_arguments() {
+        // One argument that is also an expression is an index.
+        assert_eq!(body("f[int](x)"), "(block => (call (index f int) x))");
+        assert_eq!(body("f[&T](x)"), "(block => (call (index f (& T)) x))");
+        assert_eq!(
+            body("f[&mut T](x)"),
+            "(block => (call (index f (&mut T)) x))"
+        );
+        assert_eq!(body("f[()](x)"), "(block => (call (index f ()) x))");
+        assert_eq!(
+            body("f[Vec[int]](x)"),
+            "(block => (call (index f (index Vec int)) x))"
+        );
+        assert_eq!(
+            body("f[(int, bool)](x)"),
+            "(block => (call (index f (tuple int bool)) x))"
+        );
+        assert_eq!(
+            body("S[int].new()"),
+            "(block => (method (index S int) new))"
+        );
+        assert_eq!(body("E[int].Leaf"), "(block => (. (index E int) Leaf))");
+        // Several, or one with a comma, can only be types.
+        assert_eq!(
+            body("f[int, bool](x)"),
+            "(block => (call (type-args f int bool) x))"
+        );
+        assert_eq!(
+            body("f[\n  &T,\n  Map[K, V],\n](x)"),
+            "(block => (call (type-args f (& T) (type-args Map K V)) x))"
+        );
+        assert_eq!(body("f[int,](x)"), "(block => (call (type-args f int) x))");
+        assert_eq!(
+            body("M[K, V].new()"),
+            "(block => (method (type-args M K V) new))"
+        );
+        // `vec[` still starts a literal, and a line break ends the statement.
+        assert_eq!(body("f[vec[1]]"), "(block => (index f (vec 1)))");
+        assert_eq!(parse_str("fn f() {\n  f\n  [int](x)\n}").1, vec!["E0102"]);
+    }
+
+    #[test]
+    fn struct_literals_with_type_arguments() {
+        assert_eq!(
+            body("S[int] { x: 1 }.x"),
+            "(block => (. (struct-lit (index S int) (x 1)) x))"
+        );
+        assert_eq!(
+            body("P[K, V] {\n  k,\n  v: 1,\n}"),
+            "(block => (struct-lit (type-args P K V) (k k) (v 1)))"
+        );
+        // In a condition the `{` starts the body, as it does after a name.
+        for cond in ["v[i]", "v[i][j]", "f[int](x)", "v[S { i }]"] {
+            for kw in ["if", "while", "for x in"] {
+                let dump = body(&format!("{kw} {cond} {{ y }}"));
+                assert!(dump.ends_with(" (block => y)))"), "{dump}");
+            }
+            let dump = body(&format!("match {cond} {{ y => 1 }}"));
+            assert!(dump.ends_with(" (y => 1)))"), "{dump}");
+        }
+        assert_eq!(
+            body("if (S[int] { x: 1 }).x { }"),
+            "(block => (if (. (struct-lit (index S int) (x 1)) x) (block)))"
+        );
+        assert_eq!(
+            body("if f(S[int] { x: 1 }) { }"),
+            "(block => (if (call f (struct-lit (index S int) (x 1))) (block)))"
+        );
+        // Only a name can be a type.
+        for src in ["f()[0]", "a.b[0]", "v[0][1]", "self[0]"] {
+            let (_, codes) = parse_str(&format!("fn f() {{ {src} {{ x: 1 }} }}"));
+            assert_eq!(codes, vec!["E0101"], "{src}");
+        }
+    }
+
+    #[test]
+    fn type_argument_errors_recover() {
+        // One error, an `Error` for the whole chain, and `y` is declared.
+        for bad in [
+            "f[]",
+            "f[](x)",
+            "f[].a.b(x)?",
+            "f[int bool](x)",
+            "f[int, 1 +](x)",
+            "f[g[]](x)",
+            "(f[])(x)",
+            "S[] { x: 1 }",
+            "S[int] { x 1 }",
+            "v[0] { g() }",
+        ] {
+            let (dump, codes) = parse_str(&format!("fn f() {{\n  let y = {bad}\n  y\n}}"));
+            assert_eq!(codes.len(), 1, "{bad}: {codes:?}");
+            assert_eq!(dump, "(fn f () (block (let y <error>) => y))", "{bad}");
+        }
+        assert_eq!(
+            parse_str("fn f() { v[] = 1 }"),
+            ("(fn f () (block => <error>))".to_string(), vec!["E0101"])
+        );
+        // Without the `]`, the statement is lost.
+        assert_eq!(
+            parse_str("fn f() {\n  f[int(x)\n  g()\n}\nfn h() {}").1,
+            vec!["E0101"]
+        );
     }
 
     #[test]

@@ -199,7 +199,7 @@ impl Checker<'_> {
                 }
                 Ty::NEVER
             }
-            ExprKind::Error => Ty::ERROR,
+            ExprKind::TypeArgs(..) | ExprKind::Type(_) | ExprKind::Error => Ty::ERROR,
         }
     }
 
@@ -642,7 +642,13 @@ impl Checker<'_> {
         Ty::UNIT
     }
 
-    fn struct_lit(&mut self, e: ExprId, name: Ident, fields: &[FieldInit]) -> Ty {
+    fn struct_lit(&mut self, e: ExprId, name: ExprId, fields: &[FieldInit]) -> Ty {
+        let ExprKind::Name(sym) = self.m.expr(name).kind else {
+            return Ty::ERROR; // see `no_generics`
+        };
+        self.t.expr_ty[name.0 as usize] = Ty::UNIT;
+        let span = self.span(name);
+        let name = Ident { sym, span };
         let ty = if self.name(name.sym) == "Self" {
             if self.self_ty == Some(Ty::ERROR) {
                 // `Self` names a type that wasn't found; that is reported

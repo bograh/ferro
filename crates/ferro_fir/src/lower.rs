@@ -855,7 +855,7 @@ impl<'a> FnLowerer<'a> {
                 self.diverge(Terminator::Return);
             }
             ExprKind::Str(text) => self.assign(dest, Rvalue::Str(text.clone()), span),
-            ExprKind::Error => {
+            ExprKind::TypeArgs(..) | ExprKind::Type(_) | ExprKind::Error => {
                 panic!(
                     "unexpected expression in lowering at {span:?}; type checking should have rejected it"
                 )
