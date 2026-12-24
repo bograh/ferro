@@ -967,7 +967,7 @@ impl Checker<'_> {
         let found = self
             .t
             .tcx
-            .adts
+            .adts()
             .iter()
             .find(|def| def.builtin.is_none() && def.variant_index(sym).is_some());
         match found {

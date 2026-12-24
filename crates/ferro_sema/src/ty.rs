@@ -1,10 +1,13 @@
 //! Interned semantic types. A `Ty` is a small copyable id into a `TyCtx`;
 //! two types are equal exactly when their ids are equal.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 use ferro_diag::Span;
 use ferro_syntax::Symbol;
+
+use crate::endless::EndlessField;
 
 /// An interned type. Compare with `==`; look up its structure with
 /// `TyCtx::kind`.
@@ -107,8 +110,13 @@ pub enum TyKind {
     Unit,
     /// `(A, B)`; never empty (the empty tuple is `Unit`).
     Tuple(Vec<Ty>),
-    /// A user-defined struct.
+    /// A struct or enum: one with no parameters, or an instance of a
+    /// template (`Stack[int]`, `Option[bool]`).
     Adt(AdtId),
+    /// A type parameter, `T`, inside the generic item that declares it.
+    /// Nothing is known about it but its bounds, so every question about
+    /// it gets the strictest answer.
+    Param(ParamId),
     /// `&T` (`false`) or `&mut T` (`true`). References are values, but
     /// they may only live in parameters and pattern bindings (E0310).
     Ref(bool, Ty),
@@ -142,27 +150,76 @@ impl Ty {
     pub const NEVER: Ty = Ty(13);
     pub const ERROR: Ty = Ty(14);
     pub const STRING: Ty = Ty(15);
+
+    /// How many types `TyCtx::new` makes after the ones above: the
+    /// parameters of `Option` and `Result`.
+    pub const BUILTIN_PARAMS: u32 = 3;
 }
 
-/// Index into `TyCtx::adts`.
+/// A type parameter. Ids are unique in the whole program: the `T` of two
+/// functions are different types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ParamId(pub u32);
+
+/// What a type parameter may require of its type arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Bound {
+    Copy,
+    Clone,
+    Eq,
+    Ord,
+}
+
+#[derive(Clone, Debug)]
+pub struct ParamDef {
+    pub name: String,
+    /// The span of the name in the declaration; empty for the parameters
+    /// of `Option` and `Result`.
+    pub span: Span,
+    pub bounds: Vec<Bound>,
+}
+
+/// A generic struct or enum, such as `Stack[T]`. Its fields mention its
+/// own parameters. `TyCtx::instance` makes types from it.
+#[derive(Clone, Debug)]
+pub struct AdtTemplate {
+    /// The name without parameters: `Stack`.
+    pub name: String,
+    pub span: Span,
+    pub params: Vec<ParamId>,
+    pub kind: AdtKind,
+    pub builtin: Option<BuiltinEnum>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TemplateId(pub u32);
+
+impl TemplateId {
+    pub const OPTION: TemplateId = TemplateId(0);
+    pub const RESULT: TemplateId = TemplateId(1);
+}
+
+/// Index into `TyCtx::adts()`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AdtId(pub u32);
 
-/// A user-defined type, or an instance of a built-in generic enum.
+/// A user-defined type without parameters, or an instance of a template.
 #[derive(Clone, Debug)]
 pub struct AdtDef {
-    /// The type as written: `Point`, or `Option[i64]` for a built-in enum.
+    /// The name without type arguments: `Point`, or `Stack` for
+    /// `Stack[int]`. `TyCtx::display` writes the whole type.
     pub name: String,
     /// The span of the name in the declaration; empty for a built-in enum.
     pub span: Span,
     pub kind: AdtKind,
     /// Which built-in enum this is an instance of, if any.
     pub builtin: Option<BuiltinEnum>,
+    /// The template and type arguments this is an instance of, if any.
+    pub generic: Option<(TemplateId, Vec<Ty>)>,
 }
 
-/// The built-in generic enums. Each instance (`Option[int]`,
-/// `Result[int, bool]`) is an ordinary enum, made by `TyCtx::option` or
-/// `TyCtx::result`. Their variants are written without the enum's name,
+/// The built-in generic enums. They are templates like the program's own,
+/// with instances made by `TyCtx::option` and `TyCtx::result`. Their variants are written without the enum's name,
 /// and each variant field is called `0`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BuiltinEnum {
@@ -227,6 +284,30 @@ pub struct FieldDef {
     pub ty: Ty,
 }
 
+impl AdtKind {
+    /// The type of every field, over all variants.
+    pub fn all_field_tys(&self) -> Vec<Ty> {
+        match self {
+            AdtKind::Struct(fields) => fields.iter().map(|f| f.ty).collect(),
+            AdtKind::Enum(variants) => variants
+                .iter()
+                .flat_map(|v| v.fields.iter().map(|f| f.ty))
+                .collect(),
+        }
+    }
+
+    /// Calls `f` on every field, over all variants.
+    fn for_each_field(&mut self, f: impl FnMut(&mut FieldDef)) {
+        match self {
+            AdtKind::Struct(fields) => fields.iter_mut().for_each(f),
+            AdtKind::Enum(variants) => variants
+                .iter_mut()
+                .flat_map(|v| v.fields.iter_mut())
+                .for_each(f),
+        }
+    }
+}
+
 /// One variant of an enum. A unit variant has no fields.
 #[derive(Clone, Debug)]
 pub struct VariantDef {
@@ -279,26 +360,40 @@ impl AdtDef {
 
     /// The type of every value directly inside this type, over all variants.
     pub fn all_field_tys(&self) -> Vec<Ty> {
-        match &self.kind {
-            AdtKind::Struct(fields) => fields.iter().map(|f| f.ty).collect(),
-            AdtKind::Enum(variants) => variants
-                .iter()
-                .flat_map(|v| v.fields.iter().map(|f| f.ty))
-                .collect(),
-        }
+        self.kind.all_field_tys()
     }
 }
+
+/// An interned type and what is known about it.
+#[derive(Clone, Debug)]
+struct TyInfo {
+    kind: TyKind,
+    has_param: bool,
+    contains_ref: bool,
+    /// The answer of `needs_drop`, once it has been asked.
+    needs_drop: Cell<Option<bool>>,
+}
+
+/// Type names longer than this many bytes are shortened in messages.
+const MAX_NAME: usize = 200;
 
 /// Owns every type in a program. `TyCtx::new` pre-interns the primitive
 /// types at the fixed ids of the `Ty::*` constants.
 #[derive(Clone, Debug)]
 pub struct TyCtx {
-    kinds: Vec<TyKind>,
+    types: Vec<TyInfo>,
     map: HashMap<TyKind, Ty>,
-    pub adts: Vec<AdtDef>,
-    /// The instances of the built-in enums made so far, by their type
-    /// arguments.
-    builtin_enums: HashMap<(BuiltinEnum, Vec<Ty>), Ty>,
+    adts: Vec<AdtDef>,
+    params: Vec<ParamDef>,
+    templates: Vec<AdtTemplate>,
+    /// The instances of templates made so far.
+    instances: HashMap<(TemplateId, Vec<Ty>), Ty>,
+    /// Instances that have no fields yet.
+    unfilled: Vec<AdtId>,
+    /// While this is set, `instance` leaves new instances unfilled.
+    defer: bool,
+    /// Whether some type has a cached `needs_drop`.
+    drops_cached: Cell<bool>,
 }
 
 impl Default for TyCtx {
@@ -310,10 +405,15 @@ impl Default for TyCtx {
 impl TyCtx {
     pub fn new() -> TyCtx {
         let mut tcx = TyCtx {
-            kinds: vec![],
+            types: vec![],
             map: HashMap::new(),
             adts: vec![],
-            builtin_enums: HashMap::new(),
+            params: vec![],
+            templates: vec![],
+            instances: HashMap::new(),
+            unfilled: vec![],
+            defer: false,
+            drops_cached: Cell::new(false),
         };
         for it in IntTy::ALL {
             tcx.intern(TyKind::Int(it));
@@ -330,18 +430,393 @@ impl TyCtx {
         ] {
             tcx.intern(kind);
         }
+        // `T` of `Option`, then `T` and `E` of `Result`.
+        let option = tcx.add_builtin_enum(
+            BuiltinEnum::Option,
+            &["T"],
+            &[
+                ("None", Symbol::NONE, None),
+                ("Some", Symbol::SOME, Some(0)),
+            ],
+        );
+        let result = tcx.add_builtin_enum(
+            BuiltinEnum::Result,
+            &["T", "E"],
+            &[("Ok", Symbol::OK, Some(0)), ("Err", Symbol::ERR, Some(1))],
+        );
+        debug_assert_eq!((option, result), (TemplateId::OPTION, TemplateId::RESULT));
+        debug_assert_eq!(
+            tcx.types.len(),
+            (Ty::STRING.0 + 1 + Ty::BUILTIN_PARAMS) as usize
+        );
         tcx
+    }
+
+    /// Declares the template of a built-in enum. Each variant has a name
+    /// and, if it holds a value, the index of the parameter that is its
+    /// type.
+    fn add_builtin_enum(
+        &mut self,
+        which: BuiltinEnum,
+        params: &[&str],
+        variants: &[(&str, Symbol, Option<usize>)],
+    ) -> TemplateId {
+        let params: Vec<ParamId> = params
+            .iter()
+            .map(|name| {
+                self.add_param(ParamDef {
+                    name: name.to_string(),
+                    span: Span::default(),
+                    bounds: vec![],
+                })
+            })
+            .collect();
+        let variants = variants
+            .iter()
+            .map(|&(name, sym, field)| VariantDef {
+                name: name.to_string(),
+                sym,
+                span: Span::default(),
+                // Variant fields are matched by position, never by name.
+                fields: field
+                    .map(|i| FieldDef {
+                        name: "0".to_string(),
+                        sym,
+                        ty: self.param_ty(params[i]),
+                    })
+                    .into_iter()
+                    .collect(),
+            })
+            .collect();
+        self.add_template(AdtTemplate {
+            name: which.name().to_string(),
+            span: Span::default(),
+            params,
+            kind: AdtKind::Enum(variants),
+            builtin: Some(which),
+        })
     }
 
     pub fn intern(&mut self, kind: TyKind) -> Ty {
         if let Some(&ty) = self.map.get(&kind) {
             return ty;
         }
-        let ty = Ty(self.kinds.len() as u32);
-        self.kinds.push(kind.clone());
+        let ty = Ty(self.types.len() as u32);
+        let parts = self.parts(&kind);
+        let info = TyInfo {
+            has_param: matches!(kind, TyKind::Param(_)) || parts.iter().any(|t| self.has_param(*t)),
+            contains_ref: matches!(kind, TyKind::Ref(..))
+                || parts.iter().any(|t| self.contains_ref(*t)),
+            needs_drop: Cell::new(None),
+            kind: kind.clone(),
+        };
+        self.types.push(info);
         self.map.insert(kind, ty);
         ty
     }
+
+    fn info(&self, ty: Ty) -> &TyInfo {
+        &self.types[ty.0 as usize]
+    }
+
+    /// The types that a type of structure `kind` is written with: `A` and
+    /// `B` for `(A, B)`, `T` for `Vec[T]`, the type arguments of an
+    /// instance.
+    pub(crate) fn parts<'a>(&'a self, kind: &'a TyKind) -> &'a [Ty] {
+        match kind {
+            TyKind::Tuple(elems) => elems,
+            TyKind::Ref(_, inner) | TyKind::Box(inner) | TyKind::Vec(inner) => {
+                std::slice::from_ref(inner)
+            }
+            TyKind::Adt(id) => match &self.adt(*id).generic {
+                Some((_, args)) => args,
+                None => &[],
+            },
+            TyKind::Int(_)
+            | TyKind::Float(_)
+            | TyKind::Bool
+            | TyKind::Char
+            | TyKind::Unit
+            | TyKind::Param(_)
+            | TyKind::String
+            | TyKind::Never
+            | TyKind::Error => &[],
+        }
+    }
+
+    // ----- parameters, templates and instances ---------------------------
+
+    /// Declares a type parameter. Its bounds can't change later.
+    pub fn add_param(&mut self, def: ParamDef) -> ParamId {
+        let id = ParamId(self.params.len() as u32);
+        self.params.push(def);
+        self.intern(TyKind::Param(id));
+        id
+    }
+
+    pub fn param(&self, id: ParamId) -> &ParamDef {
+        &self.params[id.0 as usize]
+    }
+
+    /// The parameter as a type: `T`.
+    pub fn param_ty(&self, id: ParamId) -> Ty {
+        self.map[&TyKind::Param(id)]
+    }
+
+    pub fn add_template(&mut self, def: AdtTemplate) -> TemplateId {
+        let id = TemplateId(self.templates.len() as u32);
+        self.templates.push(def);
+        id
+    }
+
+    pub fn template(&self, id: TemplateId) -> &AdtTemplate {
+        &self.templates[id.0 as usize]
+    }
+
+    pub fn templates(&self) -> &[AdtTemplate] {
+        &self.templates
+    }
+
+    /// Sets the fields of a template declared without them. Allowed only
+    /// between `begin_decls` and `finish_decls`, while no instance has
+    /// copied them yet.
+    pub fn set_template_kind(&mut self, id: TemplateId, kind: AdtKind) {
+        assert!(self.defer, "the template may have instances");
+        self.templates[id.0 as usize].kind = kind;
+    }
+
+    /// Starts the declaration of the program's types. Types are declared
+    /// without fields first, so that fields can mention types declared
+    /// later. Instances made meanwhile get their fields from
+    /// `finish_decls`; until then, only their names are known.
+    pub fn begin_decls(&mut self) {
+        self.defer = true;
+    }
+
+    /// Replaces the type of a field that would never end by `Ty::ERROR`.
+    pub(crate) fn forget_field_ty(&mut self, f: &EndlessField) {
+        let fields = match (&mut self.templates[f.template.0 as usize].kind, f.variant) {
+            (AdtKind::Struct(fields), _) => fields,
+            (AdtKind::Enum(variants), v) => {
+                &mut variants[v.expect("a field of an enum") as usize].fields
+            }
+        };
+        fields[f.field as usize].ty = Ty::ERROR;
+    }
+
+    /// Fills in the instances made since `begin_decls`. No template may
+    /// need endlessly many instances (see `finish_decls`).
+    pub(crate) fn fill_deferred(&mut self) {
+        self.fill_instances();
+        self.defer = false;
+        self.forget_drops();
+    }
+
+    /// The type `t[args]`, made on first use.
+    pub fn instance(&mut self, t: TemplateId, args: Vec<Ty>) -> Ty {
+        let key = (t, args);
+        if let Some(&ty) = self.instances.get(&key) {
+            return ty;
+        }
+        let def = self.template(t);
+        assert_eq!(
+            def.params.len(),
+            key.1.len(),
+            "type arguments of `{}`",
+            def.name
+        );
+        // The type is in the cache before its fields are looked at, so a
+        // field may mention the type itself.
+        let ty = self.add_adt(AdtDef {
+            name: def.name.clone(),
+            span: def.span,
+            kind: match def.kind {
+                AdtKind::Struct(_) => AdtKind::Struct(vec![]),
+                AdtKind::Enum(_) => AdtKind::Enum(vec![]),
+            },
+            builtin: def.builtin,
+            generic: Some(key.clone()),
+        });
+        self.instances.insert(key, ty);
+        self.unfilled.push(AdtId(self.adts.len() as u32 - 1));
+        if !self.defer {
+            self.defer = true;
+            self.fill_instances();
+            self.defer = false;
+        }
+        ty
+    }
+
+    /// Gives every unfilled instance its fields. That can make more
+    /// instances, which are filled in here too, not by recursion, so a
+    /// long chain of types doesn't overflow the stack.
+    fn fill_instances(&mut self) {
+        while let Some(id) = self.unfilled.pop() {
+            let (t, args) = self.adt(id).generic.clone().expect("an instance");
+            let def = self.template(t);
+            let mut kind = def.kind.clone();
+            let map = def.params.iter().copied().zip(args).collect();
+            kind.for_each_field(|f| f.ty = self.subst(f.ty, &map));
+            self.adts[id.0 as usize].kind = kind;
+        }
+    }
+
+    /// The template applied to its own parameters: `Stack[T]`, which is
+    /// what `Self` means in `impl[T] Stack[T]`.
+    pub fn template_ty(&mut self, t: TemplateId) -> Ty {
+        let args = self.template(t).params.clone();
+        let args = args.into_iter().map(|p| self.param_ty(p)).collect();
+        self.instance(t, args)
+    }
+
+    /// `ty` with each parameter in `map` replaced by its type.
+    pub fn subst(&mut self, ty: Ty, map: &HashMap<ParamId, Ty>) -> Ty {
+        self.subst_inner(ty, map, &mut HashMap::new())
+    }
+
+    /// `done` holds the results so far for types with several parts, which
+    /// can mention one type very often (`(P, P)`, where `P` is `(Q, Q)`).
+    fn subst_inner(
+        &mut self,
+        ty: Ty,
+        map: &HashMap<ParamId, Ty>,
+        done: &mut HashMap<Ty, Ty>,
+    ) -> Ty {
+        if !self.has_param(ty) {
+            return ty;
+        }
+        if let Some(&new) = done.get(&ty) {
+            return new;
+        }
+        match self.kind(ty).clone() {
+            TyKind::Param(p) => map.get(&p).copied().unwrap_or(ty),
+            TyKind::Ref(mutable, inner) => {
+                let inner = self.subst_inner(inner, map, done);
+                self.intern(TyKind::Ref(mutable, inner))
+            }
+            TyKind::Box(inner) => {
+                let inner = self.subst_inner(inner, map, done);
+                self.intern(TyKind::Box(inner))
+            }
+            TyKind::Vec(inner) => {
+                let inner = self.subst_inner(inner, map, done);
+                self.intern(TyKind::Vec(inner))
+            }
+            TyKind::Tuple(elems) => {
+                let elems = self.subst_all(elems, map, done);
+                let new = self.intern(TyKind::Tuple(elems));
+                done.insert(ty, new);
+                new
+            }
+            TyKind::Adt(id) => {
+                let (t, args) = self.adt(id).generic.clone().expect("an instance");
+                let args = self.subst_all(args, map, done);
+                let new = self.instance(t, args);
+                done.insert(ty, new);
+                new
+            }
+            TyKind::Int(_)
+            | TyKind::Float(_)
+            | TyKind::Bool
+            | TyKind::Char
+            | TyKind::Unit
+            | TyKind::String
+            | TyKind::Never
+            | TyKind::Error => unreachable!("a type without parts has no parameter"),
+        }
+    }
+
+    fn subst_all(
+        &mut self,
+        tys: Vec<Ty>,
+        map: &HashMap<ParamId, Ty>,
+        done: &mut HashMap<Ty, Ty>,
+    ) -> Vec<Ty> {
+        tys.into_iter()
+            .map(|t| self.subst_inner(t, map, done))
+            .collect()
+    }
+
+    /// True if `ty` mentions a type parameter.
+    pub fn has_param(&self, ty: Ty) -> bool {
+        self.info(ty).has_param
+    }
+
+    /// Every type inside `ty`, itself included, that mentions a parameter.
+    /// Each is listed once.
+    pub(crate) fn parts_with_params(&self, ty: Ty) -> Vec<Ty> {
+        let mut found = vec![];
+        let mut seen = HashSet::new();
+        let mut todo = vec![ty];
+        while let Some(ty) = todo.pop() {
+            if self.has_param(ty) && seen.insert(ty) {
+                found.push(ty);
+                todo.extend(self.parts(self.kind(ty)));
+            }
+        }
+        found
+    }
+
+    /// True if `ty` has what the bound `b` asks for. This is the one place
+    /// that decides it, for type arguments and for what a generic body may
+    /// do with a `T`. Traits (plan 9) will replace the answers for `Clone`,
+    /// `Eq` and `Ord` on the program's own types.
+    pub fn satisfies(&self, ty: Ty, b: Bound) -> bool {
+        match b {
+            Bound::Copy => self.is_copy(ty),
+            // Every type but a parameter can be cloned, for now. A copy of
+            // a reference needs nothing from what it points to.
+            Bound::Clone => {
+                self.pointee(ty).is_some()
+                    || self.parts_with_params(ty).into_iter().all(|t| {
+                        !matches!(self.kind(t), TyKind::Param(_))
+                            || self.declares(t, Bound::Clone)
+                            || self.declares(t, Bound::Copy)
+                    })
+            }
+            // The types that `==` compares.
+            Bound::Eq => match self.kind(ty) {
+                TyKind::Int(_)
+                | TyKind::Float(_)
+                | TyKind::Char
+                | TyKind::Bool
+                | TyKind::Unit
+                | TyKind::String => true,
+                TyKind::Param(_) => self.declares(ty, b),
+                TyKind::Tuple(_)
+                | TyKind::Adt(_)
+                | TyKind::Ref(..)
+                | TyKind::Box(_)
+                | TyKind::Vec(_)
+                | TyKind::Never
+                | TyKind::Error => false,
+            },
+            // The types that `<` compares.
+            Bound::Ord => match self.kind(ty) {
+                TyKind::Int(_) | TyKind::Float(_) | TyKind::Char | TyKind::Bool => true,
+                TyKind::Param(_) => self.declares(ty, b),
+                TyKind::Unit
+                | TyKind::String
+                | TyKind::Tuple(_)
+                | TyKind::Adt(_)
+                | TyKind::Ref(..)
+                | TyKind::Box(_)
+                | TyKind::Vec(_)
+                | TyKind::Never
+                | TyKind::Error => false,
+            },
+        }
+    }
+
+    /// True if `ty` is a parameter declared with the bound `b`.
+    fn declares(&self, ty: Ty, b: Bound) -> bool {
+        match self.kind(ty) {
+            TyKind::Param(p) => self.param(*p).bounds.contains(&b),
+            _ => false,
+        }
+    }
+
+    // ----- structs and enums ---------------------------------------------
 
     /// Registers a user-defined type and returns its type.
     pub fn add_adt(&mut self, def: AdtDef) -> Ty {
@@ -350,65 +825,25 @@ impl TyCtx {
         self.intern(TyKind::Adt(id))
     }
 
-    /// `Option[t]`, made on first use.
+    /// Sets the fields of a type declared without them.
+    pub fn set_adt_kind(&mut self, id: AdtId, kind: AdtKind) {
+        self.adts[id.0 as usize].kind = kind;
+        self.forget_drops();
+    }
+
+    /// Every user-defined type and instance, in id order.
+    pub fn adts(&self) -> &[AdtDef] {
+        &self.adts
+    }
+
+    /// `Option[t]`.
     pub fn option(&mut self, t: Ty) -> Ty {
-        self.builtin_enum(
-            BuiltinEnum::Option,
-            vec![t],
-            vec![
-                ("None", Symbol::NONE, None),
-                ("Some", Symbol::SOME, Some(t)),
-            ],
-        )
+        self.instance(TemplateId::OPTION, vec![t])
     }
 
-    /// `Result[t, e]`, made on first use.
+    /// `Result[t, e]`.
     pub fn result(&mut self, t: Ty, e: Ty) -> Ty {
-        self.builtin_enum(
-            BuiltinEnum::Result,
-            vec![t, e],
-            vec![("Ok", Symbol::OK, Some(t)), ("Err", Symbol::ERR, Some(e))],
-        )
-    }
-
-    /// The instance of `which` for the type arguments `args`, with the
-    /// given variants (each a name and an optional field type).
-    fn builtin_enum(
-        &mut self,
-        which: BuiltinEnum,
-        args: Vec<Ty>,
-        variants: Vec<(&str, Symbol, Option<Ty>)>,
-    ) -> Ty {
-        let key = (which, args);
-        if let Some(&ty) = self.builtin_enums.get(&key) {
-            return ty;
-        }
-        let args: Vec<String> = key.1.iter().map(|t| self.display(*t)).collect();
-        let variants = variants
-            .into_iter()
-            .map(|(name, sym, field)| VariantDef {
-                name: name.to_string(),
-                sym,
-                span: Span::default(),
-                // Variant fields are matched by position, never by name.
-                fields: field
-                    .map(|ty| FieldDef {
-                        name: "0".to_string(),
-                        sym,
-                        ty,
-                    })
-                    .into_iter()
-                    .collect(),
-            })
-            .collect();
-        let ty = self.add_adt(AdtDef {
-            name: format!("{}[{}]", which.name(), args.join(", ")),
-            span: Span::default(),
-            kind: AdtKind::Enum(variants),
-            builtin: Some(which),
-        });
-        self.builtin_enums.insert(key, ty);
-        ty
+        self.instance(TemplateId::RESULT, vec![t, e])
     }
 
     /// Which built-in enum `ty` is an instance of, if any.
@@ -428,7 +863,7 @@ impl TyCtx {
         &self.adts[id.0 as usize]
     }
 
-    /// The definition if `ty` is a user-defined type.
+    /// The definition if `ty` is a struct or enum.
     pub fn adt_of(&self, ty: Ty) -> Option<(AdtId, &AdtDef)> {
         match self.kind(ty) {
             TyKind::Adt(id) => Some((*id, self.adt(*id))),
@@ -438,7 +873,7 @@ impl TyCtx {
 
     /// Every interned type, in id order.
     pub fn all(&self) -> impl Iterator<Item = Ty> + use<> {
-        (0..self.kinds.len() as u32).map(Ty)
+        (0..self.types.len() as u32).map(Ty)
     }
 
     /// The type with structure `kind`, if it has been interned.
@@ -514,56 +949,82 @@ impl TyCtx {
         }
     }
 
-    /// True if a value of type `ty` holds a reference anywhere.
+    /// True if a value of type `ty` can hold a reference anywhere. Fields
+    /// can't be references (E0310), so only a type argument puts one into
+    /// a struct or enum: `Some(r)` would make an `Option[&T]`. A parameter
+    /// holds none, because no type argument may.
     pub fn contains_ref(&self, ty: Ty) -> bool {
-        match self.kind(ty) {
-            TyKind::Ref(..) => true,
-            TyKind::Tuple(elems) => elems.iter().any(|t| self.contains_ref(*t)),
-            TyKind::Box(inner) | TyKind::Vec(inner) => self.contains_ref(*inner),
-            // User types can't hold references (E0310 on their fields),
-            // but `Some(r)` would make an `Option[&T]`.
-            TyKind::Adt(id) if self.adt(*id).builtin.is_some() => self
-                .adt(*id)
-                .all_field_tys()
-                .iter()
-                .any(|t| self.contains_ref(*t)),
-            _ => false,
-        }
+        self.info(ty).contains_ref
     }
 
     /// True if dropping a value of type `ty` must free memory: a box, a
     /// string or a vector, or a tuple, struct or enum that holds one
-    /// anywhere.
+    /// anywhere. A parameter counts too, unless it is `Copy`.
     pub fn needs_drop(&self, ty: Ty) -> bool {
-        self.needs_drop_inner(ty, &mut HashSet::new())
+        if let Some(known) = self.info(ty).needs_drop.get() {
+            return known;
+        }
+        let mut seen = HashSet::new();
+        let result = self.find_drop(ty, &mut seen);
+        self.info(ty).needs_drop.set(Some(result));
+        if !result {
+            // Then nothing inside needs one either.
+            for t in seen {
+                self.info(t).needs_drop.set(Some(false));
+            }
+        }
+        self.drops_cached.set(true);
+        result
     }
 
-    /// `seen` holds the user types already looked at. Each is looked at
-    /// once, so this is linear in the number of types, not in the number
-    /// of paths through them (`T2 { a: T1, b: T1 }` looks at `T1` once).
-    fn needs_drop_inner(&self, ty: Ty, seen: &mut HashSet<AdtId>) -> bool {
+    /// `seen` holds the tuples and user types already looked at. Each is
+    /// looked at once, so this is linear in the number of types, not in the
+    /// number of paths through them (`T2 { a: T1, b: T1 }` looks at `T1`
+    /// once).
+    fn find_drop(&self, ty: Ty, seen: &mut HashSet<Ty>) -> bool {
+        if let Some(known) = self.info(ty).needs_drop.get() {
+            return known;
+        }
         match self.kind(ty) {
             TyKind::Box(_) | TyKind::String | TyKind::Vec(_) => true,
-            TyKind::Tuple(elems) => elems.iter().any(|t| self.needs_drop_inner(*t, seen)),
-            TyKind::Adt(id) => {
-                // A type seen before either needs no drop (otherwise the
-                // search would have stopped there) or is being looked at:
-                // a type that contains itself does so through a box or a
-                // vector, which answers the question on its own.
-                if !seen.insert(*id) {
-                    return false;
-                }
-                self.adt(*id)
-                    .all_field_tys()
-                    .into_iter()
-                    .any(|t| self.needs_drop_inner(t, seen))
+            TyKind::Param(_) => !self.is_copy(ty),
+            // A type seen before either needs no drop (otherwise the
+            // search would have stopped there) or is being looked at: a
+            // type that contains itself does so through a box or a vector,
+            // which answers the question on its own.
+            TyKind::Tuple(elems) => {
+                seen.insert(ty) && elems.iter().any(|t| self.find_drop(*t, seen))
             }
-            _ => false,
+            TyKind::Adt(id) => {
+                seen.insert(ty)
+                    && self
+                        .adt(*id)
+                        .all_field_tys()
+                        .into_iter()
+                        .any(|t| self.find_drop(t, seen))
+            }
+            TyKind::Int(_)
+            | TyKind::Float(_)
+            | TyKind::Bool
+            | TyKind::Char
+            | TyKind::Unit
+            | TyKind::Ref(..)
+            | TyKind::Never
+            | TyKind::Error => false,
+        }
+    }
+
+    /// Clears the answers of `needs_drop`, because some type got fields.
+    fn forget_drops(&self) {
+        if self.drops_cached.replace(false) {
+            for info in &self.types {
+                info.needs_drop.set(None);
+            }
         }
     }
 
     pub fn kind(&self, ty: Ty) -> &TyKind {
-        &self.kinds[ty.0 as usize]
+        &self.info(ty).kind
     }
 
     pub fn int_ty(&self, ty: Ty) -> Option<IntTy> {
@@ -574,8 +1035,9 @@ impl TyCtx {
     }
 
     /// True for types whose values are copied rather than moved: scalars,
-    /// `()`, references, and tuples made only of such types. Structs,
-    /// enums, boxes, strings and vectors are moved.
+    /// `()`, references, parameters bounded by `Copy`, and tuples made only
+    /// of such types. Structs, enums, boxes, strings, vectors and other
+    /// parameters are moved.
     pub fn is_copy(&self, ty: Ty) -> bool {
         match self.kind(ty) {
             TyKind::Int(_)
@@ -587,6 +1049,7 @@ impl TyCtx {
             | TyKind::Error
             | TyKind::Ref(..) => true,
             TyKind::Tuple(elems) => elems.iter().all(|t| self.is_copy(*t)),
+            TyKind::Param(_) => self.declares(ty, Bound::Copy),
             TyKind::Adt(_) | TyKind::Box(_) | TyKind::String | TyKind::Vec(_) => false,
         }
     }
@@ -616,31 +1079,75 @@ impl TyCtx {
         matches!(self.kind(ty), TyKind::Float(_))
     }
 
-    /// The type as written in error messages, e.g. `i64` or `f32`.
+    /// The type as written in error messages, e.g. `i64` or `Stack[f32]`.
+    /// In a very long name, the innermost type arguments are left out:
+    /// `Pair[Pair[..], Pair[..]]`. So two types can have the same name.
     pub fn display(&self, ty: Ty) -> String {
-        match self.kind(ty) {
-            TyKind::Int(it) => it.name().into(),
-            TyKind::Float(ft) => ft.name().into(),
-            TyKind::Bool => "bool".into(),
-            TyKind::Char => "char".into(),
-            TyKind::Unit => "()".into(),
-            TyKind::Tuple(elems) => {
-                let elems: Vec<String> = elems.iter().map(|t| self.display(*t)).collect();
-                if elems.len() == 1 {
-                    format!("({},)", elems[0])
-                } else {
-                    format!("({})", elems.join(", "))
+        let mut name = String::new();
+        if self.write_name(&mut name, ty, usize::MAX, MAX_NAME) {
+            return name;
+        }
+        name.clear();
+        self.write_name(&mut name, ty, 0, usize::MAX);
+        for depth in 1.. {
+            let mut longer = String::new();
+            if !self.write_name(&mut longer, ty, depth, MAX_NAME) {
+                break;
+            }
+            name = longer;
+        }
+        name
+    }
+
+    /// Adds the name of `ty` to `out`, with type arguments and tuple
+    /// elements up to `depth` levels deep. Gives up and returns false if
+    /// `out` gets longer than `max` bytes: a full name can be
+    /// exponentially long.
+    fn write_name(&self, out: &mut String, ty: Ty, depth: usize, max: usize) -> bool {
+        let kind = self.kind(ty);
+        let (open, close) = match kind {
+            TyKind::Int(it) => (it.name(), ""),
+            TyKind::Float(ft) => (ft.name(), ""),
+            TyKind::Bool => ("bool", ""),
+            TyKind::Char => ("char", ""),
+            TyKind::Unit => ("()", ""),
+            TyKind::Tuple(elems) => ("(", if elems.len() == 1 { ",)" } else { ")" }),
+            TyKind::Adt(id) => {
+                let def = self.adt(*id);
+                out.push_str(&def.name);
+                match def.generic {
+                    Some(_) => ("[", "]"),
+                    None => ("", ""),
                 }
             }
-            TyKind::Adt(id) => self.adt(*id).name.clone(),
-            TyKind::Ref(false, inner) => format!("&{}", self.display(*inner)),
-            TyKind::Ref(true, inner) => format!("&mut {}", self.display(*inner)),
-            TyKind::Box(inner) => format!("Box[{}]", self.display(*inner)),
-            TyKind::String => "String".into(),
-            TyKind::Vec(elem) => format!("Vec[{}]", self.display(*elem)),
-            TyKind::Never => "!".into(),
-            TyKind::Error => "{error}".into(),
+            TyKind::Param(p) => (self.param(*p).name.as_str(), ""),
+            TyKind::Ref(false, _) => ("&", ""),
+            TyKind::Ref(true, _) => ("&mut ", ""),
+            TyKind::Box(_) => ("Box[", "]"),
+            TyKind::String => ("String", ""),
+            TyKind::Vec(_) => ("Vec[", "]"),
+            TyKind::Never => ("!", ""),
+            TyKind::Error => ("{error}", ""),
+        };
+        out.push_str(open);
+        if out.len() > max {
+            return false;
         }
+        let parts = self.parts(kind);
+        if depth == 0 && !parts.is_empty() {
+            out.push_str("..");
+        } else {
+            for (i, &part) in parts.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                if !self.write_name(out, part, depth - 1, max) {
+                    return false;
+                }
+            }
+        }
+        out.push_str(close);
+        out.len() <= max
     }
 }
 
@@ -709,6 +1216,7 @@ mod tests {
             span: Span::default(),
             kind: AdtKind::Struct(fields),
             builtin: None,
+            generic: None,
         };
         let mut ty = tcx.add_adt(def(vec![field(Ty::I64)]));
         for _ in 0..64 {

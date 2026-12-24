@@ -24,24 +24,36 @@ pub(crate) fn c_type(m: &FirModule, ty: Ty) -> String {
         TyKind::Bool => "bool".to_string(),
         TyKind::Char => "uint32_t".to_string(),
         TyKind::Unit | TyKind::Never | TyKind::Error => "ferro_unit".to_string(),
-        TyKind::Tuple(_) => format!("ferro_tup{}", ty.0),
+        TyKind::Tuple(_) => format!("ferro_tup{}", type_num(ty)),
         // `Option[i64]` is `ferro_adt3_Option`: the id tells instances apart.
         TyKind::Adt(id) => {
-            let name = &m.tcx.adt(*id).name;
-            let base = name.split('[').next().unwrap_or(name);
-            format!("ferro_adt{}_{base}", id.0)
+            format!("ferro_adt{}_{}", id.0, m.tcx.adt(*id).name)
         }
+        TyKind::Param(_) => unreachable!("a type parameter in C"),
         TyKind::Ref(_, inner) | TyKind::Box(inner) => format!("{} *", c_type(m, *inner)),
         TyKind::String => "ferro_string".to_string(),
-        TyKind::Vec(_) => format!("ferro_vec{}", ty.0),
+        TyKind::Vec(_) => format!("ferro_vec{}", type_num(ty)),
     }
+}
+
+/// The number of the type `ty` in C names. The parameters of `Option` and
+/// `Result` come first in the type table but never reach C, so they don't
+/// count.
+fn type_num(ty: Ty) -> u32 {
+    ty.0 - Ty::BUILTIN_PARAMS
+}
+
+/// The types that C code can use: all but those that mention a type
+/// parameter, which exist only inside generic code.
+fn c_types(m: &FirModule) -> impl Iterator<Item = Ty> {
+    m.tcx.all().filter(|&ty| !m.tcx.has_param(ty))
 }
 
 /// A C identifier for a type with generated functions: its C type name
 /// for a compound type, `ferro_box<id>` for a box.
 fn type_ident(m: &FirModule, ty: Ty) -> String {
     match m.tcx.kind(ty) {
-        TyKind::Box(_) => format!("ferro_box{}", ty.0),
+        TyKind::Box(_) => format!("ferro_box{}", type_num(ty)),
         _ => c_type(m, ty),
     }
 }
@@ -124,7 +136,7 @@ fn compound_types_in_order(m: &FirModule) -> Vec<Ty> {
     }
     let mut seen = HashSet::new();
     let mut order = vec![];
-    for ty in m.tcx.all() {
+    for ty in c_types(m) {
         visit(m, ty, &mut seen, &mut order);
     }
     order
@@ -240,9 +252,7 @@ pub(crate) struct GenTypes {
 impl GenTypes {
     pub(crate) fn new(m: &FirModule) -> GenTypes {
         let compound = compound_types_in_order(m);
-        let boxes: Vec<Ty> = m
-            .tcx
-            .all()
+        let boxes: Vec<Ty> = c_types(m)
             .filter(|&ty| matches!(m.tcx.kind(ty), TyKind::Box(_)))
             .collect();
         let cloned: Vec<Ty> = compound.iter().chain(&boxes).copied().collect();
@@ -730,5 +740,6 @@ pub(crate) fn write_value(m: &FirModule, stream: &str, v: &str, ty: Ty, debug: b
         TyKind::Ref(_, inner) | TyKind::Box(inner) => {
             write_value(m, stream, &format!("(*{v})"), *inner, debug)
         }
+        TyKind::Param(_) => unreachable!("a type parameter in C"),
     }
 }

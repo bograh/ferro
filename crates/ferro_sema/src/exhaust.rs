@@ -26,7 +26,8 @@ pub(crate) enum Ctor {
     Bool(bool),
     /// Integers, and `char`s as code points. Inclusive.
     Range(i128, i128),
-    /// Values no pattern can name (floats): only a wildcard covers them.
+    /// Values no pattern can name (floats, and values of a type
+    /// parameter): only a wildcard covers them.
     Opaque,
     /// `p | q`: the alternatives are the fields.
     Or,
@@ -142,13 +143,15 @@ impl Cx<'_> {
             }
             TyKind::Adt(_) | TyKind::Tuple(_) | TyKind::Unit => vec![Ctor::Single],
             TyKind::Never => vec![],
-            // Patterns don't look into boxes, strings or vectors: only `_`
-            // and bindings match one.
+            // Patterns don't look into boxes, strings or vectors, and
+            // nothing is known about a parameter: only `_` and bindings
+            // match one.
             TyKind::Float(_)
             | TyKind::Ref(..)
             | TyKind::Box(_)
             | TyKind::String
             | TyKind::Vec(_)
+            | TyKind::Param(_)
             | TyKind::Error => {
                 vec![Ctor::Opaque]
             }

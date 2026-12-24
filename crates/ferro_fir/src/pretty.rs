@@ -52,7 +52,11 @@ fn rvalue(m: &FirModule, rv: &Rvalue) -> String {
                 return format!("<variant {v} of non-enum>");
             };
             let def = m.tcx.adt(*id);
-            let name = format!("{}.{}", def.name, def.variants()[*v as usize].name);
+            let name = format!(
+                "{}.{}",
+                m.tcx.display(*ty),
+                def.variants()[*v as usize].name
+            );
             if ops.is_empty() {
                 return name;
             }
