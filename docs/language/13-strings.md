@@ -62,6 +62,7 @@ Strings inside other values print with `{:?}`: `Some("x")`, `Person { name: "Ada
 - **Operands can be read through references.** Because `+` and `==` only read, `*r + "!"` and `*r == "x"` work with `r: &String`, even though `*r` can't be moved. Operators don't look through references by themselves, so `r == "x"` is E0202.
 - **The other operators don't apply.** `<`, `-` and the rest are E0219. A `String` and a `char` don't mix: `s + '!'` is E0202; use `s.push('!')`.
 - **Aliasing.** The operands of `+`, `==` and `!=` are borrowed for the duration of the operation, so the [aliasing rules](10-ownership.md#within-one-call-e0303) apply: `s + { s = "x"; s }` is E0303.
+- **`+=` borrows its left side first.** `a += b` borrows `a` mutably, then evaluates `b`, then appends it, like a call to a `&mut self` method with `a` as the receiver. So the right side may read the left side (`s += s` and `v[0] += v[1]` work), but changing it, or the vector or box that holds it, is E0303: `v[i] += { v.clear(); "x" }`, `p.name += { p = q; "x" }` and `*b += { b = Box.new("q"); "x" }` would append to a string that is gone. Compute the right side into a variable first.
 
 ## Methods
 
@@ -88,7 +89,7 @@ println("[{}] [{}] {}", s.trim(), s.to_upper(), s.len())   // [Ferro !] [  FERRO
 - **Receivers.** The methods work on a string, through references and boxes (`r.len()` with `r: &String`, `b.trim()` with `b: Box[String]`) and on temporaries (`(a + b).len()`). `push` and `push_str` change the string, so they need a mutable place (E0302 otherwise), as for any `&mut self` method.
 - **`trim`** removes Unicode whitespace, as Rust's does: spaces, tabs, newlines, and characters such as U+00A0 and U+3000.
 - **`to_upper` and `to_lower` are ASCII-only.** `"é".to_upper()` is `"é"`. Full Unicode case mapping is *planned*.
-- **Aliasing.** `s.push_str(&s)` is E0303: `s` would be changed while it is read. Append a copy instead: `s.push_str(&s.clone())`, or `s += s`, which reads the right side first.
+- **Aliasing.** `s.push_str(&s)` is E0303: `s` would be changed while it is read. Append a copy instead: `s.push_str(&s.clone())`, or write `s += s`: the right side of `+=` is only read, so it may be the left side (see `+=` above).
 - **`chars` and `split_whitespace`** return new [vectors](14-vectors.md); the string is unchanged. `"héllo".chars()` is `['h', 'é', 'l', 'l', 'o']`, five `char`s for six bytes. `split_whitespace` splits on the same Unicode whitespace as `trim`, so `" a  b\tc ".split_whitespace()` is `["a", "b", "c"]`, and a string of only whitespace gives an empty vector. To loop over them, borrow the vector: `for c in &s.chars() { ... }` makes `c` a `&char` for each character, and the vector is dropped after the loop (see [Iterating](14-vectors.md#iterating)).
 - **Other methods** are E0225.
 

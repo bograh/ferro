@@ -1,0 +1,21 @@
+// `a += b` on strings borrows `a` mutably while `b` is evaluated, like a
+// `&mut self` receiver: `b` may read `a`, but changing `a`, or the vector
+// or box that holds it, is E0303. The string would be appended to after
+// its storage was freed or moved.
+type P struct {
+    name: String
+}
+
+fn main() {
+    var v = vec["aaaa"]
+    let i = 0
+    v[i] += { v.clear(); "x" } // error: E0303 @ 12
+    var ps = vec[P { name: "a" }]
+    ps[0].name += { ps.push(P { name: "b" }); "x" } // error: E0303 @ 14
+    var b = Box.new("a")
+    *b += { b = Box.new("q"); "x" } // error: E0303 @ 16
+    var s = "a"
+    s += { s = "b"; "x" } // error: E0303 @ 18
+    var t = "a"
+    t += std.mem.take(&mut t) // error: E0303 @ 20
+}

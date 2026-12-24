@@ -6,7 +6,8 @@
 //!
 //! - E0303: the arguments of one call (including an auto-ref'd receiver)
 //!   must not borrow overlapping places in conflicting ways. The string
-//!   operands of `+`, `==` and `!=` are borrowed like call arguments;
+//!   operands of `+`, `==` and `!=` are borrowed like call arguments, and
+//!   the left side of a string `+=` like a `&mut self` receiver;
 //! - E0304: in an arm whose bindings borrow from the scrutinee, the
 //!   scrutinee's place can't be moved, assigned or borrowed `&mut` (nor
 //!   borrowed `&`, if the bindings are `&mut`). The same holds for the
@@ -114,8 +115,8 @@ struct Use {
     /// argument is evaluated: a borrow inside a nested call ends with
     /// that call, since no call returns a reference.
     lasting: bool,
-    /// Whether this is an auto-ref'd receiver, which is borrowed
-    /// two-phase.
+    /// Whether this is an auto-ref'd receiver (or the left side of a
+    /// compound assignment), which is borrowed two-phase.
     receiver: bool,
 }
 
@@ -273,7 +274,7 @@ impl Checker<'_> {
         }
     }
 
-    /// The places that a method call borrows
+    /// The places that a method call or a compound assignment borrows
     /// through the receiver `recv` (with auto-ref): what a reference
     /// points to, or the place itself.
     fn receiver_sources(&self, recv: ExprId, out: &mut Vec<Source>) {
@@ -907,7 +908,14 @@ impl AliasCheck<'_, '_> {
                 self.expr(*a);
                 self.expr(*b);
             }
-            ExprKind::Assign(_, a, b) | ExprKind::Index(a, b) => {
+            ExprKind::Assign(op, a, b) => {
+                if let Some(op) = op {
+                    self.compound_assign(*op, *a, *b);
+                }
+                self.expr(*a);
+                self.expr(*b);
+            }
+            ExprKind::Index(a, b) => {
                 self.expr(*a);
                 self.expr(*b);
             }
@@ -1124,6 +1132,23 @@ impl AliasCheck<'_, '_> {
         self.check_call(op.as_str(), per_arg);
     }
 
+    /// `a op= b` on strings borrows `a` mutably, as the receiver of a
+    /// `&mut self` method would be, while `b` is evaluated: the address
+    /// of `a` is taken first. Like such a receiver, the borrow is
+    /// two-phase, so `b` may read `a` (`s += s`) but not change it, or
+    /// the vector or box that holds it.
+    fn compound_assign(&mut self, op: BinOp, a: ExprId, b: ExprId) {
+        if self.cx.t.tcx.is_copy(self.cx.t.ty(a)) {
+            return;
+        }
+        let mut lhs = Uses::new(self.cx);
+        lhs.receiver(a, Access::Mut);
+        let mut rhs = Uses::new(self.cx);
+        rhs.lasting = false;
+        rhs.operand(b);
+        self.check_call(&format!("{}=", op.as_str()), vec![lhs.out, rhs.out]);
+    }
+
     /// Reports the first pair of conflicting accesses made by different
     /// arguments of `callee`, which are evaluated in order.
     fn check_call(&mut self, callee: &str, per_arg: Vec<Vec<Use>>) {
@@ -1265,7 +1290,13 @@ fn kind(access: Access) -> &'static str {
 /// a call to `callee`. The primary label is on the later one, `b`.
 fn call_conflict(callee: &str, a: &Use, b: &Use) -> Diagnostic {
     let (at, bt) = (&a.text, &b.text);
-    let same_call = "in the same call";
+    // `a += b` is checked as a call to `+=` with `a` as its receiver.
+    let compound = callee.ends_with('=') && !matches!(callee, "==" | "!=");
+    let same_call = if compound {
+        format!("in the same `{callee}`")
+    } else {
+        "in the same call".to_string()
+    };
     let (msg, label) = match (a.access, b.access) {
         (Access::Move, _) => (
             format!("cannot borrow `{bt}` after `{at}` is moved {same_call}"),
@@ -1298,6 +1329,10 @@ fn call_conflict(callee: &str, a: &Use, b: &Use) -> Diagnostic {
     };
     let first_label = match (a.access, a.receiver) {
         (Access::Move, _) => format!("`{at}` is moved here"),
+        (_, true) if compound => format!(
+            "`{callee}` borrows `{at}` as {} while the right side is evaluated",
+            kind(a.access)
+        ),
         (_, true) => format!("`{callee}` borrows `{at}` as {} for `self`", kind(a.access)),
         (Access::Mut, false) if b.access == Access::Mut && at == bt => {
             "first mutable borrow here".to_string()
@@ -1307,6 +1342,15 @@ fn call_conflict(callee: &str, a: &Use, b: &Use) -> Diagnostic {
     let d = Diagnostic::error("E0303", msg)
         .primary(b.span, label)
         .secondary(a.span, first_label);
+    if compound && a.receiver {
+        return d
+            .note(format!(
+                "`{callee}` changes its left side after the right side is evaluated, so the right side may read it but not change it, nor the vector or box that holds it"
+            ))
+            .hint(format!(
+                "compute the right side into a variable first: `let x = ...`, then `{at} {callee} x`"
+            ));
+    }
     let d = d.note(format!(
         "the borrows passed to `{callee}` last until it returns"
     ));
