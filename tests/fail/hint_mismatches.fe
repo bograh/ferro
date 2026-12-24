@@ -1,0 +1,18 @@
+// E0202 with a hint when a mechanical fix exists: borrow the argument,
+// convert between numeric types, or write a float literal.
+type Point struct { x: int, y: int }
+
+fn show(p: &Point) {}
+fn shift(p: &mut Point) {}
+fn wide(n: i64) -> i64 { n }
+
+fn main() {
+    var p = Point { x: 1, y: 2 }
+    show(p) // error: E0202 @ 11:10
+    shift(p) // error: E0202 @ 12:11
+    let small: i32 = 7
+    let big: i64 = small // error: E0202 @ 14:20
+    let n = wide(small + 1) // error: E0202 @ 15:18
+    let ratio: f64 = 2 // error: E0202 @ 16:22
+    let half = ratio / 2 // error: E0202 @ 17:24
+}

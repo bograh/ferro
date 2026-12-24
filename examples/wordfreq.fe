@@ -1,13 +1,17 @@
-// Word frequencies: reads text from standard input with `read_line`,
-// counts each word in a `Vec[(String, int)]` found by linear search,
-// sorts the counts by hand and prints the most common words.
+// Word frequencies: reads a text file, counts how often each word is
+// used, and prints the most common words.
 //
-// Exercises `while let` over `read_line`, `split_whitespace`, `to_lower`
-// and `chars`, `for` over ranges, over `&v` and over a `&mut Vec`
-// parameter, tuple patterns in `for`, indexing, `&mut` updates of tuple
-// fields through a loop variable and through `v[i]`, `swap`, `Option`,
-// `std.mem.take`, and the drops of every line, word and count (checked by
-// the sanitizers).
+// Shows `read_file` and its errors, `split_whitespace` and `chars`, a
+// `Vec` of `(String, int)` pairs searched one by one, `for` loops over
+// ranges and vectors, changing vector elements through `&mut`, and
+// `Option`.
+//
+// Run it from the repository root. It asks on standard error which file
+// to count: press Enter (or give no input) for the sample text in
+// `examples/wordfreq.txt`, or give another file's path on standard input:
+//
+//     ferro run examples/wordfreq.fe
+//     echo notes.txt | ferro run examples/wordfreq.fe
 
 // The letters, digits and apostrophes of `word`, in lower case: "THE," is
 // "the" and "don't" stays "don't".
@@ -83,22 +87,46 @@ fn bar(n: int) -> String {
     s
 }
 
+// The number of lines in `text`; a last line without a newline counts
+// too.
+fn count_lines(text: &String) -> int {
+    var n = 0
+    var at_start = true
+    for c in &text.chars() {
+        if at_start {
+            n += 1
+        }
+        at_start = *c == '\n'
+    }
+    n
+}
+
 fn main() {
+    // The file to read: a path given on standard input, or the sample.
+    eprintln("file to count (press Enter for examples/wordfreq.txt):")
+    let path = match read_line() {
+        Some(line) if !line.trim().is_empty() => line.trim(),
+        _ => "examples/wordfreq.txt",
+    }
+    let text = match read_file(&path) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln("error: {}", e)
+            return
+        }
+    }
+
     var counts: Vec[(String, int)] = Vec.new()
-    var lines = 0
     var words = 0
-    while let Some(line) = read_line() {
-        lines += 1
-        for w in &line.split_whitespace() {
-            let word = normalize(w)
-            if !word.is_empty() {
-                words += 1
-                count(&mut counts, word)
-            }
+    for w in &text.split_whitespace() {
+        let word = normalize(w)
+        if !word.is_empty() {
+            words += 1
+            count(&mut counts, word)
         }
     }
     sort(&mut counts)
-    println("{} lines, {} words, {} distinct", lines, words, counts.len())
+    println("{} lines, {} words, {} distinct", count_lines(&text), words, counts.len())
 
     let top = 5
     for i in 0..top {
@@ -120,23 +148,14 @@ fn main() {
     }
     println("once: {}", once)
 
+    // Look up a few words; the search is case-sensitive.
     for w in &vec["fox", "Fox", "cat"] {
         match find(&counts, w) {
             Some(i) => println("{:?} is number {} with {}", *w, i + 1, counts[i].1),
             None => println("{:?} not found", *w),
         }
     }
-
-    // Upper-case the winner in place, then take the whole list out.
-    counts[0].0 = counts[0].0.to_upper()
-    let all = std.mem.take(&mut counts)
-    println("{:?} {}", all[0], counts.len())
 }
-
-// stdin: The quick brown fox jumps over the lazy dog.
-// stdin: The dog sleeps; the fox runs!
-// stdin:
-// stdin:   A fox, a dog -- and THE end. Don't stop!
 
 // expect:
 // 4 lines, 24 words, 15 distinct
@@ -149,4 +168,5 @@ fn main() {
 // "fox" is number 3 with 3
 // "Fox" not found
 // "cat" not found
-// ("THE", 5) 0
+
+// expect-stderr: file to count (press Enter for examples/wordfreq.txt):

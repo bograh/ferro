@@ -1,0 +1,62 @@
+// E0301 points at the use itself, not at the call, literal or statement
+// around it. The column after the line pins where the label starts.
+type Card struct {
+    name: String,
+    rank: int,
+}
+
+impl Card {
+    fn into_rank(self) -> int { self.rank }
+}
+
+fn take(c: Card) {}
+fn keep(s: String) -> String { s }
+
+fn in_println(c: Card) {
+    take(c)
+    println("{}", c.name) // error: E0301 @ 17:19
+}
+
+fn as_argument(s: String) {
+    let t = s
+    let u = keep(s) // error: E0301 @ 22:18
+}
+
+fn as_receiver(c: Card) {
+    take(c)
+    let n = c.into_rank() // error: E0301 @ 27:13
+}
+
+fn in_struct_literal(s: String) {
+    let t = s
+    let c = Card { name: s, rank: 1 } // error: E0301 @ 32:26
+}
+
+fn in_vec_literal(s: String) {
+    let t = s
+    let v = vec["a", s] // error: E0301 @ 37:22
+}
+
+fn as_return_value(s: String) -> String {
+    let t = s
+    return s // error: E0301 @ 42:12
+}
+
+fn in_condition(c: Card) {
+    take(c)
+    if c.rank > 1 { // error: E0301 @ 47:8
+        println("high")
+    }
+}
+
+fn copy_field_as_argument(c: Card) {
+    take(c)
+    println("{}", c.rank + 1) // error: E0301 @ 54:19
+}
+
+fn in_string_concat(s: String) {
+    let t = s
+    let u = "x" + s // error: E0301 @ 59:19
+}
+
+fn main() {}

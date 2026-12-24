@@ -178,9 +178,9 @@ impl Checker<'_> {
                             self.name(name.sym),
                             self.ty_name(ty)
                         );
-                        self.err(
-                            Diagnostic::error("E0234", msg).primary(name.span, "unknown variant"),
-                        );
+                        let d =
+                            Diagnostic::error("E0234", msg).primary(name.span, "unknown variant");
+                        self.err(self.similar_name_hint(d, name.sym, self.variant_names(ty)));
                     } else {
                         self.pat_mismatch(span, ty, "a variant pattern");
                     }
@@ -224,7 +224,8 @@ impl Checker<'_> {
         };
         if ty.is_none() {
             let msg = format!("cannot find type `{}` in this scope", self.name(name.sym));
-            self.err(Diagnostic::error("E0204", msg).primary(name.span, "not found"));
+            let d = Diagnostic::error("E0204", msg).primary(name.span, "not found");
+            self.err(self.similar_name_hint(d, name.sym, self.type_names()));
         }
         ty.filter(|t| *t != Ty::ERROR)
     }
@@ -431,7 +432,8 @@ impl Checker<'_> {
                     def.name,
                     self.name(f.name.sym)
                 );
-                self.err(Diagnostic::error("E0224", msg).primary(f.name.span, "unknown field"));
+                let d = Diagnostic::error("E0224", msg).primary(f.name.span, "unknown field");
+                self.err(self.similar_name_hint(d, f.name.sym, self.field_names(ty)));
                 self.bind_names_as_error(f.pat, mutable, b);
                 continue;
             };

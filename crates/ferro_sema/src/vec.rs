@@ -153,11 +153,10 @@ impl Checker<'_> {
                 "no method named `{method}` found for type `{}`",
                 self.ty_name(vec_ty)
             );
-            self.err(
-                Diagnostic::error("E0225", msg)
-                    .primary(name.span, "method not found")
-                    .hint(format!("a `Vec` has {VEC_METHODS}")),
-            );
+            let d = Diagnostic::error("E0225", msg).primary(name.span, "method not found");
+            let names = VecMethod::ALL.map(|m| m.name());
+            let d = self.similar_name_hint(d, name.sym, names.into_iter().chain(["clone"]));
+            self.err(d.hint(format!("a `Vec` has {VEC_METHODS}")));
             return Ty::ERROR;
         };
         let elem = self.t.tcx.vec_elem(vec_ty).expect("a vector type");

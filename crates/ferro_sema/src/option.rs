@@ -232,19 +232,24 @@ impl Checker<'_> {
                     "no method named `{method}` found for type `{}`",
                     self.ty_name(ty)
                 );
-                let methods = match which {
-                    BuiltinEnum::Option => {
-                        "`is_some`, `is_none`, `unwrap`, `unwrap_or` and `clone`"
-                    }
-                    BuiltinEnum::Result => {
-                        "`is_ok`, `is_err`, `unwrap`, `unwrap_or`, `ok`, `err` and `clone`"
-                    }
+                let names: &[&str] = match which {
+                    BuiltinEnum::Option => &["is_some", "is_none", "unwrap", "unwrap_or", "clone"],
+                    BuiltinEnum::Result => &[
+                        "is_ok",
+                        "is_err",
+                        "unwrap",
+                        "unwrap_or",
+                        "ok",
+                        "err",
+                        "clone",
+                    ],
                 };
-                self.err(
-                    Diagnostic::error("E0225", msg)
-                        .primary(name.span, "method not found")
-                        .hint(format!("{} has {methods}", Generic::of(which).a_value())),
-                );
+                let quoted: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+                let (last, rest) = quoted.split_last().unwrap();
+                let methods = format!("{} and {last}", rest.join(", "));
+                let d = Diagnostic::error("E0225", msg).primary(name.span, "method not found");
+                let d = self.similar_name_hint(d, name.sym, names.iter().copied());
+                self.err(d.hint(format!("{} has {methods}", Generic::of(which).a_value())));
                 return Ty::ERROR;
             }
         };

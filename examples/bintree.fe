@@ -1,8 +1,14 @@
-// A binary search tree of `int`s: an enum that holds itself through
-// boxes. Insertion by value (consuming the tree) and in place (through
-// `&mut`, with `std.mem.replace`); queries through `&Tree`, recursing
-// into the boxes by passing `&Box[Tree]` bindings where `&Tree` is
-// expected; an in-order walk; and a deep `.clone()`.
+// A binary search tree of `int`s: inserts values, asks questions about
+// the tree, walks it in order, and makes a deep copy.
+//
+// Shows a recursive enum whose nodes hold their children in `Box`es,
+// recursion over `&Tree`, `match` on enum variants, updating a tree in
+// place through `&mut` with `std.mem.replace`, and `.clone()`.
+//
+// Run it from the repository root:
+//
+//     ferro run examples/bintree.fe
+
 type Tree enum {
     Leaf
     Node(left: Box[Tree], val: int, right: Box[Tree])
@@ -120,11 +126,9 @@ fn report(name: char, t: &Tree) {
 
 fn main() {
     var t = Tree.Leaf
-    var i = 0
-    while i < 10 {
+    for i in 0..10 {
         // 0, 7, 4, 1, 8, 5, 2, 9, 6, 3
         t = insert(t, (i * 7) % 10)
-        i += 1
     }
     t = insert(t, 4)
     report('t', &t)

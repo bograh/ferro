@@ -6,6 +6,7 @@ mod exhaust;
 mod expr;
 mod for_loop;
 pub mod format;
+mod hints;
 mod option;
 mod own;
 mod pat;

@@ -216,7 +216,8 @@ impl Checker<'_> {
             Some(ty) => ty,
             None => {
                 let msg = format!("cannot find type `{}` in this scope", self.name(sym));
-                self.err(Diagnostic::error("E0204", msg).primary(span, "not found"));
+                let d = Diagnostic::error("E0204", msg).primary(span, "not found");
+                self.err(self.similar_name_hint(d, sym, self.type_names()));
                 Ty::ERROR
             }
         }
@@ -413,7 +414,8 @@ impl Checker<'_> {
                 } else {
                     ("E0204", format!("cannot find type `{name}` in this scope"))
                 };
-                self.err(Diagnostic::error(code, msg).primary(imp.ty.span, ""));
+                let d = Diagnostic::error(code, msg).primary(imp.ty.span, "");
+                self.err(self.similar_name_hint(d, imp.ty.sym, self.type_names()));
                 Ty::ERROR
             }
         };
@@ -576,16 +578,35 @@ impl Checker<'_> {
     /// Checks that a value of type `found` can be used where `expected` is
     /// required, reporting E0202 if not. `Never` and `Error` fit anywhere.
     pub(crate) fn coerce(&mut self, found: Ty, expected: Ty, span: Span) -> bool {
-        if found == expected || matches!(found, Ty::NEVER | Ty::ERROR) || expected == Ty::ERROR {
+        if fits(found, expected) {
             return true;
         }
+        self.mismatch(found, expected, span, None);
+        false
+    }
+
+    /// `coerce` for the expression `e`, with a hint when there is a
+    /// mechanical fix (see `mismatch_hint`).
+    pub(crate) fn coerce_expr(&mut self, e: ExprId, found: Ty, expected: Ty) -> bool {
+        if fits(found, expected) {
+            return true;
+        }
+        let hint = self.mismatch_hint(e, found, expected);
+        self.mismatch(found, expected, self.span(e), hint);
+        false
+    }
+
+    fn mismatch(&mut self, found: Ty, expected: Ty, span: Span, hint: Option<String>) {
         let msg = format!(
             "expected `{}`, found `{}`",
             self.ty_name(expected),
             self.ty_name(found)
         );
-        self.err(Diagnostic::error("E0202", "mismatched types").primary(span, msg));
-        false
+        let d = Diagnostic::error("E0202", "mismatched types").primary(span, msg);
+        self.err(match hint {
+            Some(hint) => d.hint(hint),
+            None => d,
+        });
     }
 
     /// Joins two branch/break types. `Never` and `Error` are absorbed by the
@@ -658,6 +679,12 @@ impl Checker<'_> {
         self.scopes.pop();
         ty
     }
+}
+
+/// Whether a value of type `found` can be used where `expected` is
+/// required: `Never` and `Error` fit anywhere.
+fn fits(found: Ty, expected: Ty) -> bool {
+    found == expected || matches!(found, Ty::NEVER | Ty::ERROR) || expected == Ty::ERROR
 }
 
 /// True for the names of built-in types: the scalars, `String`, `Box`,
@@ -2028,6 +2055,121 @@ fn main() {}",
         assert_eq!(
             h,
             ["`v` is already a `&mut` reference; use `v` itself instead of `&mut v`"]
+        );
+    }
+
+    #[test]
+    fn mismatch_hints() {
+        let with = |body: &str| {
+            hints(&format!(
+                "type P struct {{ x: int }}\nfn look(p: &P) {{}}\nfn grow(p: &mut P) {{}}\nfn wide(n: i64) {{}}\nfn mk() -> P {{ P {{ x: 1 }} }}\nfn main() {{\n{body}\n}}"
+            ))
+        };
+        // A value where a reference is expected: borrow it.
+        assert_eq!(with("let p = P { x: 1 }\nlook(p)"), ["borrow it: `&p`"]);
+        assert_eq!(with("var p = P { x: 1 }\ngrow(p)"), ["borrow it: `&mut p`"]);
+        assert_eq!(with("look(mk())"), ["borrow it with `&`"]);
+        // `&mut p` needs a `p` that may be changed.
+        assert_eq!(
+            with("let p = P { x: 1 }\ngrow(p)"),
+            ["declare `p` with `var`, then borrow it: `&mut p`"]
+        );
+        assert_eq!(
+            hints("fn grow(n: &mut int) {}\nfn f(n: int) { grow(n) }\nfn main() {}"),
+            [
+                "a parameter can't be declared with `var`; copy it into one first: `var n = n`, then borrow it: `&mut n`"
+            ]
+        );
+        assert_eq!(
+            hints("fn grow(n: &mut int) {}\nfn f(r: &(int, int)) { grow(r.0) }\nfn main() {}"),
+            ["give `r` a `&mut` type to modify what it points to"]
+        );
+        // Between numeric types: convert.
+        assert_eq!(
+            with("let a: i32 = 1\nlet b: i64 = a"),
+            ["convert it: `a.as_i64()`"]
+        );
+        assert_eq!(
+            with("let p = (1.5, 2)\nwide(p.0)"),
+            ["convert it: `p.0.as_i64()`"]
+        );
+        assert_eq!(
+            with("let a: u8 = 1\nwide(a + 1)"),
+            ["convert it with `.as_i64()`"]
+        );
+        assert_eq!(
+            with("let a: f32 = 1.0\nlet b: f64 = 2.0\nlet c = b + a"),
+            ["convert it: `a.as_f64()`"]
+        );
+        // An integer literal where a float is expected.
+        assert_eq!(
+            with("let y: f64 = 1"),
+            ["write it as a float literal: `1.0`"]
+        );
+        assert_eq!(
+            with("let y: f32 = -20"),
+            ["write it as a float literal: `-20.0`"]
+        );
+        assert_eq!(
+            with("let y = 2.5\nlet z = y * 2"),
+            ["write it as a float literal: `2.0`"]
+        );
+        // No mechanical fix: no hint.
+        assert!(with("let y: i32 = 1.5").is_empty());
+        assert!(with("let y: bool = 1").is_empty());
+        assert!(with("let y: String = 1").is_empty());
+    }
+
+    #[test]
+    fn similar_name_hints() {
+        let src = |body: &str| {
+            format!(
+                "type Point struct {{ alpha: int }}\ntype Shape enum {{ Circle, Square }}\nimpl Point {{\n fn length(&self) -> int {{ self.alpha }}\n fn origin() -> Point {{ Point {{ alpha: 0 }} }}\n}}\nfn main() {{\nlet count = 1\nlet p = Point {{ alpha: 1 }}\nlet v = vec[1]\nlet s = \"s\"\nlet o = Some(1)\n{body}\n}}"
+            )
+        };
+        let similar = |body: &str| hints(&src(body)).into_iter().next().unwrap_or_default();
+        let exists = |name: &str| format!("a similar name exists: `{name}`");
+        // Variables, functions, types, fields, methods and variants.
+        assert_eq!(similar("let _ = cont + 1"), exists("count"));
+        assert_eq!(similar("printn(\"x\")"), exists("print"));
+        assert_eq!(similar("let _: Pointt = p"), exists("Point"));
+        assert_eq!(similar("let _: Strin = s"), exists("String"));
+        assert_eq!(similar("let _ = Pont { alpha: 1 }"), exists("Point"));
+        assert_eq!(similar("let _ = p.alpah"), exists("alpha"));
+        assert_eq!(similar("let _ = Point { alpah: 1 }"), exists("alpha"));
+        assert_eq!(similar("let Point { alpah } = p"), exists("alpha"));
+        assert_eq!(similar("let _ = p.lenght()"), exists("length"));
+        assert_eq!(similar("let _ = Point.orgin()"), exists("origin"));
+        assert_eq!(similar("let _ = Shape.Circel"), exists("Circle"));
+        assert_eq!(
+            similar("match Shape.Circle { Shape.Circel => {}\n _ => {} }"),
+            exists("Circle")
+        );
+        assert_eq!(similar("v.pusj(2)"), exists("push"));
+        assert_eq!(similar("let _ = s.trm()"), exists("trim"));
+        assert_eq!(similar("let _ = o.unwrp()"), exists("unwrap"));
+        // Too different, or too short to tell.
+        assert_eq!(similar("let _ = total + 1"), "");
+        assert_eq!(similar("let _ = cn + 1"), "");
+    }
+
+    #[test]
+    fn method_named_as_a_field_hints() {
+        let h = hints(
+            "type P struct { x: int }\nimpl P {\n fn area(&self) -> int { 1 }\n fn scale(&mut self, k: int) {}\n}\nfn main() {\nlet p = P { x: 1 }\nlet v = vec[1]\nlet s = \"s\"\nlet a = p.area\nlet b = p.scale\nlet c = v.len\nlet d = s.push_str\nlet e = Some(1).unwrap\nlet o = Some(1)\nlet q = o.unwrap\nlet f = p.clone\nlet n = 1\nlet g = n.as_f64\nlet h = p.as_f64\n}",
+        );
+        assert_eq!(
+            h,
+            [
+                "`area` is a method; call it: `p.area()`",
+                "`scale` is a method; call it: `p.scale(..)`",
+                "`len` is a method; call it: `v.len()`",
+                "`push_str` is a method; call it: `s.push_str(..)`",
+                "`unwrap` is a method; call it with parentheses: `.unwrap()`",
+                "`unwrap` is a method; call it: `o.unwrap()`",
+                "`clone` is a method; call it: `p.clone()`",
+                "`as_f64` is a method; call it: `n.as_f64()`",
+            ]
         );
     }
 

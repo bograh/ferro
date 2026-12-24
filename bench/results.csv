@@ -1,0 +1,3 @@
+date,commit,lines,parse_ms,typecheck_ms,lower_ms,borrowck_ms,drops_ms,total_ms
+2026-12-24T01:53:22Z,b9c6be7+dirty,50124,36.4,105.9,63.0,59.9,76.5,344.8
+2026-12-24T03:04:58Z,5432043,50124,35.6,91.7,67.1,61.0,78.6,336.1

@@ -195,8 +195,10 @@ impl InitState {
 }
 
 /// The span to blame for the effects of a terminator: the call for a call.
-/// Other terminators only read Copy values, so they never report errors
-/// or record moves.
+/// Lowering reads every operand inside a local that can be moved into a
+/// temporary first, with the operand's own span, so a call only blames
+/// itself for arguments it computed. Other terminators only read Copy
+/// locals, so they never report errors or record moves.
 pub fn terminator_span(t: &Terminator) -> Span {
     match t {
         Terminator::Call { span, .. } => *span,

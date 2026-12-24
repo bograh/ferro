@@ -165,7 +165,7 @@ fn main() {
 }
 ```
 
-When the tree is dropped at the end of `main`, every node is freed with it. [`tests/run/bintree.fe`](../../tests/run/bintree.fe) is a longer version of this program.
+When the tree is dropped at the end of `main`, every node is freed with it. [`examples/bintree.fe`](../../examples/bintree.fe) is a longer version of this program.
 
 ## Patterns and boxes
 

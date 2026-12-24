@@ -1,12 +1,14 @@
-// A JSON tokenizer: turns text into a `Vec[Token]`, or an error message
-// that says where the problem is.
+// A JSON tokenizer: splits JSON text into tokens (braces, strings,
+// numbers and so on), or returns an error message that says what went
+// wrong and at which position in the text.
 //
-// Exercises an enum with `String` and `f64` payloads, a struct that holds
-// a `Vec[char]` made by `chars()`, `Result` and `Option` with `?` in the
-// helpers, `match` on chars with ranges and `|`, building strings with
-// `push` and `+`, `parse_float`, `for` loops over the tokens, and the drops
-// of half-built token lists when an error returns early (checked by the
-// sanitizers).
+// Shows an enum whose variants carry data, a struct with methods,
+// `match` on chars with ranges and `|`, `Result` and `Option` with the
+// `?` operator to pass errors up, and building strings piece by piece.
+//
+// Run it from the repository root:
+//
+//     ferro run examples/json_tokenizer.fe
 
 type Token enum {
     LBrace
@@ -27,11 +29,12 @@ type Lexer struct {
     pos: int
 }
 
-// The decimal digits of `n`, which is at least 0.
+// The decimal digits of `n`, which is at least 0. (There is no way to
+// turn an `int` into a `String` yet, so it is done by hand.)
 fn digits(n: int) -> String {
     if n < 10 {
         var s = String.new()
-        s.push((48 + n).as_u8().as_char())
+        s.push((48 + n).as_u8().as_char()) // 48 is the code of '0'
         return s
     }
     digits(n / 10) + digits(n % 10)
@@ -57,7 +60,8 @@ impl Lexer {
         Some(c)
     }
 
-    // `msg` with the column (1-based) of the char at `pos`.
+    // `msg` with the position in the text (1-based, counting chars) of
+    // the char at `pos`. The message calls it a column.
     fn error(&self, msg: String, pos: int) -> String {
         msg + " at column " + digits(pos + 1)
     }
@@ -140,7 +144,7 @@ impl Lexer {
     // The next token, or `None` at the end of the text.
     fn token(&mut self) -> Result[Option[Token], String] {
         while let Some(c) = self.peek() {
-            if c != ' ' && c != '\n' && c != '\t' {
+            if c != ' ' && c != '\n' && c != '\t' && c != '\r' {
                 break
             }
             self.pos += 1
@@ -212,7 +216,7 @@ fn describe(tokens: &Vec[Token]) {
 }
 
 fn main() {
-    let doc = "{\"name\": \"Ferro\", \"version\": 0.1,\n \"tags\": [\"fast\", \"safe\\n\"], \"stable\": false,\n \"parent\": null, \"year\": 2026, \"ratio\": -1.5e3, \"ok\": true}"
+    let doc = "{\"name\": \"Ferro\", \"version\": 0.1,\r\n \"tags\": [\"fast\", \"safe\\n\"], \"stable\": false,\n \"parent\": null, \"year\": 2026, \"ratio\": -1.5e3, \"ok\": true}"
     match tokenize(&doc) {
         Ok(tokens) => {
             println("{:?}", tokens)

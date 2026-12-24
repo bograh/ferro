@@ -1,0 +1,56 @@
+// Shapes: the example program from the Ferro design spec. It adds up the
+// areas of the shapes on a canvas, then parses a few sizes.
+//
+// Shows an enum with data, a struct that owns a `Vec` and a `String`, a
+// method that borrows `&self`, `match` as an expression, and a function
+// that returns a `Result` and passes errors on with `?`.
+//
+// Run it from the repository root:
+//
+//     ferro run examples/shapes.fe
+
+type Shape enum {
+    Circle(r: f64)
+    Rect(w: f64, h: f64)
+}
+
+type Canvas struct {
+    shapes: Vec[Shape]
+    name: String
+}
+
+impl Canvas {
+    fn total_area(&self) -> f64 {
+        var sum = 0.0
+        for s in &self.shapes {
+            sum += match s {
+                Circle(r)  => 3.14159 * r * r
+                Rect(w, h) => w * h
+            }
+        }
+        sum
+    }
+}
+
+// A size: a whole number that isn't negative. If `parse_int` fails, `?`
+// returns its error.
+fn parse_size(s: &String) -> Result[i64, String] {
+    let n = s.parse_int()?
+    if n < 0 { return Err("negative") }
+    Ok(n)
+}
+
+fn main() {
+    let c = Canvas{ shapes: vec[Circle(1.0), Rect(2.0, 3.0)], name: "demo" }
+    println("{}: {}", c.name, c.total_area())
+
+    for text in &vec["3", "-2", "big"] {
+        println("{:?} -> {:?}", *text, parse_size(text))
+    }
+}
+
+// expect:
+// demo: 9.14159
+// "3" -> Ok(3)
+// "-2" -> Err("negative")
+// "big" -> Err("invalid digit found in string")

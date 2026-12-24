@@ -10,6 +10,20 @@ error[E0201]: cannot find value `x` in this scope
   |     ^ not found in this scope
 ```
 
+The `^^^` label points at the problem itself: for a value used after a move, the variable or field where it is used (`c.name` inside `println("{}", c.name)`), not the whole call. Other labels, marked `---`, give context, such as where the value moved.
+
+When there is a mechanical fix, a `hint` line says what to write:
+
+| Problem | Hint |
+|---|---|
+| An unknown variable, function, type, field, method or variant with a similar name in scope (at most two letters added, removed or changed, for names longer than two letters) | ``a similar name exists: `length` `` |
+| A value passed where a reference is expected (E0202) | ``borrow it: `&x` ``, or `` `&mut x` ``. If `x` can't be changed, the hint for `&mut` first says how to fix that: ``declare `x` with `var`, then borrow it: `&mut x` `` |
+| One numeric type where another is expected (E0202) | ``convert it: `a.as_i64()` `` |
+| An integer literal where a float is expected (E0202) | ``write it as a float literal: `1.0` `` |
+| A method named like a field, without parentheses (E0224) | `` `len` is a method; call it: `v.len()` `` |
+
+On a terminal, the output is coloured the way rustc colours it: errors are red and warnings yellow, the `^^^` under the problem takes the same colour, and the line numbers and the `---` under related places are blue. Output piped to a file or another program is plain text; [`--color`](16-the-ferro-tool.md) changes this.
+
 The compiler reports as many independent errors as it can in one run.
 
 Warnings (codes starting with `W`) print the same way, but with `warning[...]`. They don't stop the program from compiling. `ferro run`, `build` and `check` print them to stderr.
