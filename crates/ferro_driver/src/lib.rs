@@ -273,8 +273,7 @@ pub fn build_executable(
     check_output_path(out)?;
     let io = |e: std::io::Error| BuildError::Io(e.to_string());
     let dir = temp_dir("ferro-build").map_err(io)?;
-    let c_path = dir.join("main.c");
-    std::fs::write(&c_path, c).map_err(io)?;
+    std::fs::write(dir.join("main.c"), c).map_err(io)?;
     std::fs::write(dir.join(ferro_runtime::HEADER_NAME), ferro_runtime::HEADER).map_err(io)?;
     std::fs::write(dir.join(ferro_runtime::SOURCE_NAME), ferro_runtime::SOURCE).map_err(io)?;
 
@@ -294,10 +293,14 @@ pub fn build_executable(
     } else {
         cmd.args(["-O0", "-g"]);
     }
-    cmd.arg("-o")
-        .arg(out)
-        .arg(&c_path)
-        .arg(dir.join(ferro_runtime::SOURCE_NAME))
+    // The C compiler runs in `dir` and is given the C files by name: tcc
+    // puts the directory of the file it compiles in front of every
+    // `#line` path, even an absolute one.
+    cmd.current_dir(&dir)
+        .arg("-o")
+        .arg(std::path::absolute(out).map_err(io)?)
+        .arg("main.c")
+        .arg(ferro_runtime::SOURCE_NAME)
         .arg("-lm");
     let result = stage("cc", timings, || cmd.output());
     let _ = std::fs::remove_dir_all(&dir);

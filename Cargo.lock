@@ -19,6 +19,7 @@ dependencies = [
  "ferro_diag",
  "ferro_fir",
  "ferro_sema",
+ "ferro_syntax",
 ]
 
 [[package]]

@@ -143,7 +143,12 @@ fn main() -> ExitCode {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let file = SourceFile::new(name, text);
+    let mut file = SourceFile::new(name, text);
+    // The generated C's `#line` directives name the absolute path, so a
+    // debugger finds the source from any directory.
+    file.path = std::fs::canonicalize(&args.file)
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned());
     let stem = args
         .file
         .file_stem()

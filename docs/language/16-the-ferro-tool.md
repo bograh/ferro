@@ -39,6 +39,19 @@ The generated C always compiles, so if the C compiler rejects it, `ferro` report
 
 The compiler runs on a thread with a large stack, so very deeply nested code, such as a generated sum of thousands of terms, compiles.
 
+### Debugging
+
+Debug builds (the default) pass `-g` to the C compiler, and the generated C has `#line` directives that point each line of a function back at the `.fe` line it came from, by its absolute path. So a debugger shows your Ferro source, not the C:
+
+```
+$ ferro build main.fe
+$ gdb ./main
+(gdb) break main.fe:12
+(gdb) run
+```
+
+Breakpoints, stepping and backtraces use `.fe` lines. So do the stack traces in sanitizer reports. Code that has no `.fe` source, such as the generated helpers for vectors and drops, keeps the lines of the C file itself: with `--emit=c` they are real lines of `<name>.c`. Release builds have no debug information.
+
 ## Exit status
 
 | Status | Meaning |

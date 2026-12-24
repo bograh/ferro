@@ -71,6 +71,7 @@ $ ferro run fib.fe
 | `Vec[T]`, `vec[...]`, indexing with bounds checks, `String.chars`/`split_whitespace` | Implemented |
 | `for` loops over integer ranges, `&v` and `&mut v`; loop-variable borrows | Implemented |
 | `read_line`, `read_file` | Implemented |
+| Debug builds that `gdb` and sanitizers map back to `.fe` lines (`#line`) | Implemented |
 | The `ferro` tool: `run`, `build`, `check`, `--release`, `--emit=c`, `--timings`, `--cc`, `--color` | Implemented |
 | Coloured diagnostics | Implemented |
 | Example programs in `examples/` | Planned (Plan 5) |

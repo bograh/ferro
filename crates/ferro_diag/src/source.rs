@@ -3,6 +3,10 @@
 pub struct SourceFile {
     pub name: String,
     pub text: String,
+    /// The absolute path of the file, when it was read from disk. The
+    /// generated C's `#line` directives name it, so debuggers and
+    /// sanitizers find the source; `name` is used when it is unset.
+    pub path: Option<String>,
     line_starts: Vec<u32>,
 }
 
@@ -18,6 +22,7 @@ impl SourceFile {
         SourceFile {
             name: name.into(),
             text,
+            path: None,
             line_starts,
         }
     }

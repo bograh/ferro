@@ -8,3 +8,6 @@ license.workspace = true
 ferro_diag.workspace = true
 ferro_sema.workspace = true
 ferro_fir.workspace = true
+
+[dev-dependencies]
+ferro_syntax.workspace = true
