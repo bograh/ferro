@@ -6,6 +6,6 @@ mod source;
 mod span;
 
 pub use diagnostic::{Diagnostic, Diagnostics, Label, Severity};
-pub use render::render;
+pub use render::{render, render_color};
 pub use source::SourceFile;
 pub use span::Span;

@@ -10,6 +10,8 @@ error[E0201]: cannot find value `x` in this scope
   |     ^ not found in this scope
 ```
 
+On a terminal, the output is coloured the way rustc colours it: errors are red and warnings yellow, the `^^^` under the problem takes the same colour, and the line numbers and the `---` under related places are blue. Output piped to a file or another program is plain text; [`--color`](16-the-ferro-tool.md) changes this.
+
 The compiler reports as many independent errors as it can in one run.
 
 Warnings (codes starting with `W`) print the same way, but with `warning[...]`. They don't stop the program from compiling. `ferro run`, `build` and `check` print them to stderr.

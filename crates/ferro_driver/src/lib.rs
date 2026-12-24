@@ -134,10 +134,25 @@ pub fn compile_to_c(
     })
 }
 
+/// Render diagnostics as plain text, separated by blank lines.
 pub fn render_diagnostics(diags: &[Diagnostic], file: &SourceFile) -> String {
+    render_all(diags, file, ferro_diag::render)
+}
+
+/// Render diagnostics like [`render_diagnostics`], with ANSI colours for a
+/// terminal.
+pub fn render_diagnostics_color(diags: &[Diagnostic], file: &SourceFile) -> String {
+    render_all(diags, file, ferro_diag::render_color)
+}
+
+fn render_all(
+    diags: &[Diagnostic],
+    file: &SourceFile,
+    render: fn(&Diagnostic, &SourceFile) -> String,
+) -> String {
     diags
         .iter()
-        .map(|d| ferro_diag::render(d, file))
+        .map(|d| render(d, file))
         .collect::<Vec<_>>()
         .join("\n")
 }

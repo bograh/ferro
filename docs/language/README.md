@@ -70,8 +70,10 @@ $ ferro run fib.fe
 | `Vec[T]`, `vec[...]`, indexing with bounds checks, `String.chars`/`split_whitespace` | Implemented |
 | `for` loops over integer ranges, `&v` and `&mut v`; loop-variable borrows | Implemented |
 | `read_line`, `read_file` | Implemented |
-| The `ferro` tool: `run`, `build`, `check`, `--release`, `--emit=c`, `--timings`, `--cc` | Implemented |
-| Example programs in `examples/`, coloured diagnostics, compile-speed benchmark | Planned (Plan 5) |
+| The `ferro` tool: `run`, `build`, `check`, `--release`, `--emit=c`, `--timings`, `--cc`, `--color` | Implemented |
+| Coloured diagnostics | Implemented |
+| Example programs in `examples/` | Planned (Plan 5) |
+| Compile-speed benchmark | Planned (Plan 5) |
 | Traits, generics, closures | Planned (v0.2) |
 | Packages, `ferro test`, `ferro fmt` | Planned (v0.3) |
 | Goroutines and channels | Planned (v0.4) |

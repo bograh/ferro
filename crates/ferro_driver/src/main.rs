@@ -1,9 +1,10 @@
 //! `ferro` command-line interface.
 
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use ferro_diag::SourceFile;
+use ferro_diag::{Diagnostic, Severity, SourceFile};
 use ferro_driver::{BuildError, BuildOptions, Timings};
 
 const USAGE: &str = "\
@@ -19,6 +20,7 @@ options:
   --emit=c       also write the generated C to <name>.c
   --timings      print time spent in each compiler stage
   --cc=<path>    C compiler to use (default: $CC, tcc, cc)
+  --color=<when> colour diagnostics: auto, always or never (default: auto)
   -o <path>      output path for `build` (default: <name>)
 ";
 
@@ -30,6 +32,41 @@ struct Args {
     timings: bool,
     cc: Option<String>,
     out: Option<PathBuf>,
+    color: ColorChoice,
+}
+
+/// When to colour diagnostics, from `--color`.
+#[derive(Clone, Copy)]
+enum ColorChoice {
+    /// Colour when stderr is a terminal and `NO_COLOR` is unset or empty.
+    Auto,
+    Always,
+    Never,
+}
+
+impl ColorChoice {
+    fn parse(value: &str) -> Result<ColorChoice, String> {
+        match value {
+            "auto" => Ok(ColorChoice::Auto),
+            "always" => Ok(ColorChoice::Always),
+            "never" => Ok(ColorChoice::Never),
+            _ => Err(format!(
+                "unknown `--color` value `{value}` (expected auto, always or never)"
+            )),
+        }
+    }
+
+    /// Whether to colour what we print to stderr.
+    fn enabled(self) -> bool {
+        match self {
+            ColorChoice::Always => true,
+            ColorChoice::Never => false,
+            ColorChoice::Auto => {
+                std::io::stderr().is_terminal()
+                    && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+            }
+        }
+    }
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -46,6 +83,7 @@ fn parse_args() -> Result<Args, String> {
         timings: false,
         cc: None,
         out: None,
+        color: ColorChoice::Auto,
     };
     let mut file = None;
     while let Some(a) = it.next() {
@@ -55,6 +93,9 @@ fn parse_args() -> Result<Args, String> {
             "--timings" => args.timings = true,
             "-o" => args.out = Some(it.next().ok_or("`-o` needs a path")?.into()),
             _ if a.starts_with("--cc=") => args.cc = Some(a["--cc=".len()..].to_string()),
+            _ if a.starts_with("--color=") => {
+                args.color = ColorChoice::parse(&a["--color=".len()..])?;
+            }
             _ if a.starts_with('-') => return Err(format!("unknown option `{a}`")),
             _ if file.is_none() => file = Some(PathBuf::from(a)),
             _ => return Err(format!("unexpected argument `{a}`")),
@@ -111,13 +152,14 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &Args, file: &SourceFile, stem: &str, timings: &mut Timings) -> ExitCode {
+    let color = args.color.enabled();
     if args.command == "check" {
         return match ferro_driver::check(file, timings) {
             Ok(fe) => {
-                warn(&fe.warnings, file);
+                warn(&fe.warnings, file, color);
                 ExitCode::SUCCESS
             }
-            Err(diags) => report(&diags, file),
+            Err(diags) => report(&diags, file, color),
         };
     }
     if args.emit_c {
@@ -129,7 +171,7 @@ fn run(args: &Args, file: &SourceFile, stem: &str, timings: &mut Timings) -> Exi
                     return ExitCode::from(1);
                 }
             }
-            Err(diags) => return report(&diags, file),
+            Err(diags) => return report(&diags, file, color),
         }
     }
     let opts = BuildOptions {
@@ -150,14 +192,14 @@ fn run(args: &Args, file: &SourceFile, stem: &str, timings: &mut Timings) -> Exi
     };
     let code = match ferro_driver::build_executable(file, &out, &opts, timings) {
         Ok(warnings) => {
-            warn(&warnings, file);
+            warn(&warnings, file, color);
             if args.command == "run" {
                 execute(&out)
             } else {
                 ExitCode::SUCCESS
             }
         }
-        Err(BuildError::Compile(diags)) => report(&diags, file),
+        Err(BuildError::Compile(diags)) => report(&diags, file, color),
         Err(BuildError::Io(e)) => {
             eprintln!("error: {e}");
             ExitCode::from(1)
@@ -173,12 +215,21 @@ fn run(args: &Args, file: &SourceFile, stem: &str, timings: &mut Timings) -> Exi
     code
 }
 
+/// Renders diagnostics for stderr, coloured if `color`.
+fn render(diags: &[Diagnostic], file: &SourceFile, color: bool) -> String {
+    if color {
+        ferro_driver::render_diagnostics_color(diags, file)
+    } else {
+        ferro_driver::render_diagnostics(diags, file)
+    }
+}
+
 /// Prints warnings from a successful compile to stderr.
-fn warn(warnings: &[ferro_diag::Diagnostic], file: &SourceFile) {
+fn warn(warnings: &[Diagnostic], file: &SourceFile, color: bool) {
     if warnings.is_empty() {
         return;
     }
-    eprint!("{}", ferro_driver::render_diagnostics(warnings, file));
+    eprint!("{}", render(warnings, file, color));
     eprintln!(
         "\nwarning: `{}` generated {} warning(s)",
         file.name,
@@ -186,14 +237,20 @@ fn warn(warnings: &[ferro_diag::Diagnostic], file: &SourceFile) {
     );
 }
 
-fn report(diags: &[ferro_diag::Diagnostic], file: &SourceFile) -> ExitCode {
-    eprint!("{}", ferro_driver::render_diagnostics(diags, file));
+/// Prints a failed compile's diagnostics and summary line to stderr.
+fn report(diags: &[Diagnostic], file: &SourceFile, color: bool) -> ExitCode {
+    eprint!("{}", render(diags, file, color));
     let n = diags
         .iter()
-        .filter(|d| d.severity == ferro_diag::Severity::Error)
+        .filter(|d| d.severity == Severity::Error)
         .count();
+    let error = if color {
+        "\x1b[1;31merror\x1b[0m"
+    } else {
+        "error"
+    };
     eprintln!(
-        "\nerror: could not compile `{}` due to {n} previous error(s)",
+        "\n{error}: could not compile `{}` due to {n} previous error(s)",
         file.name
     );
     ExitCode::from(1)

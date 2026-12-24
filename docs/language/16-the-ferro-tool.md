@@ -21,6 +21,9 @@ All three commands print warnings to stderr. Warnings don't change the exit stat
 | `--emit=c` | Also write the generated C to `<name>.c` in the current directory, for curiosity or debugging. |
 | `--timings` | Print the time spent in each compiler stage to stderr. |
 | `--cc=<path>` | The C compiler to use. The default is `$CC`, then `tcc` (debug builds only, when installed), then `cc`. |
+| `--color=<when>` | When to colour errors and warnings: `auto` (the default), `always` or `never`. |
+
+With `--color=auto`, `ferro` colours its diagnostics only when stderr is a terminal, so output piped to a file or another program stays plain. It also respects the [`NO_COLOR`](https://no-color.org) convention: if the `NO_COLOR` environment variable is set to anything but the empty string, `auto` prints no colour. `--color=always` colours even then.
 
 ## How it compiles
 
