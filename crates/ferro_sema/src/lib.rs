@@ -7,6 +7,7 @@ mod expr;
 mod for_loop;
 pub mod format;
 mod hints;
+mod method;
 mod option;
 mod own;
 mod pat;
