@@ -1,0 +1,13 @@
+// Calls that would need a copy of a function for ever deeper `Rc`s.
+fn f[T](x: T) { f(Rc.new(x)) } // error: E0242 @ 2
+fn g[T](x: Rc[T]) { g(Rc.new(x)) } // error: E0242 @ 3
+fn there[T](x: Rc[T]) { back(x) } // error: E0242 @ 4
+fn back[T](x: T) { there(Rc.new(x)) }
+type Cell[T] struct { v: T }
+impl[T] Cell[T] {
+    fn wrap(self) { Cell { v: Rc.new(self) }.wrap() } // error: E0242 @ 8
+}
+// These end.
+fn down[T](x: &Rc[T], n: int) { if n > 0 { down(&x.clone(), n - 1) } }
+fn swap[A, B](x: Rc[A], y: Rc[B]) { swap(y, x) }
+fn main() {}

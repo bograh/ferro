@@ -1,0 +1,29 @@
+// A generic type of the program called `Rc`, which wins over the built-in
+// one everywhere: in signatures, calls, literals, patterns and brackets.
+type Rc[T] struct { v: T, others: Vec[Rc[T]] }
+
+impl[T] Rc[T] {
+    fn new(v: T) -> Rc[T] { Rc { v, others: vec[] } }
+    fn count(&self) -> int { self.others.len() }
+    fn set(&mut self, v: T) { self.v = v }
+}
+
+fn wrap[T](x: T) -> Rc[T] { Rc.new(x) }
+
+fn unwrap[T](r: Rc[T]) -> T {
+    let Rc { v, .. } = r
+    v
+}
+
+fn main() {
+    var r: Rc[String] = Rc.new("a")
+    r.others.push(wrap("b"))
+    r.set("c")
+    r.v.push('!')
+    println("{:?} {} {}", r, r.count(), Rc[int].new(1).v)
+    println("{} {:?}", unwrap(r), wrap(wrap(())).clone())
+}
+
+// expect:
+// Rc { v: "c!", others: [Rc { v: "b", others: [] }] } 1 1
+// c! Rc { v: Rc { v: (), others: [] }, others: [] }
