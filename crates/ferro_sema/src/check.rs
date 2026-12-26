@@ -880,8 +880,8 @@ impl Generic {
     }
 
     /// Whether a program can't have a type or a type parameter of its own
-    /// with this name. Programs from before `Rc` existed may have one called `Rc`, so it
-    /// gives way (see `Checker::generic_named`).
+    /// with this name. Programs from before `Rc` existed may have one
+    /// called `Rc`, so it gives way (see `Checker::generic_named`).
     pub(crate) fn is_reserved(self) -> bool {
         match self {
             Generic::Box | Generic::Vec | Generic::Option | Generic::Result => true,
