@@ -14,7 +14,7 @@ This chapter covers moves, `.clone()`, references, the aliasing rules, `std.mem.
 Some values are *copied* when you assign or pass them, and the rest are *moved*:
 
 - **Copied:** integers, floats, `bool`, `char`, `()`, references, and tuples made only of these.
-- **Moved:** structs, enums (even ones with no data), boxes, `Rc`s, strings, vectors, and tuples that hold any of these.
+- **Moved:** structs, enums (even ones with no data), boxes, `Rc`s, strings, vectors, and tuples that hold any of these. In [generic code](19-generics.md#bounds), a `T` is moved too, unless it has the bound `Copy`.
 
 After a value has moved, the variable it came from can't be used any more. Using it is E0301:
 
@@ -137,7 +137,7 @@ match st {
 
 ## `.clone()`
 
-Every value has a `.clone()` method that returns a copy of it. It borrows its receiver, so the original stays usable:
+Every value has a `.clone()` method that returns a copy of it. (In [generic code](19-generics.md#bounds), a `T` needs the bound `Clone`.) It borrows its receiver, so the original stays usable:
 
 ```ferro
 let a = Point { x: 1, y: 2 }
@@ -321,7 +321,7 @@ A `&` or `&mut` expression can only appear in three positions:
 - as the value matched by `match`, `if let` or `while let`;
 - as what a `for` loop iterates over: `for x in &v`.
 
-Anywhere else, such as `let r = &x`, `(1, &x)` or `(&x).method()`, it is E0310. A `let` or `var` variable can't hold a reference either, even one that came from a parameter (`let q = p`), and neither can a tuple.
+Anywhere else, such as `let r = &x`, `(1, &x)` or `(&x).method()`, it is E0310. A `let` or `var` variable can't hold a reference either, even one that came from a parameter (`let q = p`), and neither can a tuple. A reference can't stand for a type parameter either: see [Generics](19-generics.md#no-references-as-type-arguments).
 
 Parameters, the variables bound by `match`, `if let` and `while let` patterns, and the variables of `for` loops over vectors are the only variables that hold references.
 

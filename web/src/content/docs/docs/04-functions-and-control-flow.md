@@ -20,6 +20,7 @@ fn greet(times: int) {          // no `->`: returns ()
 - Parameter types and the return type are always written out; types are inferred only inside function bodies.
 - The body's final expression is the return value. `return expr` returns early.
 - Functions may be declared in any order and may call each other recursively.
+- A function can take type parameters, as in `fn last[T](v: Vec[T]) -> Option[T]`: see [Generics](19-generics.md).
 - Every program needs `fn main()`, with no parameters and no return type.
 - Functions are not values yet: you can call `f(1)` but not store `f` in a variable (*planned*).
 

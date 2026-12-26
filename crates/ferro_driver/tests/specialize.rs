@@ -216,7 +216,7 @@ impl Generalize<'_> {
             }
             self.tcx.set_template_kind(self.templates[&ty], kind);
         }
-        assert!(self.tcx.finish_decls().is_empty());
+        assert!(self.tcx.finish_decls().fields.is_empty());
     }
 
     /// `ty` with `param` in place of the stand-in.
@@ -406,7 +406,7 @@ fn generic_c(body: &str, stand_in: &str, bounds: &[Bound], args: &[Arg]) -> Stri
     assert_eq!(diags.iter().count(), 0, "{:?}", diags.into_vec());
     assert!(fir.has_generics());
     validate(&fir).unwrap();
-    let fir = mono::specialize(fir);
+    let fir = mono::specialize(fir).unwrap();
     assert!(!fir.has_generics());
     validate(&fir).unwrap();
     let file = SourceFile::new("t.fe", src);

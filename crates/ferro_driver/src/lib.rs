@@ -91,9 +91,10 @@ pub struct Frontend {
 }
 
 /// Parse, type-check, lower to FIR, borrow-check and look for functions
-/// that need endlessly many copies: every check that can reject a program.
-/// Generic functions are checked once, as they are written. Returns all diagnostics, warnings included, if any
-/// error was reported.
+/// that need endlessly many copies: every check that can reject a program,
+/// but for one. Generic functions are checked once, as they are written, so
+/// only `compile_to_c` finds out if they need too many copies. Returns all
+/// diagnostics, warnings included, if any error was reported.
 pub fn check(file: &SourceFile, timings: &mut Timings) -> Result<Frontend, Vec<Diagnostic>> {
     on_compiler_stack(|| check_here(file, timings))
 }
@@ -158,6 +159,14 @@ pub fn compile_to_c(
     let fir = stage("specialize", timings, || {
         ferro_fir::mono::specialize(fe.fir)
     });
+    let fir = match fir {
+        Ok(fir) => fir,
+        Err(d) => {
+            let mut diags = fe.warnings;
+            diags.push(*d);
+            return Err(diags);
+        }
+    };
     if generic {
         validate(&fir, timings);
     }

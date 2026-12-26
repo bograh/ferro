@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generates a large, realistic Ferro program for the compile-speed benchmark.
 
-    python3 bench/gen.py [--lines N] [-o PATH]
+    python3 bench/gen.py [--lines N] [--generics] [-o PATH]
 
 The program is built from modules of 100 to 150 lines each, repeated with
 numbered names (`Item7`, `run_7`) until it has at least N lines (default
@@ -10,6 +10,10 @@ its own constants, so no two modules are identical. Together they use
 structs with methods, enums with data and `match`, `Vec` and `String`
 operations, `Option` and `Result` with `?`, `for`, `while` and `loop`,
 `&` and `&mut` parameters, `Box`, and moves with `.clone()`.
+
+`--generics` adds a fifth kind, with generic types and functions that are
+used with several types each. It is off by default, so that the timings of
+the default program can be compared with those of earlier versions.
 
 `main` calls every module's `run_N` and prints one checksum. The output
 is deterministic: the same arguments always give the same file, and the
@@ -574,6 +578,146 @@ fn run_$k() -> int {
 }
 """)
 
+# Generic code: a map and a tree with bounds on their `impl` blocks, and
+# functions, each used with numbers, strings, tuples and vectors.
+GENERIC = Template("""\
+// Module $k: a generic map and a generic search tree.
+
+type Entry$k[K, V] struct {
+    key: K
+    value: V
+}
+
+type Map$k[K, V] struct {
+    entries: Vec[Entry$k[K, V]]
+    misses: int
+}
+
+impl[K, V] Map$k[K, V] {
+    fn new() -> Self {
+        Self { entries: vec[], misses: 0 }
+    }
+
+    fn len(&self) -> int {
+        self.entries.len()
+    }
+}
+
+impl[K: Eq, V: Clone] Map$k[K, V] {
+    fn find(&self, key: &K) -> Option[int] {
+        for i in 0..self.entries.len() {
+            if self.entries[i].key == *key {
+                return Some(i)
+            }
+        }
+        None
+    }
+
+    // Returns the value that `value` replaces.
+    fn insert(&mut self, key: K, value: V) -> Option[V] {
+        match self.find(&key) {
+            Some(i) => Some(std.mem.replace(&mut self.entries[i].value, value)),
+            None => {
+                self.entries.push(Entry$k { key, value })
+                None
+            }
+        }
+    }
+
+    fn get(&mut self, key: &K) -> Option[V] {
+        if let Some(i) = self.find(key) {
+            return Some(self.entries[i].value.clone())
+        }
+        self.misses += 1
+        None
+    }
+
+    fn get_or(&mut self, key: &K, other: V) -> V {
+        self.get(key).unwrap_or(other)
+    }
+}
+
+type Tree$k[T] enum {
+    Leaf
+    Node(left: Box[Tree$k[T]], value: T, right: Box[Tree$k[T]])
+}
+
+impl[T: Ord] Tree$k[T] {
+    fn insert(self, x: T) -> Self {
+        match self {
+            Leaf => Node(Box.new(Leaf), x, Box.new(Leaf)),
+            Node(l, y, r) => {
+                if x < y {
+                    Node(Box.new(Box.into_inner(l).insert(x)), y, r)
+                } else {
+                    Node(l, y, Box.new(Box.into_inner(r).insert(x)))
+                }
+            }
+        }
+    }
+
+    // Moves the values out, in order.
+    fn drain(self, out: &mut Vec[T]) {
+        if let Node(l, x, r) = self {
+            Box.into_inner(l).drain(out)
+            out.push(x)
+            Box.into_inner(r).drain(out)
+        }
+    }
+}
+
+fn sorted$k[T: Ord](values: Vec[T]) -> Vec[T] {
+    var values = values
+    var tree = Tree$k[T].Leaf
+    while let Some(v) = values.pop() {
+        tree = tree.insert(v)
+    }
+    var out: Vec[T] = vec[]
+    tree.drain(&mut out)
+    out
+}
+
+fn largest$k[T: Ord + Copy](values: &Vec[T], start: T) -> T {
+    var best = start
+    for v in values {
+        if *v > best {
+            best = *v
+        }
+    }
+    best
+}
+
+fn pair$k[A, B: Clone](a: A, b: &B) -> (A, B) {
+    (a, b.clone())
+}
+
+fn run_$k() -> int {
+    var counts: Map$k[String, int] = Map$k.new()
+    for w in &"$w1 $w2 $w1 $w3 $w4 $w1".split_whitespace() {
+        let n = counts.get_or(w, $a)
+        counts.insert(w.clone(), n * $b % $m);
+    }
+    var check = counts.len() + counts.misses + counts.get_or(&"$w1", 0)
+
+    var lists = Map$k[int, Vec[String]].new()
+    for i in 0..$n {
+        if let Some(old) = lists.insert(i % 3, vec["$w2", "$w3"]) {
+            check += old.len()
+        }
+    }
+
+    let numbers = sorted$k(vec[$c, $d, $e, $f, $g])
+    for i in 0..numbers.len() {
+        check += numbers[i] * (i + 1)
+    }
+    let letters = sorted$k("$w4".chars())
+    check += largest$k(&letters, 'a').as_int() + largest$k(&numbers, $h)
+    let (name, both) = pair$k("$w2", &pair$k($i, &$j))
+    check += name.len() + both.0 + both.1
+    check
+}
+""")
+
 KINDS = [INVENTORY, EXPR, BANK, WORDS]
 
 WORDS_POOL = [
@@ -586,7 +730,7 @@ WORDS_POOL = [
 MODULUS = 1_000_000_007
 
 
-def module(k: int, rng: random.Random) -> str:
+def module(k: int, rng: random.Random, kinds: list[Template]) -> str:
     """The source of module `k`, with constants drawn from `rng`."""
     words = rng.sample(WORDS_POOL, 4)
     values = {
@@ -608,7 +752,7 @@ def module(k: int, rng: random.Random) -> str:
         "w3": words[2],
         "w4": words[3],
     }
-    return KINDS[k % len(KINDS)].substitute(values)
+    return kinds[k % len(kinds)].substitute(values)
 
 
 def main_fn(count: int) -> str:
@@ -620,8 +764,9 @@ def main_fn(count: int) -> str:
     return "\n".join(lines) + "\n"
 
 
-def generate(target: int) -> str:
+def generate(target: int, generics: bool = False) -> str:
     """A program with at least `target` lines (and at least one module)."""
+    kinds = KINDS + [GENERIC] if generics else KINDS
     rng = random.Random(SEED)
     header = (
         "// Generated by bench/gen.py: a benchmark program for `ferro check`.\n"
@@ -631,7 +776,7 @@ def generate(target: int) -> str:
     lines = header.count("\n")
     count = 0
     while count == 0 or lines + count + 4 < target:
-        text = "\n" + module(count, rng)
+        text = "\n" + module(count, rng, kinds)
         parts.append(text)
         lines += text.count("\n")
         count += 1
@@ -643,12 +788,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--lines", type=int, default=DEFAULT_LINES,
                         help=f"minimum number of lines (default {DEFAULT_LINES})")
+    parser.add_argument("--generics", action="store_true",
+                        help="add modules with generic types and functions")
     parser.add_argument("-o", dest="out", type=Path, default=DEFAULT_OUT,
                         help="output path (default bench/out/big.fe)")
     args = parser.parse_args()
     if args.lines < 1:
         parser.error("--lines must be at least 1")
-    text = generate(args.lines)
+    text = generate(args.lines, args.generics)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(text)
     print(f"wrote {args.out} ({text.count(chr(10))} lines)", file=sys.stderr)

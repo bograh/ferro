@@ -211,4 +211,4 @@ println("{} {}", a, c)         // 7 8
 
 ## Type arguments
 
-`Box`, [`Rc`](18-rc.md), [`Option` and `Result`](12-option-and-result.md) and [`Vec`](14-vectors.md) are the only types that take type arguments today. `Box` without one, `Box[A, B]`, or type arguments on any other type, such as `Point[int]`, is E0236. A box can't hold a reference (E0310), because references can't be stored. Generic types of your own are *planned* for v0.2.
+`Box` takes exactly one type argument. `Box` without one and `Box[A, B]` are E0236, and so are type arguments on a type that takes none, such as `Point[int]`. A box can't hold a reference (E0310), because references can't be stored. Types of your own can take type arguments too: see [Generics](19-generics.md).

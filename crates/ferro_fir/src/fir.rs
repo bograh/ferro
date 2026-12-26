@@ -348,6 +348,8 @@ impl FirFn {
 /// The type reached by applying `p` to a value of type `ty`, if valid.
 pub fn project_ty(tcx: &TyCtx, ty: Ty, p: Proj) -> Option<Ty> {
     match (tcx.kind(ty), p) {
+        // `*panic("..")`: there is never a value to take a part of.
+        (TyKind::Never, _) => Some(ty),
         (TyKind::Tuple(elems), Proj::Field(i)) => elems.get(i as usize).copied(),
         (TyKind::Adt(id), Proj::Field(i)) => tcx.adt(*id).fields().get(i as usize).map(|f| f.ty),
         (TyKind::Ref(_, inner) | TyKind::Box(inner) | TyKind::Rc(inner), Proj::Deref) => {

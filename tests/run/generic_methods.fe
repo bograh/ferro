@@ -14,6 +14,11 @@ impl[T] Cell[T] {
         Cell { value }
     }
 
+    // Calls a function of the same block for a larger type.
+    fn wrap(self) -> Cell[Vec[Cell[T]]] {
+        Cell.from(vec[self], "wrapped")
+    }
+
     fn put[U](&mut self, value: T, tag: U) -> (T, U) {
         (std.mem.replace(&mut self.value, value), tag)
     }
@@ -48,7 +53,7 @@ fn main() {
     var d = Cell.from("text", vec[1, 2])
     println("{:?}", d.put("new", ()))
     println("{:?}", d.put("newer", 'c'))
-    println("{}", d.take())
+    println("{:?}", d.wrap().wrap())
 
     let (log, x) = Log.make(vec["v"])
     var log = log
@@ -67,7 +72,9 @@ fn mut_id[T](x: T) -> T {
 // dropping [1, 2]
 // ("text", ())
 // ("new", 'c')
-// newer
+// dropping "wrapped"
+// dropping "wrapped"
+// Cell { value: [Cell { value: [Cell { value: "newer" }] }] }
 // ["v"]
 // ["v"] 1
 // true false

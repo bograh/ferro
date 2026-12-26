@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
-use ferro_diag::Span;
+use ferro_diag::{Diagnostic, Span};
 use ferro_syntax::Symbol;
 
 use crate::endless::EndlessField;
@@ -382,6 +382,13 @@ struct TyInfo {
     needs_drop: Cell<Option<bool>>,
 }
 
+/// How many instances of templates a program may have. Type arguments can
+/// multiply: a chain of 30 types that each mention the next one with two
+/// different arguments has a billion instances. Real programs have some
+/// thousands. `finish_decls` has a lower limit for each declaration. (The
+/// unit tests, in debug builds, make do with fewer.)
+const MAX_INSTANCES: usize = if cfg!(test) { 20_000 } else { 200_000 };
+
 /// Type names longer than this many bytes are shortened in messages.
 const MAX_NAME: usize = 200;
 
@@ -400,6 +407,8 @@ pub struct TyCtx {
     unfilled: Vec<AdtId>,
     /// While this is set, `instance` leaves new instances unfilled.
     defer: bool,
+    /// Whether there were more than `MAX_INSTANCES`.
+    too_many: bool,
     /// Whether some type has a cached `needs_drop`.
     drops_cached: Cell<bool>,
 }
@@ -421,6 +430,7 @@ impl TyCtx {
             instances: HashMap::new(),
             unfilled: vec![],
             defer: false,
+            too_many: false,
             drops_cached: Cell::new(false),
         };
         for it in IntTy::ALL {
@@ -601,6 +611,12 @@ impl TyCtx {
         self.defer = true;
     }
 
+    /// Replaces the types of all fields of `t` by `Ty::ERROR`.
+    pub(crate) fn forget_fields(&mut self, t: TemplateId) {
+        let kind = &mut self.templates[t.0 as usize].kind;
+        kind.for_each_field(|f| f.ty = Ty::ERROR);
+    }
+
     /// Replaces the type of a field that would never end by `Ty::ERROR`.
     pub(crate) fn forget_field_ty(&mut self, f: &EndlessField) {
         let fields = match (&mut self.templates[f.template.0 as usize].kind, f.variant) {
@@ -659,14 +675,85 @@ impl TyCtx {
     /// instances, which are filled in here too, not by recursion, so a
     /// long chain of types doesn't overflow the stack.
     fn fill_instances(&mut self) {
-        while let Some(id) = self.unfilled.pop() {
-            let (t, args) = self.adt(id).generic.clone().expect("an instance");
-            let def = self.template(t);
-            let mut kind = def.kind.clone();
-            let map = def.params.iter().copied().zip(args).collect();
-            kind.for_each_field(|f| f.ty = self.subst(f.ty, &map));
+        self.fill_while(|_| true);
+    }
+
+    /// Fills in instances until none are left or there are `max` of them.
+    /// Returns whether none are left.
+    pub(crate) fn fill_up_to(&mut self, max: usize) -> bool {
+        self.fill_while(|tcx| tcx.instances.len() < max);
+        self.unfilled.is_empty()
+    }
+
+    fn fill_while(&mut self, go_on: impl Fn(&TyCtx) -> bool) {
+        while go_on(self)
+            && let Some(id) = self.unfilled.pop()
+        {
+            self.fill(id);
+        }
+    }
+
+    /// Gives the instance `id` its fields, if it has none yet. Gives up on
+    /// it if there are too many already.
+    pub(crate) fn fill(&mut self, id: AdtId) {
+        if self.instances.len() > MAX_INSTANCES {
+            self.too_many = true;
+            return self.give_up_on(id);
+        }
+        let Some((mut kind, args)) = self.missing_fields(id) else {
+            return;
+        };
+        let (t, _) = self.adt(id).generic.as_ref().expect("an instance");
+        let map = self.template(*t).params.iter().copied().zip(args).collect();
+        kind.for_each_field(|f| f.ty = self.subst(f.ty, &map));
+        self.adts[id.0 as usize].kind = kind;
+    }
+
+    /// Gives the instance `id`, if it has no fields yet, fields of type
+    /// `Ty::ERROR`, which need no other instances and cause no errors.
+    pub(crate) fn give_up_on(&mut self, id: AdtId) {
+        if let Some((mut kind, _)) = self.missing_fields(id) {
+            kind.for_each_field(|f| f.ty = Ty::ERROR);
             self.adts[id.0 as usize].kind = kind;
         }
+    }
+
+    /// The fields as the template declares them, and the type arguments, if
+    /// `id` is an instance that isn't filled in.
+    fn missing_fields(&self, id: AdtId) -> Option<(AdtKind, Vec<Ty>)> {
+        let def = self.adt(id);
+        let (t, args) = def.generic.as_ref()?;
+        let missing = match &def.kind {
+            AdtKind::Struct(fields) => fields.is_empty(),
+            AdtKind::Enum(variants) => variants.is_empty(),
+        };
+        missing.then(|| (self.template(*t).kind.clone(), args.clone()))
+    }
+
+    /// E0242 if the program needs too many instances of its templates. The
+    /// types made after that point are useless.
+    pub fn too_many_types(&self) -> Option<Diagnostic> {
+        if !self.too_many {
+            return None;
+        }
+        let mut count = vec![0; self.templates.len()];
+        for (t, _) in self.instances.keys() {
+            count[t.0 as usize] += 1;
+        }
+        // The program's own type with the most instances, the first of
+        // them if there are several.
+        let own = self.templates.iter().zip(count);
+        let (most, _) = own
+            .rev()
+            .filter(|(t, _)| t.builtin.is_none())
+            .max_by_key(|(_, n)| *n)
+            .expect("the built-in types don't multiply");
+        let msg = format!("the program needs more than {MAX_INSTANCES} types");
+        Some(
+            Diagnostic::error("E0242", msg)
+                .primary(most.span, format!("most of them are made from `{}`", most.name))
+                .note("a generic type becomes a type of its own for each combination of type arguments"),
+        )
     }
 
     /// The template applied to its own parameters: `Stack[T]`, which is
@@ -1525,7 +1612,7 @@ mod tests {
         // An answer from before the fields are known is forgotten.
         assert!(!tcx.needs_drop(ints));
         tcx.set_template_kind(tree, kind);
-        assert!(tcx.finish_decls().is_empty());
+        assert!(tcx.finish_decls().fields.is_empty());
         assert!(tcx.needs_drop(ints));
         assert_eq!(field_tys(&tcx, own), [boxed, tt]);
         let box_ints = tcx.intern(TyKind::Box(ints));
@@ -1560,7 +1647,7 @@ mod tests {
         let bax = tcx.intern(TyKind::Box(ax));
         let oax = tcx.option(bax);
         tcx.set_template_kind(b, AdtKind::Struct(vec![field("a", oax), field("y", yt)]));
-        assert!(tcx.finish_decls().is_empty());
+        assert!(tcx.finish_decls().fields.is_empty());
 
         let a_str = tcx.instance(a, vec![Ty::STRING]);
         let vec_b = field_tys(&tcx, a_str)[1];
@@ -1588,7 +1675,7 @@ mod tests {
             let kind = AdtKind::Struct(vec![field("x", boxed)]);
             last = Some(template(&mut tcx, &format!("T{i}"), &[t], kind));
         }
-        assert!(tcx.finish_decls().is_empty());
+        assert!(tcx.finish_decls().fields.is_empty());
         let ty = tcx.instance(last.unwrap(), vec![Ty::I64]);
         assert!(tcx.needs_drop(ty) && !tcx.contains_itself(ty));
     }
