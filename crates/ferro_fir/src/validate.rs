@@ -350,11 +350,14 @@ impl Validator<'_> {
             Rvalue::Binary(op, a, b) => {
                 let (ta, tb) = (self.operand_ty(a)?, self.operand_ty(b)?);
                 if matches!(op, BinOp::Shl | BinOp::Shr) {
-                    if !self.m.tcx.is_int(ta) || !self.m.tcx.is_int(tb) {
+                    let int = |ty| ty == Ty::NEVER || self.m.tcx.is_int(ty);
+                    if !int(ta) || !int(tb) {
                         return Err("shift operands must be integers".into());
                     }
                     return Ok(ta);
                 }
+                // After a left operand of type `!`, the rest never runs.
+                let ta = if ta == Ty::NEVER { tb } else { ta };
                 self.expect_ty("right operand", tb, ta)?;
                 // Values that must be dropped are read where they are.
                 // Specialized code also reads others so.
