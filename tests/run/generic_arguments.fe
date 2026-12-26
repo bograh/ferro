@@ -28,6 +28,11 @@ fn main() {
     println("{} {}", or(None, 3), or(Some("a"), "b"))
     println("{:?}", list(1.5, 2.0, 0.5))
 
+    // A variable of the operand itself has a type too.
+    let y: Option[u8] = Some(4)
+    println("{:?}", list(1, match y { Some(n) => n, None => 0 }, { let z = x.as_u8()
+        z }))
+
     // The expected type.
     let a: Option[char] = none()
     let b: Pair[u8, Vec[i8]] = both(1, vec[2, 3])
@@ -55,6 +60,7 @@ fn main() {
 // [[], ["a"], []]
 // 3 a
 // [1.5, 2.0, 0.5]
+// [1, 4, 7]
 // None Pair { a: 1, b: [2, 3] } Yes(0.5) No
 // [None, Some(1), None]
 // "text"

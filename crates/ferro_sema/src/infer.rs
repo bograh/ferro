@@ -23,7 +23,7 @@ use ferro_syntax::ast::*;
 
 use crate::check::Checker;
 use crate::generics::{ArgFault, TypeRef};
-use crate::{FnId, ParamId, Res, Ty, TyKind};
+use crate::{BuiltinEnum, FnId, ParamId, Res, Ty, TyKind};
 
 /// The use of a generic item whose type arguments are worked out.
 pub(crate) struct Site {
@@ -382,12 +382,20 @@ impl Checker<'_> {
                 | BinOp::BitOr
                 | BinOp::BitXor => self.needs(*a).min(self.needs(*b)),
             },
-            // A name that isn't a variable can be a variant without
-            // fields.
-            ExprKind::Name(sym) => match self.lookup(*sym) {
-                Some(_) => Needs::Nothing,
-                None => Needs::Hint,
-            },
+            // A name that isn't found can be a variant without fields.
+            // Otherwise it is a variable declared inside the operand: the
+            // `x` of `match o { Some(x) => x, None => 0 }`.
+            ExprKind::Name(sym) => {
+                let found = self.lookup(*sym).is_some();
+                if !found
+                    && (BuiltinEnum::of_variant(*sym).is_some()
+                        || self.find_variant(*sym).is_some())
+                {
+                    Needs::Hint
+                } else {
+                    Needs::Nothing
+                }
+            }
             ExprKind::Tuple(elems) => {
                 let needs = elems.iter().map(|e| self.needs(*e));
                 needs.max().unwrap_or(Needs::Nothing)
