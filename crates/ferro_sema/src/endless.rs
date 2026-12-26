@@ -28,11 +28,12 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{AdtId, AdtKind, ParamId, TemplateId, Ty, TyCtx, TyKind};
 
-/// A use of the parameter `from` in the type argument for `to`.
+/// A use of the parameter `from` in the type argument for `to`. The caller
+/// numbers the parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParamEdge {
-    pub from: ParamId,
-    pub to: ParamId,
+    pub from: u32,
+    pub to: u32,
     /// The argument is larger than the parameter: `Vec[T]`, not `T`.
     pub grows: bool,
 }
@@ -71,9 +72,9 @@ pub fn endless_edges(edges: &[ParamEdge]) -> Vec<usize> {
 
 /// Puts the parameters into groups: two are in the same group if each can
 /// be reached from the other. (Kosaraju's algorithm, without recursion.)
-fn cycle_groups(edges: &[ParamEdge]) -> HashMap<ParamId, usize> {
-    let mut next: HashMap<ParamId, Vec<ParamId>> = HashMap::new();
-    let mut prev: HashMap<ParamId, Vec<ParamId>> = HashMap::new();
+fn cycle_groups(edges: &[ParamEdge]) -> HashMap<u32, usize> {
+    let mut next: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut prev: HashMap<u32, Vec<u32>> = HashMap::new();
     for e in edges {
         next.entry(e.from).or_default().push(e.to);
         prev.entry(e.to).or_default().push(e.from);
@@ -254,22 +255,28 @@ impl TyCtx {
             if let TyKind::Adt(id) = self.kind(part)
                 && let Some((t, args)) = &self.adt(*id).generic
             {
-                self.add_param_edges(&self.template(*t).params, args, edges);
-            }
-        }
-    }
-
-    /// Adds the edges of one use of a generic item with the parameters
-    /// `params` and the type arguments `args`.
-    pub fn add_param_edges(&self, params: &[ParamId], args: &[Ty], edges: &mut Vec<ParamEdge>) {
-        for (&to, &arg) in params.iter().zip(args) {
-            for part in self.parts_with_params(arg) {
-                if let TyKind::Param(from) = *self.kind(part) {
-                    let grows = part != arg;
+                let params = &self.template(*t).params;
+                for (from, i, grows) in self.param_uses(args) {
+                    let (from, to) = (from.0, params[i].0);
                     edges.push(ParamEdge { from, to, grows });
                 }
             }
         }
+    }
+
+    /// Each use of a parameter in the type arguments `args`: the parameter,
+    /// the index of the argument, and whether the argument is larger than
+    /// the parameter.
+    pub fn param_uses(&self, args: &[Ty]) -> Vec<(ParamId, usize, bool)> {
+        let mut uses = vec![];
+        for (i, &arg) in args.iter().enumerate() {
+            for part in self.parts_with_params(arg) {
+                if let TyKind::Param(p) = *self.kind(part) {
+                    uses.push((p, i, part != arg));
+                }
+            }
+        }
+        uses
     }
 
     /// True if a value of the declared type `ty` contains, by value, a value
@@ -333,11 +340,7 @@ mod tests {
     use crate::{AdtDef, AdtTemplate, FieldDef, ParamDef, VariantDef};
 
     fn edge(from: u32, to: u32, grows: bool) -> ParamEdge {
-        ParamEdge {
-            from: ParamId(from),
-            to: ParamId(to),
-            grows,
-        }
+        ParamEdge { from, to, grows }
     }
 
     #[test]
