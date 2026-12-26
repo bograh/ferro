@@ -63,4 +63,5 @@ Callee::Rc(RcFn)               // the types come from the arguments and the dest
 
 - 131 programs of the attack round: 40 are accepted and run clean under ASan, UBSan and leak detection with gcc and clang, and print the same in release builds; the others are rejected by the checker. Taking the count's increment or the final free out of the generated C makes the sanitizers fail, so the round would have noticed either.
 - `==`, `<` and the other operators don't work on two `Rc`s, because they don't work on two boxes: compare `*a == *b`.
-- `Rc.new(r)` with a reference `r` is E0310. `Box.new(r)` is accepted, and with a `match` on the box that allows a use after free; that was so before this plan and is still open.
+- `Rc.new(r)` with a reference `r` is E0310, and since the merge with generics so is `Box.new(r)`.
+- In generic code, `Rc[T]` is `Clone` for every `T`, and arguments of type `Rc[T]` and `&Rc[T]` say what `T` is. A type or a type parameter of the program called `Rc` hides the built-in one where it is in scope. `f(Rc.new(x))` inside `f` and a type that holds itself in ever deeper `Rc`s are E0242.
