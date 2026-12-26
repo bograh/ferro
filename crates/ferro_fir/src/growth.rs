@@ -11,10 +11,10 @@
 //! of the program yet. Once it does, those calls are edges here too, just
 //! as they are work for `mono`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use ferro_diag::{Diagnostic, Diagnostics, Span};
-use ferro_sema::endless::endless_edges;
+use ferro_sema::endless::{ParamEdge, endless_edges};
 
 use crate::fir::*;
 
@@ -23,18 +23,37 @@ pub fn check(m: &FirModule, diags: &mut Diagnostics) {
     if !m.has_generics() {
         return;
     }
+    // The methods of an `impl` block share its parameters, but each method
+    // has its own values for them: `Stack[T].new` that is called with
+    // `Vec[T]` from another method doesn't call itself.
+    let mut numbers: HashMap<(usize, ParamId), u32> = HashMap::new();
+    for (i, f) in m.fns.iter().enumerate() {
+        for &p in &f.generics {
+            let n = numbers.len() as u32;
+            numbers.insert((i, p), n);
+        }
+    }
     let mut edges = vec![];
     // For each edge, the call it comes from: its span, the function it
-    // calls and the type arguments.
-    let mut calls: Vec<(Span, &FirFn, &[Ty])> = vec![];
-    for f in m.fns.iter().filter(|f| !f.generics.is_empty()) {
+    // calls, the type arguments and the index of the one that grows.
+    let mut calls: Vec<(Span, &FirFn, &[Ty], usize)> = vec![];
+    for (caller, f) in m.fns.iter().enumerate() {
+        if f.generics.is_empty() {
+            continue;
+        }
         for bb in &f.blocks {
             if let Terminator::Call { callee, span, .. } = &bb.term
                 && let Some((i, args)) = callee.function()
             {
                 let callee = &m.fns[i];
-                m.tcx.add_param_edges(&callee.generics, args, &mut edges);
-                calls.resize(edges.len(), (*span, callee, args));
+                for (from, n, grows) in m.tcx.param_uses(args) {
+                    edges.push(ParamEdge {
+                        from: numbers[&(caller, from)],
+                        to: numbers[&(i, callee.generics[n])],
+                        grows,
+                    });
+                    calls.push((*span, callee, args, n));
+                }
             }
         }
     }
@@ -42,14 +61,12 @@ pub fn check(m: &FirModule, diags: &mut Diagnostics) {
     // each alternative of its pattern.
     let mut reported = HashSet::new();
     for i in endless_edges(&edges) {
-        let (span, callee, args) = calls[i];
+        let (span, callee, args, n) = calls[i];
         if !reported.insert(span) {
             continue;
         }
-        let to = edges[i].to;
-        let n = callee.generics.iter().position(|p| *p == to);
-        let arg = m.tcx.display(args[n.expect("a parameter of the callee")]);
-        let (name, param) = (&callee.name, &m.tcx.param(to).name);
+        let arg = m.tcx.display(args[n]);
+        let (name, param) = (&callee.name, &m.tcx.param(callee.generics[n]).name);
         diags.push(
             Diagnostic::error(
                 "E0242",
@@ -126,6 +143,23 @@ mod tests {
         assert_eq!(reported(&program(|_, b| b)), [0]);
         assert_eq!(reported(&program(|a, _| a)), []);
         assert_eq!(reported(&program(|_, _| Ty::STRING)), []);
+    }
+
+    #[test]
+    fn methods_share_the_parameters_of_their_impl() {
+        // In `impl[T] S[T]`, `a` calls `b` with `Vec[T]`, which is fine
+        // unless `b` calls `a`.
+        let program = |back: usize| {
+            let mut p = Program::new();
+            let (tp, t) = p.param("T", &[]);
+            let vec_t = p.vec(t);
+            p.func("main", &[], &[], &[]);
+            p.func("S.a", &[tp], &[], &[(2, &[vec_t])]);
+            p.func("S.b", &[tp], &[], &[(back, &[t])]);
+            p
+        };
+        assert_eq!(reported(&program(2)), []);
+        assert_eq!(reported(&program(1)), [0]);
     }
 
     #[test]

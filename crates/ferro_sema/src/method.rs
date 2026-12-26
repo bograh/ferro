@@ -52,12 +52,12 @@ impl Checker<'_> {
             return self.type_call(e, owner, name, args, expected);
         }
         let recv_ty = self.expr(recv);
-        if recv_ty == Ty::ERROR {
+        let self_ty = self.t.tcx.auto_deref(recv_ty);
+        if self_ty == Ty::ERROR || self.is_lost_method(self_ty, name.sym) {
             self.check_args_only(args);
             return Ty::ERROR;
         }
         let method = self.name(name.sym).to_string();
-        let self_ty = self.t.tcx.auto_deref(recv_ty);
         // A box is cloned as a whole, with its contents, as in Rust.
         let clone_ty = self.t.tcx.strip_refs(recv_ty);
         let clones_box = method == "clone" && self.t.tcx.box_inner(clone_ty).is_some();
@@ -170,6 +170,10 @@ impl Checker<'_> {
             return Ty::ERROR;
         }
         let ty = self.decl_ty(owner);
+        if self.is_lost_method(ty, name.sym) {
+            self.check_args_only(args);
+            return Ty::ERROR;
+        }
         if self.t.tcx.vec_elem(ty).is_some() {
             return self.vec_assoc_call(e, name, args, Some(ty));
         }

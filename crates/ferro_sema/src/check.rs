@@ -7,8 +7,8 @@ use ferro_diag::{Diagnostic, Diagnostics, Span};
 use ferro_syntax::ast::*;
 use ferro_syntax::{Interner, Symbol};
 
-use crate::endless::EndlessField;
-use crate::generics::TypeRef;
+use crate::endless::{EndlessField, MAX_FROM_ONE};
+use crate::generics::{TypeRef, impl_type};
 use crate::infer::RefArg;
 use crate::own::TypePos;
 use crate::{
@@ -41,10 +41,12 @@ pub fn check_with(
         type_by_name: HashMap::new(),
         type_spans: HashMap::new(),
         methods: HashMap::new(),
+        lost_methods: HashSet::new(),
         self_ty: None,
         type_params: vec![],
         fn_type_params: HashMap::new(),
         bad_params: HashSet::new(),
+        has_large_type: false,
         type_exprs: HashSet::new(),
         ref_args: HashMap::new(),
         scopes: vec![],
@@ -59,6 +61,11 @@ pub fn check_with(
     }
     for i in 0..cx.t.fns.len() {
         cx.check_fn(FnId(i as u32));
+    }
+    if !cx.has_large_type
+        && let Some(d) = cx.t.tcx.too_many_types()
+    {
+        cx.err(d);
     }
     cx.t
 }
@@ -104,6 +111,9 @@ pub(crate) struct Checker<'a> {
     /// Methods and associated functions by (`impl` type, name). See
     /// `method_of`.
     pub(crate) methods: HashMap<(TypeRef, Symbol), FnId>,
+    /// The methods of `impl` blocks whose header has an error. See
+    /// `is_lost_method`.
+    pub(crate) lost_methods: HashSet<(TypeRef, Symbol)>,
     /// The type `Self` refers to: the `impl` type, while checking one.
     pub(crate) self_ty: Option<Ty>,
     /// The type parameters in scope. `Ty::ERROR` for one that an `impl`
@@ -114,6 +124,8 @@ pub(crate) struct Checker<'a> {
     /// Parameters that no type can name, because of an error in their
     /// declaration (E0212). Not finding their type isn't another error.
     pub(crate) bad_params: HashSet<ParamId>,
+    /// Whether a type that needs too many others is reported (E0242).
+    has_large_type: bool,
     /// Expressions that name a type or a function with type arguments:
     /// the `Stack[int]` of `Stack[int].new()`. They have no value, so the
     /// ownership checks skip them.
@@ -401,12 +413,16 @@ impl Checker<'_> {
             }
         }
         self.type_params.clear();
-        for f in self.t.tcx.finish_decls() {
+        let bad = self.t.tcx.finish_decls();
+        for f in bad.fields {
             let (_, item, _) = decls
                 .iter()
                 .find(|(decl, _, _)| *decl == TypeRef::Template(f.template))
                 .expect("only the program's templates can be endless");
             self.endless_field(f, item);
+        }
+        for t in bad.large {
+            self.large_type(t);
         }
         for (decl, _, _) in &decls {
             let ty = self.decl_ty(*decl);
@@ -425,6 +441,21 @@ impl Checker<'_> {
                 );
             }
         }
+    }
+
+    /// E0242 for the template `t`, which has an end, but needs too many
+    /// other types.
+    fn large_type(&mut self, t: TemplateId) {
+        self.has_large_type = true;
+        let ty = self.t.tcx.template_ty(t);
+        let name = self.ty_name(ty);
+        let msg = format!("the type `{name}` needs more than {MAX_FROM_ONE} other types");
+        self.err(
+            Diagnostic::error("E0242", msg)
+                .primary(self.t.tcx.template(t).span, "needs too many types")
+                .note("each combination of type arguments is a type of its own, and here they multiply")
+                .hint("mention other generic types with fewer different type arguments"),
+        );
     }
 
     /// E0242 for the field `f` of the template declared by `item`.
@@ -543,6 +574,10 @@ impl Checker<'_> {
         for (index, f) in imp.fns.iter().enumerate() {
             let id = self.collect_fn(f, FnSource::Method { item, index }, Some(owner), &params);
             if owner == Ty::ERROR {
+                let decl = self.type_by_name.get(&impl_type(imp).0.sym);
+                if let Some(&decl) = decl {
+                    self.lost_methods.insert((decl, f.name.sym));
+                }
                 continue;
             }
             if let Some((_, def)) = self.t.tcx.adt_of(owner)

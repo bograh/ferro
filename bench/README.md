@@ -23,7 +23,7 @@ The script does three things:
 
 ## The generated program
 
-`python3 bench/gen.py [--lines N] [-o PATH]` writes the program on its own. It repeats modules of 100 to 150 lines, numbering their names (`Item7`, `run_7`), until the program reaches the line count. Four kinds of module take turns: an inventory, an expression parser, a bank and word statistics. Each one uses:
+`python3 bench/gen.py [--lines N] [--generics] [-o PATH]` writes the program on its own. It repeats modules of 100 to 150 lines, numbering their names (`Item7`, `run_7`), until the program reaches the line count. Four kinds of module take turns: an inventory, an expression parser, a bank and word statistics. Each one uses:
 
 - structs with methods;
 - enums with data, and `match`;
@@ -33,9 +33,16 @@ The script does three things:
 - `&` and `&mut` parameters;
 - `Box` and `.clone()`.
 
+With `--generics`, a fifth kind of module joins them. It has a map and a search tree with type parameters, `impl` blocks with bounds, and generic functions, each used with several types. `run.py` doesn't use this flag: without it, `gen.py` writes the same program as for v0.1, so the results stay comparable. To time the generic program:
+
+```console
+$ python3 bench/gen.py --generics -o bench/out/generic.fe
+$ ferro check --timings bench/out/generic.fe
+```
+
 The constants in each module come from a random generator with a fixed seed, so the same arguments always give the same file. `main` calls every module and prints a checksum, so `ferro run bench/out/big.fe` works too, but compiling all 50 000 lines to an executable takes a while (under a minute).
 
-The test harness runs `gen.py --lines 3000` and checks that the result compiles with no errors or warnings, builds, and runs. It skips that test if `python3` isn't on `PATH`.
+The test harness runs `gen.py --lines 3000`, with and without `--generics`, and checks that each program compiles with no errors or warnings, builds, and runs. It skips those tests if `python3` isn't on `PATH`.
 
 ## Results
 

@@ -76,17 +76,31 @@ impl[T] Vec[T] { fn q9(&self) {} } // error: E0230 @ 74
 // An `impl` for `Option`.
 impl[T] Option[T] { fn q10(&self) {} } // error: E0230 @ 77
 
+// The methods of a block with a bad header aren't missing too, neither in
+// the block nor elsewhere.
+type S6[T] struct { x: T }
+type S7[T: Ord] struct { x: T }
+type S8[T] enum { A8(x: T), B8 }
+impl S6 { fn a(&self) -> int { self.b() + self.x.c() } fn b(&self) -> int { 1 } } // error: E0243 @ 84
+impl[T] S7[T] { fn new(x: T) -> Self { Self { x } } fn a(&mut self) { self.a() } } // error: E0241 @ 85
+impl[T] S8 { fn mk() -> Self { S8[int].B8 } } // error: E0243 @ 86
+fn f11(s: S6[int], v: &S6[String]) { s.a(); v.b(); S7.new(1).a(); S8.mk(); S8[int].mk(); }
+fn f12(s: S6[int], v: S7[int]) { s.nope(); v.nope(); } // error: E0225 @ 88
+
 // Parameter out of scope.
 fn f10[T](x: T) {}
-fn g2(x: T) {} // error: E0204 @ 81
+fn g2(x: T) {} // error: E0204 @ 92
 
 // Method parameter out of scope.
 type S4[T] struct { x: T }
 impl[T] S4[T] { fn a[U](u: U) {}
-    fn b(u: U) {} } // error: E0204 @ 86
+    fn b(u: U) {} } // error: E0204 @ 97
 
 // Parameter of the type in an impl.
 type S5[X] struct { x: X }
-impl[T] S5[T] { fn a(x: X) {} } // error: E0204 @ 90
+impl[T] S5[T] { fn a(x: X) {} } // error: E0204 @ 101
 
 fn main() {}
+
+// Second errors on a line.
+// error: E0225 @ 88

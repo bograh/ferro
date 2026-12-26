@@ -1,0 +1,54 @@
+// A part of a value that is never made: the operand always returns or
+// panics first, so the rest of the expression never runs.
+
+fn deref() -> int { *{ return 1 } }
+
+fn deref_twice() -> int { **{ return 2 } }
+
+fn negated() -> int { -*{ return 3 } }
+
+fn index() -> int { ({ return 4 })[0] }
+
+fn index_with_effects() -> int { ({ return 5 })[noisy()] }
+
+fn noisy() -> int {
+    println("never printed")
+    0
+}
+
+fn bound() -> int {
+    let x = *{ return 6 }
+    let y = ({ return 7 })[0]
+    8
+}
+
+fn after[T](x: T) -> T {
+    let y = *{ return x }
+    let z = ({ return x })[0]
+    x
+}
+
+fn panics(first: bool) -> int {
+    if first {
+        let x = *panic("first")
+        1
+    } else {
+        panic("second")[0]
+    }
+}
+
+fn main() {
+    println("{} {} {}", deref(), deref_twice(), negated())
+    println("{} {}", index(), index_with_effects())
+    println("{}", bound())
+    println("{} {}", after(11), after("twelve"))
+    println("{}", panics(false))
+}
+
+// expect:
+// 1 2 3
+// 4 5
+// 6
+// 11 twelve
+// expect-exit: 101
+// expect-stderr: panic at never_places.fe:36:9: second
