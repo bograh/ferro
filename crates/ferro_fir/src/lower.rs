@@ -32,7 +32,7 @@
 use std::collections::HashMap;
 
 use ferro_diag::Span;
-use ferro_sema::{Builtin, Coercion, FnId, LocalId, MethodRes, Res, Tables};
+use ferro_sema::{Builtin, CallRes, Coercion, FnId, LocalId, MethodRes, Res, Tables};
 use ferro_syntax::ast::{self, ExprId, ExprKind, Module, ReceiverKind};
 use ferro_syntax::{Interner, Symbol};
 
@@ -681,15 +681,9 @@ impl<'a> FnLowerer<'a> {
                     let op = self.operand(args[0]);
                     self.assign(dest, Rvalue::BoxNew(op), span);
                 }
-                MethodRes::MemSwap | MethodRes::MemReplace | MethodRes::MemTake => {
-                    let ops = self.operands(args);
-                    let callee = match self.t.method[&e] {
-                        MethodRes::MemSwap => Callee::MemSwap,
-                        MethodRes::MemReplace => Callee::MemReplace,
-                        _ => Callee::MemTake,
-                    };
-                    self.emit_call(dest, callee, ops, span);
-                }
+                MethodRes::MemSwap => self.call_mem(dest, Callee::MemSwap, args, span),
+                MethodRes::MemReplace => self.call_mem(dest, Callee::MemReplace, args, span),
+                MethodRes::MemTake => self.call_mem(dest, Callee::MemTake, args, span),
                 MethodRes::StringNew => self.assign(dest, Rvalue::Str(String::new()), span),
                 MethodRes::String(m) => self.lower_string_method(dest, m, *recv, args, span),
                 MethodRes::VecNew => self.assign(dest, Rvalue::Vec(self.t.ty(e), vec![]), span),
@@ -933,6 +927,12 @@ impl<'a> FnLowerer<'a> {
         self.emit_call(dest, Callee::Fn(id.0 as usize), args, span);
     }
 
+    /// A call to `callee`, a function of `std.mem`.
+    fn call_mem(&mut self, dest: &Place, callee: Callee, args: &[ExprId], span: Span) {
+        let ops = self.operands(args);
+        self.emit_call(dest, callee, ops, span);
+    }
+
     /// A call that returns, continuing in a new block.
     fn emit_call(&mut self, dest: &Place, callee: Callee, args: Vec<Operand>, span: Span) {
         let next = self.new_block();
@@ -948,9 +948,9 @@ impl<'a> FnLowerer<'a> {
 
     fn call(&mut self, dest: &Place, call: ExprId, callee: ExprId, args: &[ExprId]) {
         let span = self.m.expr(call).span;
-        let (callee, args) = match self.t.res[&callee] {
-            Res::Fn(id) => (Callee::Fn(id.0 as usize), self.operands(args)),
-            Res::Builtin(Builtin::Panic) => {
+        let (callee, args) = match self.t.call_res(self.m, call, callee) {
+            CallRes::Fn(id) => (Callee::Fn(id.0 as usize), self.operands(args)),
+            CallRes::Builtin(Builtin::Panic) => {
                 let ExprKind::Str(message) = &self.m.expr(args[0]).kind else {
                     unreachable!("panic argument checked to be a string literal")
                 };
@@ -966,9 +966,9 @@ impl<'a> FnLowerer<'a> {
                 });
                 return;
             }
-            Res::Builtin(Builtin::ReadLine) => (Callee::ReadLine, vec![]),
-            Res::Builtin(Builtin::ReadFile) => (Callee::ReadFile, self.operands(args)),
-            Res::Builtin(b) => {
+            CallRes::Builtin(Builtin::ReadLine) => (Callee::ReadLine, vec![]),
+            CallRes::Builtin(Builtin::ReadFile) => (Callee::ReadFile, self.operands(args)),
+            CallRes::Builtin(b @ (Builtin::Print | Builtin::Println | Builtin::Eprintln)) => {
                 let pieces = self.t.fmt[&call].clone();
                 let callee = Callee::Print {
                     pieces,
@@ -977,7 +977,10 @@ impl<'a> FnLowerer<'a> {
                 };
                 (callee, self.borrowed_operands(&args[1..]))
             }
-            Res::Local(_) => unreachable!("calling a local is rejected by type checking"),
+            CallRes::Variant(..) => unreachable!("`lower_into` builds variants"),
+            CallRes::Unresolved | CallRes::Expr(_) => {
+                unreachable!("only functions can be called after type checking")
+            }
         };
         self.emit_call(dest, callee, args, span);
     }

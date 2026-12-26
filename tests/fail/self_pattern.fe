@@ -1,0 +1,46 @@
+// `Self` is a type name, so it can't be a variable in a pattern.
+type Light enum {
+    Red
+    Green
+}
+
+impl Light {
+    fn is_red(&self) -> bool {
+        match self {
+            Self => true // error: E0101 @ 10:13
+        }
+    }
+
+    fn is_green(&self) -> bool {
+        match self {
+            Self.Green => true
+            Self.Red => false
+        }
+    }
+
+    fn either(o: Option[Light]) -> bool {
+        if let Some(Self) = o { // error: E0101 @ 22:21
+            return true
+        }
+        false
+    }
+}
+
+type P struct {
+    x: int
+}
+
+impl P {
+    fn x(self) -> int {
+        let Self { x } = self
+        x
+    }
+}
+
+fn main() {
+    let Self = 5 // error: E0101 @ 41:9
+    for Self in 0..2 { // error: E0101 @ 42:9
+        println("x")
+    }
+    println("{}", P { x: 1 }.x())
+}

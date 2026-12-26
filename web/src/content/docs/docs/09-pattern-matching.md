@@ -34,6 +34,7 @@ The value being matched (the *scrutinee*) is evaluated once. Like the condition 
 | `_` | anything, and binds nothing |
 | `name` | anything, and binds it to a new variable `name` |
 | `1`, `-1`, `'a'`, `true` | that exact value (integers, `char` and `bool`) |
+| `()` | the unit value, as in `Ok(())` |
 | `1..=9`, `'a'..='z'` | any value in the range, including both ends |
 | `(p, q)` | a tuple whose elements match `p` and `q` |
 | `Circle(p)`, `Shape.Circle(p)` | that variant, with fields matching the inner patterns |
