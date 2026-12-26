@@ -1,0 +1,120 @@
+// A recursive generic enum, and generic functions that recurse.
+type Tree[T] enum {
+    Leaf
+    Node(left: Box[Tree[T]], value: T, right: Box[Tree[T]])
+}
+
+impl[T] Tree[T] {
+    fn single(value: T) -> Self {
+        Node(Box.new(Leaf), value, Box.new(Leaf))
+    }
+
+    fn size(&self) -> int {
+        match self {
+            Leaf => 0,
+            Node(l, _, r) => l.size() + 1 + r.size(),
+        }
+    }
+
+    // Moves every value out, in order.
+    fn drain(self, out: &mut Vec[T]) {
+        match self {
+            Leaf => {}
+            Node(l, x, r) => {
+                Box.into_inner(l).drain(out)
+                out.push(x)
+                Box.into_inner(r).drain(out)
+            }
+        }
+    }
+}
+
+impl[T: Ord] Tree[T] {
+    fn insert(self, x: T) -> Tree[T] {
+        match self {
+            Leaf => Tree.single(x),
+            Node(l, y, r) => {
+                if x < y {
+                    Tree.Node(Box.new(Box.into_inner(l).insert(x)), y, r)
+                } else {
+                    Node(l, y, Box.new(Box.into_inner(r).insert(x)))
+                }
+            }
+        }
+    }
+
+    fn has(&self, x: &T) -> bool {
+        match self {
+            Leaf => false,
+            Node(l, y, r) => {
+                if *x < *y {
+                    l.has(x)
+                } else if *y < *x {
+                    r.has(x)
+                } else {
+                    true
+                }
+            }
+        }
+    }
+}
+
+fn mirror[T](t: Tree[T]) -> Tree[T] {
+    match t {
+        Leaf => Leaf,
+        Node(l, x, r) => Node(Box.new(mirror(Box.into_inner(r))), x, Box.new(mirror(Box.into_inner(same(l))))),
+    }
+}
+
+fn same[T](b: Box[Tree[T]]) -> Box[Tree[T]] {
+    b
+}
+
+fn root[T](t: Tree[T], other: T) -> T {
+    match t {
+        Node(_, x, _) => x,
+        Leaf => other,
+    }
+}
+
+fn show[T](a: T, b: T, c: T) {
+    let t = Tree.Node(Box.new(Tree.single(a)), b, Box.new(Tree.single(c)))
+    println("{} {:?}", t.size(), t)
+    let m = mirror(t)
+    var out: Vec[T] = vec[]
+    m.drain(&mut out)
+    println("{:?}", out)
+}
+
+fn main() {
+    var t = Tree[int].Leaf
+    for x in &vec[4, 2, 6, 1, 3] {
+        t = t.insert(*x)
+    }
+    println("{:?}", t)
+    println("{} {} {}", t.size(), t.has(&3), t.has(&5))
+    println("{}", root(t, 0))
+    println("{}", root(Tree.Leaf, "none"))
+
+    show(1, 2, 3)
+    show((), (), ())
+    show("a", "b", "c")
+    show(Box.new(1), Box.new(2), Box.new(3))
+    show(vec["a"], vec[], vec["b", "c"])
+}
+
+// expect:
+// Node(Node(Node(Leaf, 1, Leaf), 2, Node(Leaf, 3, Leaf)), 4, Node(Leaf, 6, Leaf))
+// 5 true false
+// 4
+// none
+// 3 Node(Node(Leaf, 1, Leaf), 2, Node(Leaf, 3, Leaf))
+// [3, 2, 1]
+// 3 Node(Node(Leaf, (), Leaf), (), Node(Leaf, (), Leaf))
+// [(), (), ()]
+// 3 Node(Node(Leaf, "a", Leaf), "b", Node(Leaf, "c", Leaf))
+// ["c", "b", "a"]
+// 3 Node(Node(Leaf, 1, Leaf), 2, Node(Leaf, 3, Leaf))
+// [3, 2, 1]
+// 3 Node(Node(Leaf, ["a"], Leaf), [], Node(Leaf, ["b", "c"], Leaf))
+// [["b", "c"], [], ["a"]]

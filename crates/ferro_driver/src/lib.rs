@@ -90,9 +90,11 @@ pub struct Frontend {
     pub warnings: Vec<Diagnostic>,
 }
 
-/// Parse, type-check, lower to FIR and borrow-check: every check that can
-/// reject a program. Returns all diagnostics, warnings included, if any
-/// error was reported.
+/// Parse, type-check, lower to FIR, borrow-check and look for functions
+/// that need endlessly many copies: every check that can reject a program,
+/// but for one. Generic functions are checked once, as they are written, so
+/// only `compile_to_c` finds out if they need too many copies. Returns all
+/// diagnostics, warnings included, if any error was reported.
 pub fn check(file: &SourceFile, timings: &mut Timings) -> Result<Frontend, Vec<Diagnostic>> {
     on_compiler_stack(|| check_here(file, timings))
 }
@@ -124,6 +126,12 @@ fn check_here(file: &SourceFile, timings: &mut Timings) -> Result<Frontend, Vec<
     stage("drops", timings, || {
         ferro_borrowck::elaborate_drops(&mut fir)
     });
+    stage("growth", timings, || {
+        ferro_fir::growth::check(&fir, &mut diags)
+    });
+    if diags.has_errors() {
+        return Err(diags.into_vec());
+    }
     Ok(Frontend {
         module,
         interner,
@@ -146,21 +154,41 @@ pub fn compile_to_c(
     timings: &mut Timings,
 ) -> Result<Compiled, Vec<Diagnostic>> {
     let fe = check(file, timings)?;
-    if cfg!(debug_assertions) {
-        stage("validate", timings, || {
-            // A panic here is reported as an internal compiler error.
-            if let Err(e) = ferro_fir::validate(&fe.fir) {
-                panic!("{e}");
-            }
-        });
+    let generic = fe.fir.has_generics();
+    validate(&fe.fir, timings);
+    let fir = stage("specialize", timings, || {
+        ferro_fir::mono::specialize(fe.fir)
+    });
+    let fir = match fir {
+        Ok(fir) => fir,
+        Err(d) => {
+            let mut diags = fe.warnings;
+            diags.push(*d);
+            return Err(diags);
+        }
+    };
+    if generic {
+        validate(&fir, timings);
     }
     let c = stage("codegen", timings, || {
-        ferro_codegen_c::generate(&fe.fir, file, &CodegenOptions { checked: !release })
+        ferro_codegen_c::generate(&fir, file, &CodegenOptions { checked: !release })
     });
     Ok(Compiled {
         c,
         warnings: fe.warnings,
     })
+}
+
+/// Checks the FIR in debug builds of the compiler.
+fn validate(fir: &FirModule, timings: &mut Timings) {
+    if cfg!(debug_assertions) {
+        stage("validate", timings, || {
+            // A panic here is reported as an internal compiler error.
+            if let Err(e) = ferro_fir::validate(fir) {
+                panic!("{e}");
+            }
+        });
+    }
 }
 
 /// Render diagnostics as plain text, separated by blank lines.
@@ -323,6 +351,17 @@ pub fn build_executable(
 ) -> Result<Vec<Diagnostic>, BuildError> {
     let Compiled { c, warnings } =
         compile_to_c(file, opts.release, timings).map_err(BuildError::Compile)?;
+    build_c(&c, out, opts, timings)?;
+    Ok(warnings)
+}
+
+/// Compiles `c`, the C for a program, to a native executable at `out`.
+pub fn build_c(
+    c: &str,
+    out: &Path,
+    opts: &BuildOptions,
+    timings: &mut Timings,
+) -> Result<(), BuildError> {
     check_output_path(out)?;
     let io = |e: std::io::Error| BuildError::Io(e.to_string());
     let absolute_out = std::path::absolute(out).map_err(io)?;
@@ -366,5 +405,5 @@ pub fn build_executable(
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         });
     }
-    Ok(warnings)
+    Ok(())
 }

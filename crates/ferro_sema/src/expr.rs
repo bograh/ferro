@@ -7,9 +7,14 @@ use ferro_syntax::Symbol;
 use ferro_syntax::ast::*;
 
 use crate::LocalId;
-use crate::check::{Checker, LoopCx, LoopKind};
+use crate::check::{Checker, LoopCx, LoopKind, count};
 use crate::format::parse_format;
-use crate::{Builtin, BuiltinEnum, Coercion, FmtPiece, Res, StringMethod, Ty, TyKind};
+use crate::generics::TypeRef;
+use crate::infer::Site;
+use crate::{
+    AdtKind, Bound, Builtin, BuiltinEnum, Coercion, FmtPiece, FnId, Res, StringMethod, TemplateId,
+    Ty, TyKind,
+};
 
 /// See `Checker::place_mutability`.
 pub(crate) enum PlaceMut {
@@ -115,11 +120,18 @@ impl Checker<'_> {
                 Ty::ERROR
             }
             ExprKind::Field(base, name) => {
-                if let Some(owner) = self.type_name_expr(*base)
-                    && self.is_enum(owner)
-                {
-                    self.t.expr_ty[base.0 as usize] = Ty::UNIT;
-                    return self.qualified_variant(e, owner, *name, None);
+                if let Some(owner) = self.type_ref(*base) {
+                    if owner == TypeRef::Ty(Ty::ERROR) && self.type_exprs.contains(base) {
+                        return Ty::ERROR;
+                    }
+                    let ty = self.decl_ty(owner);
+                    if self.is_enum(ty) {
+                        self.t.expr_ty[base.0 as usize] = Ty::UNIT;
+                        return self.qualified_variant(e, owner, *name, None, expected);
+                    }
+                    if let Some((name, _)) = self.bracketed(*base) {
+                        return self.type_args_as_value(name, self.span(*base));
+                    }
                 }
                 let base_ty = self.expr(*base);
                 let base_ty = self.t.tcx.auto_deref(base_ty);
@@ -141,7 +153,7 @@ impl Checker<'_> {
                 self.err(d);
                 Ty::ERROR
             }
-            ExprKind::StructLit(name, fields) => self.struct_lit(e, *name, fields),
+            ExprKind::StructLit(name, fields) => self.struct_lit(e, *name, fields, expected),
             ExprKind::If(cond, then, els) => {
                 self.expect(*cond, Ty::BOOL);
                 let then_ty = self.block(then, expected);
@@ -198,6 +210,24 @@ impl Checker<'_> {
                     }
                 }
                 Ty::NEVER
+            }
+            ExprKind::TypeArgs(base, items) => {
+                if let Some((name, _)) = self.bracketed(e) {
+                    return self.type_args_as_value(name, span);
+                }
+                self.expr(*base);
+                self.check_args_only(items);
+                self.err(
+                    Diagnostic::error("E0219", "an index is a single value")
+                        .primary(span, "`[]` takes one index"),
+                );
+                Ty::ERROR
+            }
+            ExprKind::Type(_) => {
+                self.err(
+                    Diagnostic::error("E0201", "a type can't be used as a value").primary(span, ""),
+                );
+                Ty::ERROR
             }
             ExprKind::Error => Ty::ERROR,
         }
@@ -274,7 +304,20 @@ impl Checker<'_> {
             "cannot apply operator `{op}` to type `{}`",
             self.ty_name(ty)
         );
-        self.err(Diagnostic::error("E0219", msg).primary(span, ""));
+        let d = Diagnostic::error("E0219", msg).primary(span, "");
+        let bound = match op {
+            "==" | "!=" => Some(Bound::Eq),
+            "<" | "<=" | ">" | ">=" => Some(Bound::Ord),
+            _ => None,
+        };
+        let d = match (self.t.tcx.kind(ty), bound) {
+            (TyKind::Param(_), Some(b)) => self.with_bound_hint(d, ty, b),
+            (TyKind::Param(_), None) => {
+                d.note(format!("no bound allows `{op}` on a type parameter yet"))
+            }
+            _ => d,
+        };
+        self.err(d);
     }
 
     fn unary(&mut self, e: ExprId, op: UnOp, a: ExprId, expected: Option<Ty>) -> Ty {
@@ -364,19 +407,8 @@ impl Checker<'_> {
             Sub | Mul | Div | Rem => matches!(kind, TyKind::Int(_) | TyKind::Float(_)),
             BitAnd | BitOr | BitXor => matches!(kind, TyKind::Int(_) | TyKind::Bool),
             Shl | Shr => matches!(kind, TyKind::Int(_)),
-            Lt | Le | Gt | Ge => matches!(
-                kind,
-                TyKind::Int(_) | TyKind::Float(_) | TyKind::Char | TyKind::Bool
-            ),
-            Eq | Ne => matches!(
-                kind,
-                TyKind::Int(_)
-                    | TyKind::Float(_)
-                    | TyKind::Char
-                    | TyKind::Bool
-                    | TyKind::Unit
-                    | TyKind::String
-            ),
+            Lt | Le | Gt | Ge => self.t.tcx.satisfies(ty, Bound::Ord),
+            Eq | Ne => self.t.tcx.satisfies(ty, Bound::Eq),
             And | Or => matches!(kind, TyKind::Bool),
         }
     }
@@ -408,23 +440,25 @@ impl Checker<'_> {
             }
             Eq | Ne | Lt | Le | Gt | Ge => {
                 let ty = self.same_type_operands(e, op, a, b, None);
-                self.intern_string_ref(ty);
+                self.intern_operand_ref(ty);
                 Ty::BOOL
             }
             Add | Sub | Mul | Div | Rem | BitAnd | BitOr | BitXor => {
                 let ty = self.same_type_operands(e, op, a, b, expected);
-                self.intern_string_ref(ty);
+                self.intern_operand_ref(ty);
                 ty.unwrap_or(Ty::ERROR)
             }
         }
     }
 
-    /// Lowering borrows the string operands of `+`, `==` and `!=` where
-    /// they are, as it does `print` arguments: that needs the type
-    /// `&String`.
-    fn intern_string_ref(&mut self, operand_ty: Option<Ty>) {
-        if operand_ty == Some(Ty::STRING) {
-            self.t.tcx.intern(TyKind::Ref(false, Ty::STRING));
+    /// Lowering borrows operands that aren't Copy (strings, and values of
+    /// a type parameter) where they are, as it does `print` arguments: that
+    /// needs the type `&String` or `&T`.
+    fn intern_operand_ref(&mut self, operand_ty: Option<Ty>) {
+        if let Some(ty) = operand_ty
+            && !self.t.tcx.is_copy(ty)
+        {
+            self.t.tcx.intern(TyKind::Ref(false, ty));
         }
     }
 
@@ -642,21 +676,38 @@ impl Checker<'_> {
         Ty::UNIT
     }
 
-    fn struct_lit(&mut self, e: ExprId, name: Ident, fields: &[FieldInit]) -> Ty {
-        let ty = if self.name(name.sym) == "Self" {
-            if self.self_ty == Some(Ty::ERROR) {
-                // `Self` names a type that wasn't found; that is reported
-                // already.
+    fn struct_lit(
+        &mut self,
+        e: ExprId,
+        name: ExprId,
+        fields: &[FieldInit],
+        expected: Option<Ty>,
+    ) -> Ty {
+        let span = self.span(name);
+        let sym = match (&self.m.expr(name).kind, self.bracketed(name)) {
+            (ExprKind::Name(sym), _) => *sym,
+            (_, Some((name, _))) => name.sym,
+            // `v[0] { .. }`, where `v` is a variable.
+            _ => {
                 for f in fields {
                     self.expr(f.value);
                 }
+                self.err(
+                    Diagnostic::error("E0204", "expected the name of a struct before `{`")
+                        .primary(span, "not a struct"),
+                );
                 return Ty::ERROR;
             }
-            self.self_ty
-        } else {
-            self.type_by_name.get(&name.sym).copied()
         };
-        let Some(ty) = ty else {
+        // A struct is found even if a variable has its name.
+        let found = match self.m.expr(name).kind {
+            ExprKind::Name(_) if self.name(sym) == "Self" => self.self_ty.map(TypeRef::Ty),
+            ExprKind::Name(_) => self.type_by_name.get(&sym).copied(),
+            _ => self.type_ref(name),
+        };
+        self.t.expr_ty[name.0 as usize] = Ty::UNIT;
+        let name = Ident { sym, span };
+        let Some(decl) = found else {
             for f in fields {
                 self.expr(f.value);
             }
@@ -665,6 +716,23 @@ impl Checker<'_> {
             self.err(self.similar_name_hint(d, name.sym, self.type_names()));
             return Ty::ERROR;
         };
+        if decl == TypeRef::Ty(Ty::ERROR) {
+            // The type wasn't found or isn't valid; that is reported
+            // already.
+            for f in fields {
+                self.expr(f.value);
+            }
+            return Ty::ERROR;
+        }
+        let ty = self.decl_ty(decl);
+        if self.t.tcx.adt_of(ty).is_none() {
+            for f in fields {
+                self.expr(f.value);
+            }
+            let msg = format!("`{}` is not a struct", self.ty_name(ty));
+            self.err(Diagnostic::error("E0235", msg).primary(name.span, "not a struct"));
+            return Ty::ERROR;
+        }
         let def = self.t.tcx.adt_of(ty).unwrap().1.clone();
         if def.is_enum() {
             for f in fields {
@@ -686,6 +754,9 @@ impl Checker<'_> {
             return Ty::ERROR;
         }
         let mut seen: Vec<(Symbol, Span)> = vec![];
+        // The values of a generic struct's fields are checked together, to
+        // find its type arguments.
+        let mut operands = vec![];
         for f in fields {
             let Some(i) = def.field_index(f.name.sym) else {
                 self.expr(f.value);
@@ -709,7 +780,13 @@ impl Checker<'_> {
                 continue;
             }
             seen.push((f.name.sym, f.name.span));
-            self.expect(f.value, def.fields()[i].ty);
+            let field_ty = def.fields()[i].ty;
+            match decl {
+                TypeRef::Ty(_) => {
+                    self.expect(f.value, field_ty);
+                }
+                TypeRef::Template(_) => operands.push((f.value, field_ty)),
+            }
         }
         let missing: Vec<String> = def
             .fields()
@@ -729,7 +806,34 @@ impl Checker<'_> {
                     .primary(span, format!("missing {}", missing.join(", "))),
             );
         }
-        ty
+        match decl {
+            TypeRef::Ty(ty) => ty,
+            TypeRef::Template(t) => {
+                let example = format!("{} {{ .. }}", self.type_example(t));
+                let site = Site {
+                    e,
+                    span: name.span,
+                    what: format!("type `{}`", def.name),
+                    example: Some(example),
+                    generics: self.t.tcx.template(t).params.clone(),
+                    from_impl: 0,
+                    known: vec![],
+                    operands,
+                    ret: ty,
+                    broken: !missing.is_empty(),
+                };
+                match self.infer(site, expected) {
+                    Some(args) => self.t.tcx.instance(t, args),
+                    None => Ty::ERROR,
+                }
+            }
+        }
+    }
+
+    /// `Stack[int]`: how to write a generic type with type arguments.
+    fn type_example(&self, t: TemplateId) -> String {
+        let def = self.t.tcx.template(t);
+        format!("{}[{}]", def.name, vec!["int"; def.params.len()].join(", "))
     }
 
     // ----- control flow --------------------------------------------------
@@ -790,7 +894,7 @@ impl Checker<'_> {
         let res = self.lookup(sym);
         if res.is_none() {
             if let Some((ty, vi)) = self.expected_variant(expected, sym) {
-                return self.variant_ctor(e, ty, vi, None, span);
+                return self.variant_ctor(e, TypeRef::Ty(ty), vi, None, span, expected);
             }
             if BuiltinEnum::of_variant(sym).is_some() {
                 return self.prelude_variant(e, sym, None, expected, span);
@@ -833,6 +937,11 @@ impl Checker<'_> {
 
     fn call(&mut self, call: ExprId, callee: ExprId, args: &[ExprId], expected: Option<Ty>) -> Ty {
         let span = self.span(callee);
+        if let Some((name, items)) = self.bracketed(callee)
+            && let Some(ty) = self.call_with_type_args(call, callee, name, &items, args, expected)
+        {
+            return ty;
+        }
         let ExprKind::Name(sym) = self.m.expr(callee).kind else {
             self.check_args_only(args);
             self.err(
@@ -844,7 +953,7 @@ impl Checker<'_> {
         let res = self.lookup(sym);
         if res.is_none() {
             if let Some((ty, vi)) = self.expected_variant(expected, sym) {
-                return self.variant_ctor(call, ty, vi, Some(args), span);
+                return self.variant_ctor(call, TypeRef::Ty(ty), vi, Some(args), span, expected);
             }
             if BuiltinEnum::of_variant(sym).is_some() {
                 return self.prelude_variant(call, sym, Some(args), expected, span);
@@ -869,16 +978,204 @@ impl Checker<'_> {
             }
             Some(Res::Fn(id)) => {
                 self.t.res.insert(callee, Res::Fn(id));
-                let sig = self.t.fns[id.0 as usize].sig.clone();
                 let what = format!("function `{}`", self.name(sym));
-                self.check_call_args(call, &what, &sig.params, args);
-                sig.ret
+                self.call_fn(call, id, span, what, vec![], args, expected)
             }
             Some(Res::Builtin(b)) => {
                 self.t.res.insert(callee, Res::Builtin(b));
                 self.builtin_call(call, b, sym, args)
             }
         }
+    }
+
+    /// The call `callee(args)` where `callee` is `name[items]` and `name`
+    /// isn't a variable. `None` if that isn't a call with type arguments,
+    /// but of something that can't be called.
+    fn call_with_type_args(
+        &mut self,
+        call: ExprId,
+        callee: ExprId,
+        name: Ident,
+        items: &[ExprId],
+        args: &[ExprId],
+        expected: Option<Ty>,
+    ) -> Option<Ty> {
+        let types = items.iter().all(|&i| self.looks_like_type(i));
+        let text = self.name(name.sym).to_string();
+        let id = match self.lookup(name.sym) {
+            Some(Res::Fn(id)) => id,
+            Some(Res::Local(_)) => return None,
+            Some(Res::Builtin(_)) if types => {
+                self.check_args_only(args);
+                let msg = format!("function `{text}` takes no type arguments");
+                self.err(
+                    Diagnostic::error("E0236", msg)
+                        .primary(self.span(callee), "unexpected type arguments")
+                        .hint(format!("write just `{text}`")),
+                );
+                return Some(Ty::ERROR);
+            }
+            None if types && self.type_by_name.contains_key(&name.sym) => return None,
+            None if types => {
+                self.check_args_only(args);
+                if BuiltinEnum::of_variant(name.sym).is_some() {
+                    let msg = format!("variant `{text}` takes no type arguments");
+                    self.err(
+                        Diagnostic::error("E0236", msg)
+                            .primary(self.span(callee), "unexpected type arguments")
+                            .hint("give the value a type instead, e.g. with `let`"),
+                    );
+                    return Some(Ty::ERROR);
+                }
+                let msg = format!("cannot find function `{text}` in this scope");
+                let d =
+                    Diagnostic::error("E0201", msg).primary(name.span, "not found in this scope");
+                let d = self.similar_name_hint(d, name.sym, self.fn_names());
+                self.err(self.variant_hint(d, name.sym));
+                return Some(Ty::ERROR);
+            }
+            Some(Res::Builtin(_)) | None => return None,
+        };
+        let arity = self.t.fn_info(id).generics.len();
+        if arity == 0 && !types {
+            return None;
+        }
+        self.type_exprs.insert(callee);
+        self.t.expr_ty[callee.0 as usize] = Ty::UNIT;
+        // Recorded even if the type arguments are wrong, so that `&` in the
+        // arguments counts as a call argument (E0310).
+        self.t.res.insert(callee, Res::Fn(id));
+        let known = if arity == items.len() {
+            items.iter().map(|&i| self.type_arg(i)).collect()
+        } else {
+            let msg = match arity {
+                0 => format!("function `{text}` takes no type arguments"),
+                _ => format!(
+                    "function `{text}` takes {} but {} were supplied",
+                    count(arity),
+                    items.len()
+                ),
+            };
+            let d = Diagnostic::error("E0236", msg);
+            self.err(match arity {
+                0 => d
+                    .primary(self.span(callee), "unexpected type arguments")
+                    .hint(format!("write just `{text}`")),
+                _ => d.primary(self.span(callee), format!("expected {}", count(arity))),
+            });
+            vec![Ty::ERROR; arity]
+        };
+        let what = format!("function `{text}`");
+        Some(self.call_fn(call, id, name.span, what, known, args, expected))
+    }
+
+    /// `name[..]`, where `name` isn't a variable, used as a value.
+    pub(crate) fn type_args_as_value(&mut self, name: Ident, span: Span) -> Ty {
+        let text = self.name(name.sym).to_string();
+        let d = if let Some(Res::Fn(_) | Res::Builtin(_)) = self.lookup(name.sym) {
+            let msg = format!("`{text}` is a function and cannot be used as a value yet");
+            Diagnostic::error("E0207", msg)
+                .primary(span, "")
+                .hint("did you mean to call it?")
+        } else if self.type_by_name.contains_key(&name.sym)
+            || crate::check::is_builtin_type_name(&text)
+        {
+            let msg = format!("`{text}` is a type and cannot be used as a value");
+            Diagnostic::error("E0201", msg).primary(span, "not a value")
+        } else {
+            let msg = format!("cannot find value `{text}` in this scope");
+            let d = Diagnostic::error("E0201", msg).primary(name.span, "not found in this scope");
+            let names = self.type_names().into_iter().chain(self.fn_names());
+            self.similar_name_hint(d, name.sym, names.chain(self.local_names()))
+        };
+        self.err(d);
+        Ty::ERROR
+    }
+
+    /// Checks a call of the function `id` with `args` (without the
+    /// receiver) and returns its type. For a generic function, `known` are
+    /// its first type arguments; the others are worked out and all are
+    /// recorded.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn call_fn(
+        &mut self,
+        call: ExprId,
+        id: FnId,
+        span: Span,
+        what: String,
+        known: Vec<Ty>,
+        args: &[ExprId],
+        expected: Option<Ty>,
+    ) -> Ty {
+        let info = self.t.fn_info(id).clone();
+        let params = &info.sig.params[usize::from(info.receiver.is_some())..];
+        if info.generics.is_empty() {
+            self.check_call_args(call, &what, params, args);
+            return info.sig.ret;
+        }
+        let broken = !self.check_arg_count(call, &what, params, args);
+        let own = self.fn_own_params(id);
+        let from_impl = info.generics.len() - own;
+        let example = match info.owner {
+            None => {
+                let ints = vec!["int"; own].join(", ");
+                Some(format!("{}[{ints}](..)", self.name(info.name)))
+            }
+            // A method can only have its own parameters inferred.
+            Some(_) if own > 0 => None,
+            Some(owner) => match self.decl_of(owner) {
+                Some(TypeRef::Template(t)) => Some(format!(
+                    "{}.{}(..)",
+                    self.type_example(t),
+                    self.name(info.name)
+                )),
+                Some(TypeRef::Ty(_)) | None => None,
+            },
+        };
+        let site = Site {
+            e: call,
+            span,
+            what,
+            example,
+            generics: info.generics.clone(),
+            from_impl,
+            known,
+            operands: args.iter().copied().zip(params.iter().copied()).collect(),
+            ret: info.sig.ret,
+            broken,
+        };
+        let type_args = self.infer(site, expected);
+        for &extra in args.iter().skip(params.len()) {
+            self.expr(extra);
+        }
+        let Some(type_args) = type_args else {
+            return Ty::ERROR;
+        };
+        let map = info.generics.into_iter().zip(type_args.iter().copied());
+        let ret = self.t.tcx.subst(info.sig.ret, &map.collect());
+        self.t.type_args.insert(call, type_args);
+        ret
+    }
+
+    /// E0203 if a call doesn't have an argument for each of `params`.
+    fn check_arg_count(
+        &mut self,
+        call: ExprId,
+        what: &str,
+        params: &[Ty],
+        args: &[ExprId],
+    ) -> bool {
+        if params.len() == args.len() {
+            return true;
+        }
+        let msg = format!(
+            "{what} takes {} argument(s) but {} were supplied",
+            params.len(),
+            args.len()
+        );
+        let call_span = self.span(call);
+        self.err(Diagnostic::error("E0203", msg).primary(call_span, ""));
+        false
     }
 
     /// Checks call arguments against parameter types (E0203 on a count
@@ -890,15 +1187,7 @@ impl Checker<'_> {
         params: &[Ty],
         args: &[ExprId],
     ) {
-        if params.len() != args.len() {
-            let msg = format!(
-                "{what} takes {} argument(s) but {} were supplied",
-                params.len(),
-                args.len()
-            );
-            let call_span = self.span(call);
-            self.err(Diagnostic::error("E0203", msg).primary(call_span, ""));
-        }
+        self.check_arg_count(call, what, params, args);
         for (i, a) in args.iter().enumerate() {
             match params.get(i) {
                 Some(&p) => {
@@ -911,14 +1200,21 @@ impl Checker<'_> {
         }
     }
 
-    /// Checks call argument `a` against parameter type `param`. A
-    /// reference argument may be passed as a different reference type
-    /// (see `ref_coercion`); the conversion is recorded for lowering.
+    /// Checks call argument `a` against parameter type `param`.
     pub(crate) fn expect_arg(&mut self, a: ExprId, param: Ty) -> Ty {
         let ty = self.expr_with(a, Some(param));
+        self.coerce_arg(a, ty, param);
+        ty
+    }
+
+    /// Requires that the argument `a`, of type `ty`, can be passed as
+    /// `param`; false if it can't, which is reported. A reference argument
+    /// may be passed as a different reference type (see `ref_coercion`);
+    /// the conversion is recorded for lowering.
+    pub(crate) fn coerce_arg(&mut self, a: ExprId, ty: Ty, param: Ty) -> bool {
         if let Some(boxes) = self.ref_coercion(ty, param, false) {
             self.t.coercions.insert(a, Coercion { boxes, to: param });
-            return ty;
+            return true;
         }
         if self.ref_coercion(ty, param, true).is_some() {
             let span = self.span(a);
@@ -932,10 +1228,9 @@ impl Checker<'_> {
                     .primary(span, msg)
                     .hint("a `&` reference only allows reading, so it can't be passed as `&mut`; borrow with `&mut` instead"),
             );
-            return ty;
+            return false;
         }
-        self.coerce_expr(a, ty, param);
-        ty
+        self.coerce_expr(a, ty, param)
     }
 
     /// If a value of reference type `found` can be passed where the
@@ -964,20 +1259,30 @@ impl Checker<'_> {
     /// Adds "did you mean `E.V`?" when some user enum has a variant named
     /// `sym`.
     pub(crate) fn variant_hint(&self, d: Diagnostic, sym: Symbol) -> Diagnostic {
-        let found = self
-            .t
-            .tcx
-            .adts
-            .iter()
-            .find(|def| def.builtin.is_none() && def.variant_index(sym).is_some());
-        match found {
-            Some(def) => d.hint(format!(
-                "did you mean `{}.{}`? Variants can be written unqualified only where the enum type is expected",
-                def.name,
-                self.name(sym)
+        match self.find_variant(sym) {
+            Some(path) => d.hint(format!(
+                "did you mean `{path}`? Variants can be written unqualified only where the enum type is expected"
             )),
             None => d,
         }
+    }
+
+    /// `E.V`, if the program declares an enum `E` with a variant `V` called
+    /// `sym`.
+    pub(crate) fn find_variant(&self, sym: Symbol) -> Option<String> {
+        let tcx = &self.t.tcx;
+        let plain = tcx.adts().iter().map(|d| (d.builtin, &d.name, &d.kind));
+        let generic = tcx.templates().iter();
+        let generic = generic.map(|t| (t.builtin, &t.name, &t.kind));
+        plain
+            .chain(generic)
+            .find_map(|(builtin, name, kind)| match kind {
+                AdtKind::Enum(variants) if builtin.is_none() => {
+                    let v = variants.iter().find(|v| v.sym == sym)?;
+                    Some(format!("{name}.{}", v.name))
+                }
+                AdtKind::Enum(_) | AdtKind::Struct(_) => None,
+            })
     }
 
     fn is_enum(&self, ty: Ty) -> bool {
@@ -996,11 +1301,31 @@ impl Checker<'_> {
     pub(crate) fn qualified_variant(
         &mut self,
         e: ExprId,
-        owner: Ty,
+        owner: TypeRef,
         name: Ident,
         args: Option<&[ExprId]>,
+        expected: Option<Ty>,
     ) -> Ty {
-        let def = self.t.tcx.adt_of(owner).unwrap().1;
+        let ty = self.decl_ty(owner);
+        let def = self.t.tcx.adt_of(ty).unwrap().1;
+        if let Some(which) = def.builtin {
+            let variant = self.name(name.sym).to_string();
+            if let Some(args) = args {
+                self.check_args_only(args);
+            }
+            let msg = format!(
+                "the variants of `{}` are written without its name",
+                which.name()
+            );
+            self.err(
+                Diagnostic::error("E0234", msg)
+                    .primary(self.span(e), "")
+                    .hint(format!(
+                        "write just `{variant}`, and give the value a type, e.g. with `let`"
+                    )),
+            );
+            return Ty::ERROR;
+        }
         let Some(vi) = def.variant_index(name.sym) else {
             let msg = format!(
                 "no variant named `{}` in enum `{}`",
@@ -1011,22 +1336,24 @@ impl Checker<'_> {
                 self.check_args_only(args);
             }
             let d = Diagnostic::error("E0234", msg).primary(name.span, "unknown variant");
-            self.err(self.similar_name_hint(d, name.sym, self.variant_names(owner)));
+            self.err(self.similar_name_hint(d, name.sym, self.variant_names(ty)));
             return Ty::ERROR;
         };
-        self.variant_ctor(e, owner, vi as u32, args, name.span)
+        self.variant_ctor(e, owner, vi as u32, args, name.span, expected)
     }
 
-    /// Checks the construction of variant `vi` of enum `ty`, with `args` if
-    /// it was written as a call. `span` points at the variant name.
+    /// Checks the construction of variant `vi` of enum `owner`, with `args`
+    /// if it was written as a call. `span` points at the variant name.
     pub(crate) fn variant_ctor(
         &mut self,
         e: ExprId,
-        ty: Ty,
+        owner: TypeRef,
         vi: u32,
         args: Option<&[ExprId]>,
         span: Span,
+        expected: Option<Ty>,
     ) -> Ty {
+        let ty = self.decl_ty(owner);
         let def = self.t.tcx.adt_of(ty).unwrap().1;
         let what = def.variant_path(vi);
         let params: Vec<Ty> = def.variants()[vi as usize]
@@ -1056,9 +1383,42 @@ impl Checker<'_> {
                 );
                 return Ty::ERROR;
             }
-            Some(args) => self.check_call_args(e, &format!("variant `{what}`"), &params, args),
-            None => {}
+            Some(_) | None => {}
         }
+        let args = args.unwrap_or(&[]);
+        let what = format!("variant `{what}`");
+        let ty = match owner {
+            TypeRef::Ty(ty) => {
+                self.check_call_args(e, &what, &params, args);
+                ty
+            }
+            TypeRef::Template(t) => {
+                let broken = !self.check_arg_count(e, &what, &params, args);
+                let variant = &self.t.tcx.template(t).kind.variants()[vi as usize].name;
+                let call = if params.is_empty() { "" } else { "(..)" };
+                let example = format!("{}.{variant}{call}", self.type_example(t));
+                let site = Site {
+                    e,
+                    span,
+                    what: format!("type `{}`", self.decl_name(owner)),
+                    example: Some(example),
+                    generics: self.t.tcx.template(t).params.clone(),
+                    from_impl: 0,
+                    known: vec![],
+                    operands: args.iter().copied().zip(params.iter().copied()).collect(),
+                    ret: ty,
+                    broken,
+                };
+                let type_args = self.infer(site, expected);
+                for &extra in args.iter().skip(params.len()) {
+                    self.expr(extra);
+                }
+                match type_args {
+                    Some(type_args) => self.t.tcx.instance(t, type_args),
+                    None => return Ty::ERROR,
+                }
+            }
+        };
         self.t.variant.insert(e, (ty, vi));
         ty
     }

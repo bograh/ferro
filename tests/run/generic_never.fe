@@ -1,0 +1,22 @@
+fn id[T](x: T) -> T { x }
+fn two[A, B](a: A, b: B) -> A { a }
+fn f(b: bool) -> int { if b { return two(return 3, "s") }
+ two(1, id(return 4)) }
+// The left operand never has a value either.
+fn eq[T: Eq](x: T, b: bool) -> bool { if b { return x == x }
+ (return b) == x }
+fn less[T: Ord](x: T, b: bool) -> bool { if b { return x < x }
+ { panic("less") } < x }
+fn shift(x: int) -> int { if x < 3 { return x << 2 }
+ (return x) << x }
+fn main() { println("{} {}", f(true), f(false))
+ println("{} {} {}", eq("a", true), eq(1, false), less('c', true))
+ println("{} {}", shift(2), shift(5))
+ less(1, false); }
+
+// expect:
+// 3 4
+// true false false
+// 8 5
+// expect-exit: 101
+// expect-stderr: panic at generic_never.fe:9:4: less

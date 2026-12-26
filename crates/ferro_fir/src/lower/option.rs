@@ -79,7 +79,7 @@ impl<'a> FnLowerer<'a> {
     /// return of `Err` with the same error, or of `None`. The return drops
     /// every live local, as `return` does.
     pub(super) fn lower_try(&mut self, dest: &Place, a: ExprId, span: Span) {
-        let Some(which) = self.t.tcx.builtin_enum_of(self.t.ty(a)) else {
+        let Some(which) = self.tcx.builtin_enum_of(self.t.ty(a)) else {
             // `(return x)?`: there is nothing to test.
             self.temp_of(a);
             return;

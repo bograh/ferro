@@ -1,0 +1,96 @@
+// A map kept in a vector: two parameters, with bounds on the `impl` blocks
+// that need them.
+type Entry[K, V] struct { key: K, value: V }
+type Map[K, V] struct { entries: Vec[Entry[K, V]] }
+
+impl[K, V] Map[K, V] {
+    fn new() -> Self {
+        Self { entries: vec[] }
+    }
+
+    fn len(&self) -> int {
+        self.entries.len()
+    }
+}
+
+impl[K: Eq, V] Map[K, V] {
+    fn find(&self, key: &K) -> Option[int] {
+        for i in 0..self.entries.len() {
+            if self.entries[i].key == *key {
+                return Some(i)
+            }
+        }
+        None
+    }
+
+    // The old value, if there was one.
+    fn insert(&mut self, key: K, value: V) -> Option[V] {
+        match self.find(&key) {
+            Some(i) => Some(std.mem.replace(&mut self.entries[i].value, value)),
+            None => {
+                self.entries.push(Entry { key, value })
+                None
+            }
+        }
+    }
+
+    fn remove(&mut self, key: &K) -> Option[V] {
+        let i = self.find(key)?
+        let Entry { value, .. } = self.entries.remove(i)
+        Some(value)
+    }
+}
+
+impl[K: Eq, V: Clone] Map[K, V] {
+    fn get(&self, key: &K) -> Option[V] {
+        match self.find(key) {
+            Some(i) => Some(self.entries[i].value.clone()),
+            None => None,
+        }
+    }
+
+    fn get_or(&self, key: &K, other: V) -> V {
+        self.get(key).unwrap_or(other)
+    }
+}
+
+fn count(words: &Vec[String]) -> Map[String, int] {
+    var m: Map[String, int] = Map.new()
+    for w in words {
+        let n = m.get_or(w, 0)
+        m.insert(w.clone(), n + 1);
+    }
+    m
+}
+
+fn main() {
+    let m = count(&"a b a c b a".split_whitespace())
+    println("{} {:?} {:?}", m.len(), m.get(&"a"), m.get(&"z"))
+    println("{:?}", m)
+
+    var lists = Map[int, Vec[String]].new()
+    println("{:?}", lists.insert(1, vec["one"]))
+    println("{:?}", lists.insert(2, vec[]))
+    println("{:?}", lists.insert(1, vec["uno", "eins"]))
+    println("{:?} {:?}", lists.remove(&2), lists.remove(&2))
+    println("{:?}", lists)
+
+    var boxes: Map[char, Box[int]] = Map.new()
+    boxes.insert('x', Box.new(1))
+    boxes.insert('x', Box.new(2))
+    println("{:?} {}", boxes.get(&'x'), boxes.len())
+
+    var units = Map[(), ()].new()
+    println("{:?} {:?}", units.insert((), ()), units.insert((), ()))
+}
+
+// expect:
+// 3 Some(3) None
+// Map { entries: [Entry { key: "a", value: 3 }, Entry { key: "b", value: 2 }, Entry { key: "c", value: 1 }] }
+// None
+// None
+// Some(["one"])
+// Some([]) None
+// Map { entries: [Entry { key: 1, value: ["uno", "eins"] }] }
+// Some(2) 1
+// None Some(())

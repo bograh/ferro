@@ -52,7 +52,11 @@ fn rvalue(m: &FirModule, rv: &Rvalue) -> String {
                 return format!("<variant {v} of non-enum>");
             };
             let def = m.tcx.adt(*id);
-            let name = format!("{}.{}", def.name, def.variants()[*v as usize].name);
+            let name = format!(
+                "{}.{}",
+                m.tcx.display(*ty),
+                def.variants()[*v as usize].name
+            );
             if ops.is_empty() {
                 return name;
             }
@@ -131,7 +135,7 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
             } => {
                 let args: Vec<String> = args.iter().map(operand).collect();
                 let name = match callee {
-                    Callee::Fn(i) => m.fns[*i].name.clone(),
+                    Callee::Fn(i, _) => m.fns[*i].name.clone(),
                     Callee::Print {
                         pieces,
                         newline,

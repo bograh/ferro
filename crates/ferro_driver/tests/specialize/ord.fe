@@ -1,0 +1,43 @@
+// What `T: Copy + Ord + Eq` adds: values are read without moving them.
+type Range struct { lo: T, hi: T }
+
+impl Range {
+    fn holds(&self, x: T) -> bool { self.lo <= x && x < self.hi }
+    fn widen(&mut self, x: T) {
+        if x < self.lo { self.lo = x }
+        if x > self.hi { self.hi = x }
+    }
+}
+
+fn dup(x: T) -> (T, T) { (x, x) }
+fn max(a: T, b: T) -> T { if a >= b { a } else { b } }
+fn sort(v: &mut Vec[T]) {
+    for i in 0..v.len() {
+        var j = i
+        while j > 0 && v[j] < v[j - 1] {
+            v.swap(j, j - 1)
+            j -= 1
+        }
+    }
+}
+fn position(v: &Vec[T], x: T) -> int {
+    for i in 0..v.len() {
+        if v[i] == x { return i }
+    }
+    -1
+}
+
+fn run(xs: Vec[T]) {
+    var v = xs
+    let a = v[0]
+    let b = v[1]
+    println("{:?} {:?} {:?}", dup(a), max(a, b), max(b, a))
+    println("{} {} {} {}", a < b, a <= a, a != b, position(&v, v[2]))
+    sort(&mut v)
+    println("{:?} {}", v, v.contains(&a))
+    var r = Range { lo: a, hi: a }
+    for x in &v { r.widen(*x) }
+    println("{:?} {} {}", r, r.holds(a), r.holds(r.hi))
+    let old = std.mem.replace(&mut v[0], b)
+    println("{:?} {:?} {:?}", old, v[0].clone(), Some(a).unwrap_or(b))
+}

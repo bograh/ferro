@@ -1,0 +1,19 @@
+type S[T] struct { x: Option[T] }
+impl[T] S[T] {
+    fn grow(self) { match self { S { x } => S { x: Some(x) }.grow() } }
+    fn stay(self, n: int) { if n > 0 { self.stay(n - 1) } }
+}
+fn dead[T](x: T) { return
+ dead(Some(x)) }
+fn a[T](x: T) { b(x) }
+fn b[T](x: T) { c(Some(x)) }
+fn c[T](x: T) { a(x) }
+fn gu[T](x: Option[T], n: int) -> bool { match n { 1 | 2 | 3 if gu(mk(&x), n) => true
+ _ => false } }
+fn mk[T](x: &Option[T]) -> Option[Vec[T]] { None }
+fn main() {}
+
+// error: E0242 @ 3:45
+// error: E0242 @ 7:2
+// error: E0242 @ 9:17
+// error: E0242 @ 11:65

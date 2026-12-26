@@ -1,0 +1,58 @@
+// `&mut` to a reference would let a program exchange the reference, or
+// copy a `&mut`.
+
+fn exchange(r: &Vec[int]) {
+    match &mut {r} { // error: E0310 @ 5:16
+        p => {
+            {
+                let x = vec[42]
+                match &x {
+                    q => { *p = q }
+                }
+            }
+            println("{:?}", *p)
+        }
+    }
+}
+
+fn two(a: &mut int, b: &mut int) {
+    *a = 1
+    *b = 2
+}
+
+fn copy(r: &mut int) {
+    match &mut {r} { // error: E0310 @ 24:16
+        p => two(*p, r)
+    }
+}
+
+fn swap(a: &Vec[int], b: &Vec[int]) {
+    std.mem.swap(&mut {a}, &mut if true { b } else { a })
+}
+
+fn each(v: &mut Vec[int]) {
+    for x in &mut {v} { // error: E0310 @ 34:19
+        *x += 1
+    }
+}
+
+fn name(r: &mut int) {
+    match &mut r { // error: E0302 @ 40:16
+        p => **p = 1
+    }
+}
+
+fn main() {
+    exchange(&vec[1])
+    // Reading through a reference to a reference is fine.
+    read(&vec[1])
+}
+
+fn read(r: &Vec[int]) {
+    match &{r} {
+        p => println("{:?}", p)
+    }
+}
+
+// error: E0310 @ 30:23
+// error: E0310 @ 30:33

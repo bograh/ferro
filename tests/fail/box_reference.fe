@@ -1,0 +1,28 @@
+// A box can't hold a reference: the borrow checker would lose sight of
+// what it points to.
+
+fn first(r: &mut Vec[String]) {
+    match Box.new(r) { // error: E0310 @ 5:19
+        h => match &(**h)[0] {
+            s => {
+                r.clear()
+                println("{}", s)
+            }
+        }
+    }
+}
+
+fn show(s: &String) {
+    println("{}", Box.new(s)) // error: E0310 @ 16:27
+}
+
+fn new(s: String) {
+    println("{}", Box.new(&s)) // error: E0310 @ 20:27
+}
+
+fn main() {
+    var v = vec["a"]
+    first(&mut v)
+    show(&"a")
+    new("a")
+}

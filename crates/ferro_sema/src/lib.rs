@@ -2,11 +2,14 @@
 //! by `ExprId` that later stages read alongside the AST.
 
 mod check;
+pub mod endless;
 mod exhaust;
 mod expr;
 mod for_loop;
 pub mod format;
+mod generics;
 mod hints;
+mod infer;
 mod method;
 mod option;
 mod own;
@@ -23,5 +26,6 @@ pub use tables::{
     MethodRes, Res, StringMethod, Tables, VecMethod,
 };
 pub use ty::{
-    AdtDef, AdtId, AdtKind, BuiltinEnum, FieldDef, FloatTy, IntTy, Ty, TyCtx, TyKind, VariantDef,
+    AdtDef, AdtId, AdtKind, AdtTemplate, Bound, BuiltinEnum, FieldDef, FloatTy, IntTy, ParamDef,
+    ParamId, TemplateId, Ty, TyCtx, TyKind, VariantDef,
 };

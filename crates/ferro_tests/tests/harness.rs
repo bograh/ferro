@@ -36,9 +36,10 @@
 //! Run programs must compile without warnings, and each example must have
 //! an `// expect:` block.
 //!
-//! `bench_program_checks` generates a small version of the benchmark
-//! program with `bench/gen.py` and checks, builds and runs it; it is
-//! skipped when `python3` is not on `PATH`, like `bench_script_paths`.
+//! `bench_program_checks` and `bench_generic_program_checks` generate a
+//! small version of the benchmark program with `bench/gen.py` and check,
+//! build and run it; they are skipped when `python3` is not on `PATH`, like
+//! `bench_script_paths`.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -510,18 +511,34 @@ fn fail_tests() {
     );
 }
 
-/// The benchmark generator's program, at 3000 lines: it must check with no
-/// errors or warnings, build, and run to exit 0.
+/// The benchmark generator's program, at 3000 lines.
 #[test]
 fn bench_program_checks() {
     if !on_path("python3") {
         eprintln!("skipping bench_program_checks: `python3` is not on PATH");
         return;
     }
+    check_bench_program(&[]);
+}
+
+/// The same with modules of generic code.
+#[test]
+fn bench_generic_program_checks() {
+    if !on_path("python3") {
+        eprintln!("skipping bench_generic_program_checks: `python3` is not on PATH");
+        return;
+    }
+    check_bench_program(&["--generics"]);
+}
+
+/// The program that `bench/gen.py` writes when given `flags` must check with
+/// no errors or warnings, build, and run to exit 0.
+fn check_bench_program(flags: &[&str]) {
     let dir = ferro_driver::temp_dir("ferro-bench").unwrap();
     let path = dir.join("bench.fe");
     let status = Command::new("python3")
         .arg(root().join("bench/gen.py"))
+        .args(flags)
         .args(["--lines", "3000", "-o"])
         .arg(&path)
         .stderr(Stdio::null())

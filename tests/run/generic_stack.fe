@@ -1,0 +1,121 @@
+// A generic stack over a vector, used with every kind of type argument.
+type Stack[T] struct { items: Vec[T] }
+
+type P struct { x: int, name: String }
+type E enum { A, B(s: String) }
+
+impl[T] Stack[T] {
+    fn new() -> Self {
+        Self { items: Vec.new() }
+    }
+
+    fn of(x: T) -> Stack[T] {
+        var s = Stack[T].new()
+        s.push(x)
+        s
+    }
+
+    fn push(&mut self, x: T) {
+        self.items.push(x)
+    }
+
+    fn pop(&mut self) -> Option[T] {
+        self.items.pop()
+    }
+
+    fn pop_or(&mut self, other: T) -> T {
+        match self.pop() {
+            Some(x) => x,
+            None => other,
+        }
+    }
+
+    // `?` on a generic `Option`.
+    fn pop_two(&mut self) -> Option[(T, T)] {
+        let a = self.pop()?
+        let b = self.pop()?
+        Some((a, b))
+    }
+
+    fn len(&self) -> int {
+        self.items.len()
+    }
+
+    fn into_items(self) -> Vec[T] {
+        let Stack { items } = self
+        items
+    }
+}
+
+// More bounds than the type has, in a second block.
+impl[T: Clone] Stack[T] {
+    fn peek(&self) -> Option[T] {
+        if self.items.is_empty() {
+            return None
+        }
+        Some(self.items[self.items.len() - 1].clone())
+    }
+}
+
+fn exercise[T: Clone](a: T, b: T, c: T) {
+    var s: Stack[T] = Stack.new()
+    println("{:?}", s.peek())
+    s.push(a)
+    s.push(b)
+    let copy = s.clone()
+    println("{} {:?} {:?}", s.len(), s.peek(), copy)
+    println("{:?} {:?}", s.pop_two(), s.pop())
+    println("{:?}", s.pop_or(c))
+    println("{:?}", copy.into_items())
+}
+
+fn main() {
+    exercise(1, 2, 3)
+    exercise((), (), ())
+    exercise("a", "b", "c")
+    exercise(Box.new(1), Box.new(2), Box.new(3))
+    exercise(vec["x"], vec[], vec["y", "z"])
+    exercise(P { x: 1, name: "p" }, P { x: 2, name: "q" }, P { x: 3, name: "r" })
+    exercise(E.A, B("b"), A)
+    println("{:?}", Stack.of(2.5))
+    println("{:?}", Stack[u8].of(7).pop())
+}
+
+// expect:
+// None
+// 2 Some(2) Stack { items: [1, 2] }
+// Some((2, 1)) None
+// 3
+// [1, 2]
+// None
+// 2 Some(()) Stack { items: [(), ()] }
+// Some(((), ())) None
+// ()
+// [(), ()]
+// None
+// 2 Some("b") Stack { items: ["a", "b"] }
+// Some(("b", "a")) None
+// "c"
+// ["a", "b"]
+// None
+// 2 Some(2) Stack { items: [1, 2] }
+// Some((2, 1)) None
+// 3
+// [1, 2]
+// None
+// 2 Some([]) Stack { items: [["x"], []] }
+// Some(([], ["x"])) None
+// ["y", "z"]
+// [["x"], []]
+// None
+// 2 Some(P { x: 2, name: "q" }) Stack { items: [P { x: 1, name: "p" }, P { x: 2, name: "q" }] }
+// Some((P { x: 2, name: "q" }, P { x: 1, name: "p" })) None
+// P { x: 3, name: "r" }
+// [P { x: 1, name: "p" }, P { x: 2, name: "q" }]
+// None
+// 2 Some(B("b")) Stack { items: [A, B("b")] }
+// Some((B("b"), A)) None
+// A
+// [A, B("b")]
+// Stack { items: [2.5] }
+// Some(7)

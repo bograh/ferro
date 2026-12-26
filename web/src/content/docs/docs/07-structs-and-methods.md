@@ -18,7 +18,7 @@ type Point struct {
 
 Write one field per line, or separate fields with commas: `type Point struct { x: int, y: int }`. A field can have any type, including tuples and other structs, and a struct may use types declared later in the file. A struct can't contain itself, directly or through other structs or tuples (E0229): its size would be infinite. A struct can hold itself through a box, though: `next: Box[Node]` (see [Boxes](11-boxes.md#recursive-types)).
 
-A struct with no fields is written `type Empty struct {}`.
+A struct with no fields is written `type Empty struct {}`. A struct can leave the types of its fields open, as in `type Pair[A, B] struct { first: A, second: B }`: see [Generics](19-generics.md#generic-types).
 
 A type can't be named after a built-in type such as `int`, `bool` or `char` (E0212).
 
@@ -145,7 +145,7 @@ Calling a method on the type (`Counter.get()`) or an associated function on a va
 
 ### Rules
 
-- `impl` works for structs declared in the same file. A type may have several `impl` blocks; all names across them must be different (E0212). Two different types may each have a method with the same name.
+- `impl` works for structs declared in the same file. For a generic struct, write `impl[T] Stack[T]` ([chapter 19](19-generics.md#methods)). A type may have several `impl` blocks; all names across them must be different (E0212). Two different types may each have a method with the same name.
 - Methods can't be defined for built-in types such as `int` (E0230).
 - A `self` parameter outside an `impl` block is E0231.
 - Methods and associated functions aren't free functions: inside `impl Counter`, call `Counter.new(...)` or `Self.new(...)`, not `new(...)`.

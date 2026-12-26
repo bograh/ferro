@@ -1,0 +1,11 @@
+fn two[T](x: T, v: Vec[T]) -> (T, T) { let y = x
+ (x, y) }
+fn w[T](v: Vec[T]) { let a = v
+ println("{:?}", v) }
+fn c[T: Clone](v: Vec[T]) { let a = v
+ println("{:?}", v) }
+fn main() {}
+
+// error: E0301 @ 2:3
+// error: E0301 @ 4:18
+// error: E0301 @ 6:18

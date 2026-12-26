@@ -51,6 +51,7 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 15. [Input and files](15-input-and-files.md): `read_line`, `read_file`, their errors
 16. [The `ferro` tool](16-the-ferro-tool.md): `run`, `build`, `check`, and their flags
 17. [Error reference](17-errors.md): every compiler error code and what it means
+19. [Generics](19-generics.md): type parameters on functions, structs, enums and `impl` blocks, type arguments, the bounds `Copy`, `Clone`, `Eq` and `Ord`
 
 ## Status
 
@@ -78,12 +79,13 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 | `Vec[T]`, `vec[...]`, indexing with bounds checks, `String.chars`/`split_whitespace` | Implemented |
 | `for` loops over integer ranges, `&v` and `&mut v`; loop-variable borrows | Implemented |
 | `read_line`, `read_file` | Implemented |
+| Generic functions, types and `impl` blocks; the bounds `Copy`, `Clone`, `Eq` and `Ord` | Implemented |
 | Debug builds that `gdb` and sanitizers map back to `.fe` lines (`#line`) | Implemented |
 | The `ferro` tool: `run`, `build`, `check`, `--release`, `--emit=c`, `--timings`, `--cc`, `--color` | Implemented |
 | Coloured diagnostics | Implemented |
 | Example programs in `examples/` | Implemented |
 | Compile-speed benchmark in [`bench/`](../../../../../bench/README.md) | Implemented |
-| Traits, generics, closures | Planned (v0.2) |
+| Traits, closures, `dyn`, `Rc` | Planned (v0.2) |
 | Packages, `ferro test`, `ferro fmt` | Planned (v0.3) |
 | Goroutines and channels | Planned (v0.4) |
 | Native backend (debug builds faster than `go build`) | Planned (v0.5) |
@@ -118,4 +120,4 @@ Three parts of the spec are not done in v0.1, by choice:
 
 ## Roadmap
 
-See §7 of the [design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#7-roadmap-beyond-this-spec).
+Next is the rest of v0.2, described in the [v0.2 design spec](../../../../../docs/superpowers/specs/2026-12-24-ferro-v0.2-design.md): traits, closures, `dyn` and `Rc`. Generics, its first part, work today. For the versions after that, see §7 of the [v0.1 design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#7-roadmap-beyond-this-spec).

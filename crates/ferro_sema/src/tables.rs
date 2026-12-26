@@ -4,7 +4,7 @@ use ferro_diag::Span;
 use ferro_syntax::Symbol;
 use ferro_syntax::ast::{ExprId, ExprKind, FnDecl, Item, Module, PatId, PatKind, ReceiverKind};
 
-use crate::{FmtPiece, Ty, TyCtx};
+use crate::{FmtPiece, ParamId, Ty, TyCtx};
 
 /// Index into `Tables::locals`. Unique across the whole module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -427,6 +427,9 @@ pub struct FnInfo {
     pub params: Vec<LocalId>,
     /// The type of the `impl` block for methods and associated functions.
     pub owner: Option<Ty>,
+    /// The type parameters: those of the `impl` block, then the
+    /// function's own.
+    pub generics: Vec<ParamId>,
     pub receiver: Option<ReceiverKind>,
     pub source: FnSource,
     pub span: Span,
@@ -439,7 +442,8 @@ pub struct Tables {
     pub locals: Vec<LocalInfo>,
     /// Type of every expression, indexed by `ExprId`.
     pub expr_ty: Vec<Ty>,
-    /// Resolution of every `Name` expression.
+    /// Resolution of every `Name` expression, and of `f[int]` where `f` is
+    /// a function.
     pub res: HashMap<ExprId, Res>,
     /// Resolution of every `MethodCall` expression.
     pub method: HashMap<ExprId, MethodRes>,
@@ -459,6 +463,9 @@ pub struct Tables {
     pub coercions: HashMap<ExprId, Coercion>,
     /// Parsed format string of each `print`/`println`/`eprintln` call, keyed by the call.
     pub fmt: HashMap<ExprId, Vec<FmtPiece>>,
+    /// The type arguments of each call of a generic function or method,
+    /// in the order of `FnInfo::generics`, by the `Call` or `MethodCall`.
+    pub type_args: HashMap<ExprId, Vec<Ty>>,
     pub main_fn: Option<FnId>,
 }
 
@@ -484,16 +491,17 @@ impl Tables {
         if let Some(&(ty, vi)) = self.variant.get(&call) {
             return CallRes::Variant(ty, vi);
         }
-        if !matches!(m.expr(callee).kind, ExprKind::Name(_)) {
-            return CallRes::Expr(callee);
-        }
         match self.res.get(&callee) {
+            // Also for `f[int]`, a function with type arguments.
             Some(&Res::Fn(id)) => CallRes::Fn(id),
             Some(&Res::Builtin(b)) => CallRes::Builtin(b),
             // Not reached yet: calling a variable is E0214, and the type
             // checker doesn't record what the name is.
             Some(Res::Local(_)) => CallRes::Expr(callee),
-            None => CallRes::Unresolved,
+            None => match m.expr(callee).kind {
+                ExprKind::Name(_) => CallRes::Unresolved,
+                _ => CallRes::Expr(callee),
+            },
         }
     }
 

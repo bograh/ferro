@@ -1,0 +1,10 @@
+// Mistakes in a generic body are errors where the body is, even if the
+// function is only used with types for which they would do no harm.
+
+fn dup[T](x: T) -> (T, T) {
+    (x, x) // error: E0301 @ 5:9
+}
+
+fn main() {
+    let _ = dup(1)
+}

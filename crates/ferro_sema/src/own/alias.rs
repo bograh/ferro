@@ -5,9 +5,10 @@
 //! no lifetimes:
 //!
 //! - E0303: the arguments of one call (including an auto-ref'd receiver)
-//!   must not borrow overlapping places in conflicting ways. The string
-//!   operands of `+`, `==` and `!=` are borrowed like call arguments, and
-//!   the left side of a string `+=` like a `&mut self` receiver;
+//!   must not borrow overlapping places in conflicting ways. The operands
+//!   of `+` and comparisons that aren't Copy (strings and type parameters)
+//!   are borrowed like call arguments, and the left side of a string `+=`
+//!   like a `&mut self` receiver;
 //! - E0304: in an arm whose bindings borrow from the scrutinee, the
 //!   scrutinee's place can't be moved, assigned or borrowed `&mut` (nor
 //!   borrowed `&`, if the bindings are `&mut`). The same holds for the
@@ -307,6 +308,8 @@ impl Checker<'_> {
             | ExprKind::Unit
             | ExprKind::Name(_)
             | ExprKind::Continue
+            | ExprKind::TypeArgs(..)
+            | ExprKind::Type(_)
             | ExprKind::Error => {}
             ExprKind::Ref(_, a)
             | ExprKind::Deref(a)
@@ -473,8 +476,8 @@ impl<'c, 'a> Uses<'c, 'a> {
     }
 
     /// `e` is an operand of a binary operator, or the right side of a
-    /// compound assignment. One that isn't Copy (a string operand of `+`,
-    /// `==` or `!=`) is borrowed `&` where it is, not moved.
+    /// compound assignment. One that isn't Copy (a string or a value of a
+    /// type parameter) is borrowed `&` where it is, not moved.
     fn operand(&mut self, e: ExprId) {
         if self.cx.t.tcx.is_copy(self.cx.t.ty(e)) {
             self.value(e);
@@ -614,6 +617,8 @@ impl<'c, 'a> Uses<'c, 'a> {
             | ExprKind::Unit
             | ExprKind::Name(_)
             | ExprKind::Continue
+            | ExprKind::TypeArgs(..)
+            | ExprKind::Type(_)
             | ExprKind::Error => {}
             ExprKind::Ref(mutable, a) => {
                 let access = if *mutable {
@@ -772,6 +777,8 @@ impl Checker<'_> {
             | ExprKind::Unit
             | ExprKind::Name(_)
             | ExprKind::Continue
+            | ExprKind::TypeArgs(..)
+            | ExprKind::Type(_)
             | ExprKind::Error => false,
             ExprKind::Break(Some(v)) => {
                 self.t.tcx.contains_ref(self.t.ty(*v)) || self.breaks_with_ref(*v)
@@ -865,6 +872,8 @@ impl AliasCheck<'_, '_> {
             | ExprKind::Unit
             | ExprKind::Name(_)
             | ExprKind::Continue
+            | ExprKind::TypeArgs(..)
+            | ExprKind::Type(_)
             | ExprKind::Error => {}
             ExprKind::Ref(_, a)
             | ExprKind::Deref(a)
@@ -1086,7 +1095,7 @@ impl AliasCheck<'_, '_> {
         self.check_call(&callee, per_arg);
     }
 
-    /// `a op b` on strings borrows both operands until the result is
+    /// `a op b` on values that aren't Copy borrows both operands until the result is
     /// made, like the arguments of a call: neither may be changed while
     /// the other is evaluated (`s + { s = t; u }`).
     fn binary(&mut self, op: BinOp, a: ExprId, b: ExprId) {

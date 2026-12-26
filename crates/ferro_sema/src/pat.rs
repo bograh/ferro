@@ -9,6 +9,7 @@ use ferro_syntax::ast::*;
 
 use crate::check::{Checker, LoopCx, LoopKind};
 use crate::exhaust::{self, Ctor, DPat};
+use crate::generics::TypeRef;
 use crate::{BuiltinEnum, LocalId, Ty, TyKind};
 
 /// How a binding captures the value it matches. Matching a structural
@@ -84,11 +85,8 @@ impl Checker<'_> {
                         .tcx
                         .adt_of(self.t.tcx.strip_refs(ty))
                         .is_some_and(|(_, d)| d.is_enum());
-                    if let Some((def, vi)) = self.t.tcx.adts.iter().find_map(|d| {
-                        let vi = d.variant_index(name.sym).filter(|_| scrut_is_enum)?;
-                        Some((d, vi as u32))
-                    }) {
-                        let what = format!("variant `{}`", def.variant_path(vi));
+                    if scrut_is_enum && let Some(path) = self.find_variant(name.sym) {
+                        let what = format!("variant `{path}`");
                         self.pat_mismatch(span, ty, &what);
                         self.bind_names_as_error(p, mutable, b);
                         return;
@@ -162,8 +160,8 @@ impl Checker<'_> {
                         self.bind_names_as_error(p, mutable, b);
                         return;
                     };
-                    if named != ty {
-                        let what = format!("a pattern of type `{}`", self.ty_name(named));
+                    if !self.pattern_type_is(named, ty) {
+                        let what = format!("a pattern of type `{}`", self.decl_name(named));
                         self.pat_mismatch(span, ty, &what);
                         self.bind_names_as_error(p, mutable, b);
                         return;
@@ -217,10 +215,20 @@ impl Checker<'_> {
         def.variant_index(sym).map(|i| i as u32)
     }
 
+    /// Whether a pattern written with the type name `named` can match a
+    /// value of type `ty`. A generic type is named without arguments, which
+    /// the matched value gives.
+    fn pattern_type_is(&self, named: TypeRef, ty: Ty) -> bool {
+        match named {
+            TypeRef::Ty(named) => named == ty,
+            TypeRef::Template(_) => self.decl_of(ty) == Some(named),
+        }
+    }
+
     /// The user type called `name` (or `Self`), reporting E0204 if unknown.
-    fn type_named(&mut self, name: Ident) -> Option<Ty> {
+    fn type_named(&mut self, name: Ident) -> Option<TypeRef> {
         let ty = if self.name(name.sym) == "Self" {
-            self.self_ty
+            self.self_ty.map(TypeRef::Ty)
         } else {
             self.type_by_name.get(&name.sym).copied()
         };
@@ -229,7 +237,7 @@ impl Checker<'_> {
             let d = Diagnostic::error("E0204", msg).primary(name.span, "not found");
             self.err(self.similar_name_hint(d, name.sym, self.type_names()));
         }
-        ty.filter(|t| *t != Ty::ERROR)
+        ty.filter(|t| *t != TypeRef::Ty(Ty::ERROR))
     }
 
     fn pat_mismatch(&mut self, span: Span, expected: Ty, found: &str) {
@@ -415,11 +423,12 @@ impl Checker<'_> {
     ) {
         let span = self.m.pat(p).span;
         let named = self.type_named(name);
-        let def = match named.and_then(|t| self.t.tcx.adt_of(t)) {
-            Some((_, def)) if named == Some(ty) && !def.is_enum() => def.clone(),
+        let matches = named.is_some_and(|named| self.pattern_type_is(named, ty));
+        let def = match self.t.tcx.adt_of(ty) {
+            Some((_, def)) if matches && !def.is_enum() => def.clone(),
             _ => {
                 if let Some(named) = named {
-                    let what = format!("a pattern of type `{}`", self.ty_name(named));
+                    let what = format!("a pattern of type `{}`", self.decl_name(named));
                     self.pat_mismatch(span, ty, &what);
                 }
                 self.bind_names_as_error(p, mutable, b);

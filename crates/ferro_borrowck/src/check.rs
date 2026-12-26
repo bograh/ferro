@@ -47,6 +47,13 @@ fn moved_error(m: &FirModule, f: &FirFn, l: Local, used: Span, moved: Span) -> D
     let decl = &f.locals[l.0 as usize];
     let name = decl.name.as_deref().unwrap_or("value");
     let ty = m.tcx.display(decl.ty);
+    let copy = format!("move a copy: `{name}.clone()`");
+    let copy = if m.tcx.satisfies(decl.ty, Bound::Clone) {
+        copy
+    } else {
+        // A type parameter, or a type with one inside.
+        format!("add the bound `Clone` to its type parameter and {copy}")
+    };
     // A move by the use itself, or after it in the source, reached it
     // around a loop. (A move inside the use, as in `(p, p)`, didn't.)
     let moved_label = if moved == used || moved.lo >= used.hi {
@@ -61,7 +68,7 @@ fn moved_error(m: &FirModule, f: &FirFn, l: Local, used: Span, moved: Span) -> D
             "`{name}` has type `{ty}`, which is moved, not copied"
         ))
         .hint(format!(
-            "borrow it with `&{name}` instead of moving it, or move a copy: `{name}.clone()`"
+            "borrow it with `&{name}` instead of moving it, or {copy}"
         ))
 }
 

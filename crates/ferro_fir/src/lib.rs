@@ -2,7 +2,9 @@
 //! operands and terminators. Every backend consumes FIR.
 
 mod fir;
+pub mod growth;
 mod lower;
+pub mod mono;
 pub mod pretty;
 mod validate;
 

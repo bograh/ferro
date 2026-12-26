@@ -1,0 +1,43 @@
+// What `T: Eq + Clone` adds: `==` on operands that stay where they are.
+type Item struct { key: T, n: int }
+
+fn same(a: &T, b: &T) -> bool { *a == *b }
+fn make(x: &T) -> T { x.clone() }
+fn find(v: &Vec[T], x: &T) -> Option[int] {
+    for i in 0..v.len() {
+        if v[i] == *x { return Some(i) }
+    }
+    None
+}
+fn count(items: &Vec[Item], key: &T) -> int {
+    var n = 0
+    for it in items {
+        if it.key == *key { n += it.n }
+        if it.key != *key { n += 100 }
+    }
+    n
+}
+fn dedup(v: Vec[T]) -> Vec[T] {
+    var out: Vec[T] = Vec.new()
+    for x in &v {
+        if !out.contains(x) { out.push(x.clone()) }
+    }
+    out
+}
+
+fn run(xs: Vec[T]) {
+    let v = xs
+    println("{} {}", same(&v[0], &v[0]), same(&v[0], &v[1]))
+    println("{:?} {:?}", find(&v, &v[2]), find(&vec[], &v[2]))
+    let items = vec[Item { key: v[0].clone(), n: 1 }, Item { key: v[1].clone(), n: 2 }]
+    println("{}", count(&items, &v[1]))
+    println("{:?} {}", dedup(v.clone()), v.contains(&v[3]))
+    // Operands that are temporaries, places and locals.
+    let a = v[0].clone()
+    let b = v[1].clone()
+    println("{} {} {}", a == b, a == a, make(&a) == a)
+    println("{} {}", make(&a) == make(&a), make(&a) != make(&b))
+    println("{} {}", v[0] == make(&a), a != v[1])
+    let eaten = vec[a, b]
+    println("{:?}", eaten)
+}

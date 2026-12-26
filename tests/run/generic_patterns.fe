@@ -1,0 +1,95 @@
+// Patterns on generic enums and structs. They are written without type
+// arguments: the matched value has them.
+type Either[A, B] enum { Left(a: A), Right(b: B) }
+type Slot[T] enum { Empty, Full(x: T), Many(first: T, rest: Vec[T]) }
+type W[T] struct { inner: T, tag: int }
+
+fn lefts[A, B](v: Vec[Either[A, B]]) -> (Vec[A], int) {
+    var v = v
+    var out: Vec[A] = vec[]
+    var rights = 0
+    while let Some(e) = v.pop() {
+        match e {
+            Left(a) => out.push(a),
+            Either.Right(_) => { rights += 1 }
+        }
+    }
+    (out, rights)
+}
+
+fn first[T](s: Slot[T], other: T) -> T {
+    match s {
+        Full(x) | Many(x, _) => x,
+        Empty => other,
+    }
+}
+
+// Through a reference, bindings are references.
+fn count[T](s: &Slot[T]) -> int {
+    match s {
+        Slot.Empty => 0,
+        Slot.Full(_) => 1,
+        Slot.Many(_, rest) => rest.len() + 1,
+    }
+}
+
+fn refill[T](s: &mut Slot[T], x: T) {
+    match s {
+        Many(_, rest) => rest.push(x),
+        Full(old) => { *old = x }
+        Empty => { *s = Full(x) }
+    }
+}
+
+fn unwrap_w[T](w: W[Option[T]]) -> Result[T, int] {
+    match w {
+        W { inner: Some(x), .. } => Ok(x),
+        W { inner: None, tag } => Err(tag),
+    }
+}
+
+fn nested(e: Either[Slot[int], (String, bool)]) -> String {
+    match e {
+        Left(Full(1)) => "one",
+        Left(Full(n)) if n > 10 => "big",
+        Left(Empty) | Left(Full(_)) => "small",
+        Left(Many(a, _)) => if a == 0 { "zeros" } else { "many" },
+        Right((s, true)) => s,
+        Right((_, false)) => "false",
+    }
+}
+
+fn main() {
+    let es: Vec[Either[String, int]] = vec[Left("a"), Either.Right(1), Left("b")]
+    println("{:?}", lefts(es))
+    println("{:?} {:?}", first(Slot.Empty, 5), first(Slot.Many("m", vec["n"]), "o"))
+    var s = Slot[Box[int]].Empty
+    println("{}", count(&s))
+    refill(&mut s, Box.new(1))
+    refill(&mut s, Box.new(2))
+    println("{:?} {}", s, count(&s))
+    s = Many(Box.new(3), vec[])
+    refill(&mut s, Box.new(4))
+    println("{:?} {}", s, count(&s))
+    println("{:?}", unwrap_w(W { inner: Some(vec["x"]), tag: 1 }))
+    println("{:?}", unwrap_w(W[Option[()]] { inner: None, tag: 2 }))
+    println("{} {}", nested(Left(Full(1))), nested(Left(Full(11))))
+    println("{} {}", nested(Left(Empty)), nested(Left(Many(0, vec[]))))
+    println("{} {}", nested(Right(("yes", true))), nested(Right(("no", false))))
+    if let Full(x) = &Slot.Full("t") {
+        println("{}", x)
+    }
+}
+
+// expect:
+// (["b", "a"], 1)
+// 5 "m"
+// 0
+// Full(2) 1
+// Many(3, [4]) 2
+// Ok(["x"])
+// Err(2)
+// one big
+// small zeros
+// yes false
+// t

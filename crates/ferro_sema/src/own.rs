@@ -16,7 +16,7 @@ use ferro_syntax::ast::*;
 
 use crate::check::{Checker, Generic};
 use crate::expr::PlaceMut;
-use crate::{ArgUse, BuiltinEnum, LocalId, Res, Ty, TyKind};
+use crate::{ArgUse, Bound, BuiltinEnum, LocalId, Res, Ty, TyKind};
 
 /// Where a type is written, for the E0310 checks.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -25,6 +25,8 @@ pub(crate) enum TypePos {
     Return,
     Field,
     Let,
+    /// A type argument in an expression: the `A` of `f[A](x)`.
+    Arg,
 }
 
 const ESCAPE_HINT: &str =
@@ -44,6 +46,7 @@ impl Checker<'_> {
             (_, TypePos::Return) => self.reject_ref_types(t, "a function can't return a reference"),
             (_, TypePos::Field) => self.reject_ref_types(t, "a field can't hold a reference"),
             (_, TypePos::Let) => self.reject_ref_types(t, "a variable can't hold a reference"),
+            (_, TypePos::Arg) => self.reject_ref_types(t, "a type argument can't be a reference"),
         };
         if ok { ty } else { Ty::ERROR }
     }
@@ -86,10 +89,17 @@ impl Checker<'_> {
     /// Reports references that could outlive the call, match or loop
     /// they were made for (E0310): `&`/`&mut` anywhere but a call
     /// argument, the scrutinee of `match`, `if let` or `while let`, or the
-    /// target of a `for` loop, and tuples and `let`/`var` variables that
-    /// would hold a reference.
+    /// target of a `for` loop, and tuples, `let`/`var` variables and type
+    /// arguments that would hold a reference.
     pub(crate) fn check_ref_escapes(&mut self, body: &Block) {
         self.escapes_in_block(body);
+        // The walk visits every expression, so nothing should be left. A
+        // reference that got away here would be a dangling one.
+        let mut left: Vec<_> = self.ref_args.drain().collect();
+        left.sort_by_key(|(e, _)| *e);
+        for (_, arg) in left {
+            self.ref_arg_error(arg);
+        }
     }
 
     /// Returns true if it reported an error.
@@ -114,6 +124,42 @@ impl Checker<'_> {
     /// Checks `e`; `allowed` says whether `e` may be a `&`/`&mut`
     /// expression. Returns true if it reported an error.
     fn escapes_in(&mut self, e: ExprId, allowed: bool) -> bool {
+        // References in `Stack[&T]` were reported when it was resolved.
+        if self.type_exprs.contains(&e) {
+            return false;
+        }
+        let reported = self.escapes_in_parts(e, allowed);
+        match self.ref_args.remove(&e) {
+            // An error inside `e` is about the same reference: `id(Some(r))`.
+            Some(arg) if !reported => {
+                self.ref_arg_error(arg);
+                true
+            }
+            _ => reported,
+        }
+    }
+
+    /// E0310 for `&mut {r}`, where `r` is a reference. Through it, the
+    /// reference could be exchanged for one to a value that is dropped
+    /// earlier, or be copied, so that two `&mut` lead to one value. The
+    /// borrow rules follow values, not references to references.
+    /// (`&mut r` is E0302: no variable that holds a reference is mutable.)
+    fn mut_ref_to_ref(&mut self, a: ExprId) -> bool {
+        let ty = self.t.ty(a);
+        if self.is_place_form(a) || !self.t.tcx.contains_ref(ty) {
+            return false;
+        }
+        let label = format!("this is a `{}` already", self.ty_name(ty));
+        let span = self.span(a);
+        self.err(
+            Diagnostic::error("E0310", "a `&mut` can't point to a reference")
+                .primary(span, label)
+                .hint("use the reference itself, without `&mut`"),
+        );
+        true
+    }
+
+    fn escapes_in_parts(&mut self, e: ExprId, allowed: bool) -> bool {
         let span = self.span(e);
         match &self.m.expr(e).kind {
             ExprKind::Int(_)
@@ -124,8 +170,13 @@ impl Checker<'_> {
             | ExprKind::Unit
             | ExprKind::Name(_)
             | ExprKind::Continue
+            | ExprKind::TypeArgs(..)
+            | ExprKind::Type(_)
             | ExprKind::Error => false,
-            ExprKind::Ref(_, a) => {
+            ExprKind::Ref(mutable, a) => {
+                if *mutable && self.mut_ref_to_ref(*a) {
+                    return true;
+                }
                 let here = !allowed;
                 if here {
                     self.err(
@@ -157,13 +208,16 @@ impl Checker<'_> {
             }
             ExprKind::MethodCall(recv, _, args) => {
                 let how = self.method_args(e);
+                if self.t.method.get(&e) == Some(&crate::MethodRes::BoxNew) {
+                    return self.escapes_in_elems(args, "a `Box` can't hold a reference", "this");
+                }
                 self.escapes_in(*recv, false) | self.escapes_in_all(args, how.allows_refs())
             }
             ExprKind::Tuple(elems) => {
-                self.escapes_in_elems(elems, "a tuple can't hold a reference")
+                self.escapes_in_elems(elems, "a tuple can't hold a reference", "this element")
             }
             ExprKind::VecLit(elems) => {
-                self.escapes_in_elems(elems, "a `Vec` can't hold a reference")
+                self.escapes_in_elems(elems, "a `Vec` can't hold a reference", "this element")
             }
             ExprKind::StructLit(_, fields) => fields
                 .iter()
@@ -253,16 +307,16 @@ impl Checker<'_> {
         reported
     }
 
-    /// The elements of a tuple or a vector literal, which must not hold
-    /// references (E0310 with message `msg`). Returns true if it reported
-    /// an error.
-    fn escapes_in_elems(&mut self, elems: &[ExprId], msg: &str) -> bool {
+    /// The elements of a tuple or a vector literal, or the contents of a
+    /// new `Box`, which must not hold references (E0310 with message `msg`,
+    /// which calls each `one`). Returns true if it reported an error.
+    fn escapes_in_elems(&mut self, elems: &[ExprId], msg: &str, one: &str) -> bool {
         let mut reported = false;
         for &el in elems {
             if self.escapes_in(el, false) {
                 reported = true;
             } else if self.t.tcx.contains_ref(self.t.ty(el)) {
-                let label = format!("this element is a `{}`", self.ty_name(self.t.ty(el)));
+                let label = format!("{one} is a `{}`", self.ty_name(self.t.ty(el)));
                 let span = self.span(el);
                 self.err(
                     Diagnostic::error("E0310", msg.to_string())
@@ -334,8 +388,8 @@ impl Checker<'_> {
 /// position: one whose value is moved if it isn't Copy. That's every
 /// position except `&` operands, field bases, indexed vectors, `&self`
 /// receivers, `.clone()` receivers, `print` arguments, `for` targets
-/// (which are borrowed), the string
-/// operands of `+`, `==` and `!=` (and the right side of `+=`),
+/// (which are borrowed), the operands of `+` and comparisons that aren't
+/// Copy (strings and type parameters, and the right side of `+=`),
 /// assignment targets and scrutinees (which move only if a pattern binds
 /// by value).
 struct MoveCheck<'c, 'a> {
@@ -422,8 +476,9 @@ impl MoveCheck<'_, '_> {
         }
         let span = self.cx.span(e);
         let text = self.cx.place_text(e);
-        let takes = self.cx.t.tcx.has_empty_value(self.cx.t.ty(e));
-        let ty = self.cx.ty_name(self.cx.t.ty(e));
+        let moved = self.cx.t.ty(e);
+        let takes = self.cx.t.tcx.has_empty_value(moved);
+        let ty = self.cx.ty_name(moved);
         let d = match &self.cx.m.expr(e).kind {
             ExprKind::Name(_) => match self.cx.t.res.get(&e) {
                 Some(Res::Local(l)) if self.guard.contains(l) => {
@@ -519,6 +574,12 @@ impl MoveCheck<'_, '_> {
             }
             None => d,
         };
+        // Following a hint must not lead straight into E0225.
+        let d = if d.hints.iter().any(|h| h.contains(".clone()")) {
+            self.cx.with_bound_hint(d, moved, Bound::Clone)
+        } else {
+            d
+        };
         self.cx.err(d);
     }
 
@@ -574,6 +635,9 @@ impl MoveCheck<'_, '_> {
 
     /// Checks the parts of `e`.
     fn visit(&mut self, e: ExprId) {
+        if self.cx.type_exprs.contains(&e) {
+            return;
+        }
         match &self.cx.m.expr(e).kind {
             ExprKind::Int(_)
             | ExprKind::Float(_)
@@ -583,6 +647,8 @@ impl MoveCheck<'_, '_> {
             | ExprKind::Unit
             | ExprKind::Name(_)
             | ExprKind::Continue
+            | ExprKind::TypeArgs(..)
+            | ExprKind::Type(_)
             | ExprKind::Error => {}
             ExprKind::Ref(_, a)
             | ExprKind::Deref(a)
@@ -700,8 +766,8 @@ impl MoveCheck<'_, '_> {
     }
 
     /// `e` is an operand of a binary operator, or the right side of a
-    /// compound assignment. Those that aren't Copy (strings, for `+`,
-    /// `==` and `!=`) are only read.
+    /// compound assignment. Those that aren't Copy (strings, and values of
+    /// a type parameter) are only read.
     fn operand(&mut self, e: ExprId) {
         if self.cx.t.tcx.is_copy(self.cx.t.ty(e)) {
             self.consumed(e);
