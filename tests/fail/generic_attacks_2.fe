@@ -1,0 +1,69 @@
+// Ways to smuggle a reference, a second `&mut` or a wrong type through
+// generic code.
+
+type Pair[T] struct {
+    a: T
+    b: T
+}
+
+type Stack[T] struct { items: Vec[T] }
+
+type Tree[T] enum {
+    Leaf
+    Node(l: Box[Tree[T]], x: T, r: Box[Tree[T]])
+}
+
+fn id[T](x: T) -> T { x }
+
+fn keep[T](v: &mut Vec[T], x: T) { v.push(x) }
+fn hold[T](x: T) {
+    var v = Vec[T].new()
+    keep(&mut v, x)
+}
+fn stored(r: &String) { hold(r) } // error: E0310 @ 23
+fn returned(r: &String) -> int { id(r).len() } // error: E0310 @ 24
+fn explicit(r: &String) -> int { id[&String](r).len() } // error: E0310 @ 25
+fn hidden(r: &String) { id(Some(r)) } // error: E0310 @ 26
+fn field(r: &String) { let p = Pair { a: r, b: r } } // error: E0310 @ 27
+
+fn first[T](v: &Vec[T]) -> T { v[0] } // error: E0306 @ 29
+fn steal[T](r: &T) -> T { *r } // error: E0305 @ 30
+
+fn swap2[T](a: &mut T, b: &mut T) { std.mem.swap(a, b) }
+fn twice() {
+    var x = "a"
+    swap2(&mut x, &mut x) // error: E0303 @ 35
+    var v = vec["a", "b"]
+    swap2(&mut v[0], &mut v[1]) // error: E0303 @ 37
+}
+
+fn grow[T: Clone](v: &mut Vec[T]) {
+    for x in &*v {
+        v.push(x.clone()) // error: E0304 @ 42
+    }
+}
+
+impl[T] Stack[T] {
+    fn peek(&self) -> &T { &self.items[0] } // error: E0310 @ 47:23
+}
+
+fn f(a: Pair[int]) {}
+fn mixed() { f(Pair { a: "x", b: "y" }) } // error: E0202 @ 51
+
+fn dup2[T: Copy](x: T) -> (T, T) { (x, x) }
+fn not_copy() { dup2("s") } // error: E0241 @ 54
+
+type W[T] struct { x: T }
+type A struct { x: W[A] } // error: E0229 @ 57
+
+fn hole[T](r: &mut T) -> T { std.mem.take(r) } // error: E0240 @ 59
+
+fn missing[T](t: Tree[T]) -> T {
+    match t { // error: E0401 @ 62
+        Node(_, x, _) => x
+    }
+}
+
+fn main() {}
+
+// error: E0310 @ 47:28

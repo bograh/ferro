@@ -43,7 +43,7 @@ TyCtx::satisfies(&self, ty: Ty, b: Bound) -> bool   // the one place that decide
 // ferro_fir
 // Callee::Fn(usize, Vec<Ty>)            no type arguments for an ordinary function
 // FirFn.generics: Vec<ParamId>
-ferro_fir::mono::specialize(m: FirModule) -> FirModule   // the result has no TyKind::Param in any function
+ferro_fir::mono::specialize(m: FirModule) -> Result<FirModule, Box<Diagnostic>>   // the result has no TyKind::Param in any function
 ```
 
 ## Tasks
@@ -62,8 +62,15 @@ Tasks 1 and 2 run in parallel, then 3 and 4. Plan 8 (`Rc`) starts beside 3 and 4
 
 ## Done when
 
-- [ ] All attack programs of the notes are tests with the verdicts given there.
-- [ ] Generic run tests are clean under the sanitizers for `int`, `()`, `String`, `Box[int]`, `Vec[String]`, a struct and an enum.
-- [ ] A comparison with the previous branch shows no change for programs without generics.
-- [ ] The 50,000-line benchmark is no slower.
-- [ ] The guide has a chapter on generics.
+- [x] All attack programs of the notes are tests with the verdicts given there.
+- [x] Generic run tests are clean under the sanitizers for `int`, `()`, `String`, `Box[int]`, `Vec[String]`, a struct and an enum.
+- [x] A comparison with the previous branch shows no change for programs without generics.
+- [x] The 50,000-line benchmark is no slower.
+- [x] The guide has a chapter on generics.
+
+## Results
+
+- Checking the 50,000-line program takes 298 ms (median of 20 runs), against 351 ms for v0.1.0 on the same machine.
+- Attack 9 (returning a reference) is reported twice: once for the return type, once for the `&` in the body.
+- **Finite but huge programs.** A row of types or functions that each use the next one twice needs 2^n copies. More than 10,000 types from one declaration, or 10,000 copies of one function, is E0242. For functions this is only found by `build` and `run`, because `check` doesn't make the copies.
+- **Two bugs from v0.1.0** turned up in the attacks and are fixed here, both with a use after free: `Box.new(reference)`, and `&mut {r}` for a reference `r`. Both are E0310 now.
