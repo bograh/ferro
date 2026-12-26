@@ -107,7 +107,9 @@ impl Checker<'_> {
             let msg = "the `?` operator can only be applied to an `Option` or a `Result`";
             let d = Diagnostic::error("E0238", msg)
                 .primary(span, format!("this is a `{}`", self.ty_name(ty)));
-            let d = if self
+            let d = if self.around_rc_deref(a).is_some() {
+                d.hint("the value in an `Rc` may have other owners, so `?` can't take it apart; match on a reference to it, or use `?` on a copy")
+            } else if self
                 .t
                 .tcx
                 .builtin_enum_of(self.t.tcx.auto_deref(ty))

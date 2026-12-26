@@ -51,6 +51,7 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 15. [Input and files](15-input-and-files.md): `read_line`, `read_file`, their errors
 16. [The `ferro` tool](16-the-ferro-tool.md): `run`, `build`, `check`, and their flags
 17. [Error reference](17-errors.md): every compiler error code and what it means
+18. [Sharing with Rc](18-rc.md): `Rc[T]`, handles and `.clone()`, `Rc.count`, `Rc.ptr_eq`, `Rc.try_unwrap`, why shared values are read-only, shared lists. Read it after [Boxes](11-boxes.md)
 19. [Generics](19-generics.md): type parameters on functions, structs, enums and `impl` blocks, type arguments, the bounds `Copy`, `Clone`, `Eq` and `Ord`
 
 ## Status
@@ -73,6 +74,7 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 | References (`&T`, `&mut T`) as parameters, `&`/`*`, auto-deref, matching on references, conversions at calls | Implemented |
 | Aliasing checks | Implemented |
 | `Box[T]`, recursive types, deterministic drops | Implemented |
+| `Rc[T]`: shared read-only values, `Rc.count`, `Rc.ptr_eq`, `Rc.try_unwrap` | Implemented |
 | `std.mem.swap`, `std.mem.replace` | Implemented |
 | `Option`, `Result`, `Some`/`None`/`Ok`/`Err`, `?`, `unwrap` and friends | Implemented |
 | `String`: literals, `==`, `+`, methods, `parse_int`/`parse_float`; `std.mem.take` | Implemented |
@@ -120,4 +122,4 @@ Three parts of the spec are not done in v0.1, by choice:
 
 ## Roadmap
 
-Next is the rest of v0.2, described in the [v0.2 design spec](../../../../../docs/superpowers/specs/2026-12-24-ferro-v0.2-design.md): traits, closures, `dyn` and `Rc`. Generics, its first part, work today. For the versions after that, see §7 of the [v0.1 design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#7-roadmap-beyond-this-spec).
+Next is the rest of v0.2, described in the [v0.2 design spec](../../../../../docs/superpowers/specs/2026-12-24-ferro-v0.2-design.md): traits, closures and `dyn`. Generics and `Rc`, its first parts, work today. For the versions after that, see §7 of the [v0.1 design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#7-roadmap-beyond-this-spec).

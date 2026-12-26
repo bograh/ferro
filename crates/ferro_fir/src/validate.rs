@@ -564,6 +564,48 @@ impl Validator<'_> {
         Ok(())
     }
 
+    /// A call of the `Rc` function `f`: its arguments, and a destination
+    /// for what it returns.
+    fn rc_call(&self, f: RcFn, args: &[Operand], dest_ty: Ty) -> Result<(), String> {
+        let tcx = &self.m.tcx;
+        let tys = args
+            .iter()
+            .map(|a| self.operand_ty(a))
+            .collect::<Result<Vec<Ty>, String>>()?;
+        let is_rc_ref = |ty: Ty| match tcx.pointee(ty) {
+            Some((rc, false)) => tcx.rc_inner(rc).is_some(),
+            _ => false,
+        };
+        let (args_ok, dest_ok) = match (f, tys.as_slice()) {
+            (RcFn::New, &[t]) => (true, tcx.rc_inner(dest_ty) == Some(t)),
+            (RcFn::TryUnwrap, &[rc]) => (
+                tcx.rc_inner(rc).is_some(),
+                tcx.builtin_enum_of(dest_ty) == Some(BuiltinEnum::Result)
+                    && tcx.builtin_payload(dest_ty, BuiltinEnum::OK) == tcx.rc_inner(rc)
+                    && tcx.builtin_payload(dest_ty, BuiltinEnum::ERR) == Some(rc),
+            ),
+            (RcFn::PtrEq, &[a, b]) => (is_rc_ref(a) && a == b, dest_ty == Ty::BOOL),
+            (RcFn::Count, &[r]) => (is_rc_ref(r), dest_ty == Ty::I64),
+            (RcFn::New | RcFn::TryUnwrap | RcFn::PtrEq | RcFn::Count, _) => (false, true),
+        };
+        if !args_ok {
+            let tys: Vec<String> = tys.iter().map(|t| self.ty_name(*t)).collect();
+            return Err(format!(
+                "call to `Rc.{}` with arguments ({})",
+                f.name(),
+                tys.join(", ")
+            ));
+        }
+        if !dest_ok {
+            return Err(format!(
+                "call to `Rc.{}` returns into a `{}`",
+                f.name(),
+                self.ty_name(dest_ty)
+            ));
+        }
+        Ok(())
+    }
+
     fn statement(&self, s: &Statement) -> Result<(), String> {
         let (place, rv) = match &s.kind {
             StatementKind::Assign(place, rv) => (place, rv),
@@ -744,6 +786,12 @@ impl Validator<'_> {
                             return Err(format!("call to `Vec.{}` has no return block", vm.name()));
                         }
                         self.vec_call(*vm, args, dest_ty)
+                    }
+                    Callee::Rc(f) => {
+                        if target.is_none() {
+                            return Err(format!("call to `Rc.{}` has no return block", f.name()));
+                        }
+                        self.rc_call(*f, args, dest_ty)
                     }
                     Callee::ReadLine | Callee::ReadFile => {
                         if target.is_none() {
@@ -1053,6 +1101,58 @@ mod tests {
         assert_eq!(
             with_call(&m, wrong),
             Err("invalid FIR in `main`: bb0: second argument to `std.mem.replace` has type `bool`, expected `i64`".into())
+        );
+    }
+
+    #[test]
+    fn checks_rc_calls() {
+        // `_2: Rc[i64]`, `_3: &Rc[i64]`, `_4: Result[i64, Rc[i64]]`,
+        // `_5: bool`.
+        let mut m = module(unit_fn(vec![], Terminator::Return));
+        let rc = m.tcx.intern(TyKind::Rc(Ty::I64));
+        let rc_ref = m.tcx.intern(TyKind::Ref(false, rc));
+        let result = m.tcx.result(Ty::I64, rc);
+        let f = &mut m.fns[0];
+        for ty in [rc, rc_ref, result, Ty::BOOL] {
+            f.locals.push(LocalDecl { ty, name: None });
+        }
+        let copy = |l: u32| Operand::Copy(Place::local(Local(l)));
+        let mv = |l: u32| Operand::Move(Place::local(Local(l)));
+        let check = |f: RcFn, args: Vec<Operand>, dest: u32| {
+            let mut m = m.clone();
+            m.fns[0].blocks = vec![
+                BasicBlock {
+                    stmts: vec![],
+                    term: Terminator::Call {
+                        callee: Callee::Rc(f),
+                        args,
+                        dest: Place::local(Local(dest)),
+                        target: Some(BlockId(1)),
+                        span: Span::new(0, 0),
+                    },
+                },
+                BasicBlock {
+                    stmts: vec![assign(0, Rvalue::Use(Operand::unit()))],
+                    term: Terminator::Return,
+                },
+            ];
+            validate(&m)
+        };
+        assert_eq!(check(RcFn::New, vec![copy(1)], 2), Ok(()));
+        assert_eq!(check(RcFn::TryUnwrap, vec![mv(2)], 4), Ok(()));
+        assert_eq!(check(RcFn::PtrEq, vec![copy(3), copy(3)], 5), Ok(()));
+        assert_eq!(check(RcFn::Count, vec![copy(3)], 1), Ok(()));
+        assert_eq!(
+            check(RcFn::New, vec![copy(5)], 2),
+            Err("invalid FIR in `main`: bb0: call to `Rc.new` returns into a `Rc[i64]`".into())
+        );
+        assert_eq!(
+            check(RcFn::Count, vec![mv(2)], 1),
+            Err("invalid FIR in `main`: bb0: call to `Rc.count` with arguments (Rc[i64])".into())
+        );
+        assert_eq!(
+            check(RcFn::TryUnwrap, vec![mv(2)], 1),
+            Err("invalid FIR in `main`: bb0: call to `Rc.try_unwrap` returns into a `i64`".into())
         );
     }
 

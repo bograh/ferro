@@ -1,0 +1,32 @@
+// A handle is moved like any other value, in generic code too.
+fn make[T](x: T) -> Rc[T] { Rc.new(x) }
+fn m1[T](r: Rc[T]) -> Rc[T] {
+    let s = r
+    r // error: E0301 @ 5
+}
+fn m2[T](r: Rc[T]) -> int {
+    let x = Rc.try_unwrap(r)
+    Rc.count(&r) // error: E0301 @ 9
+}
+fn m3[T](r: Rc[T]) { let a = (r, r) } // error: E0301 @ 11
+fn m4[T](r: Rc[T], b: bool) -> Rc[T] {
+    if b { make(r); }
+    r // error: E0301 @ 14
+}
+fn m5[T](r: Rc[T]) { for i in 0..2 { let x = r } } // error: E0301 @ 16
+fn m6[T](x: T) -> Rc[T] {
+    let r = make(x)
+    make(x) // error: E0301 @ 19
+}
+fn m7[T](x: Rc[T]) -> Rc[T] {
+    match Rc.try_unwrap(x) {
+        Ok(v) => make(v)
+        Err(_) => x // error: E0301 @ 24
+    }
+}
+// The contents may be `Copy`; the handle never is.
+fn m8[T: Copy](r: Rc[T]) -> T {
+    let s = r
+    *r // error: E0301 @ 30
+}
+fn main() {}

@@ -1,0 +1,105 @@
+// What generic code can't do with an `Rc[T]`: the same as other code.
+type Cell[T] struct { v: T, log: Vec[T] }
+type Pair[A, B] struct { a: A, b: B }
+impl[T] Cell[T] {
+    fn set(&mut self, x: T) { self.v = x }
+    fn into(self) -> T {
+        let Cell { v, .. } = self
+        v
+    }
+}
+fn put[T](slot: &mut T, x: T) { *slot = x }
+fn push[T](v: &mut Vec[T], x: T) { v.push(x) }
+fn both[T](a: &T, b: int) {}
+fn both_rc[T](a: &T, b: Rc[T]) {}
+fn make[T](x: T) -> Rc[T] { Rc.new(x) }
+
+// Writing to the contents.
+fn w1[T](r: Rc[T], x: T) { *r = x } // error: E0302 @ 18
+fn w2[T](r: &mut Rc[T], x: T) { **r = x } // error: E0302 @ 19
+fn w3[T](r: &mut Rc[T], x: T) { put(&mut **r, x) } // error: E0302 @ 20
+fn w4[T](r: &mut Rc[T], x: T) { put(r, x) } // error: E0202 @ 21
+fn w5[T](r: Rc[Cell[T]], x: T) { r.set(x) } // error: E0302 @ 22
+fn w6[T](r: Rc[Cell[T]], x: T) { r.v = x } // error: E0302 @ 23
+fn w7[T](r: &mut Rc[Vec[T]], x: T) { r.push(x) } // error: E0302 @ 24
+fn w8[T](r: &mut Rc[Vec[T]], x: T) { push(r, x) } // error: E0202 @ 25
+fn w9[T](r: &mut Rc[Vec[T]]) { for x in &mut **r {} } // error: E0302 @ 26
+fn w10[T](r: &mut Rc[Option[T]]) { match &mut **r { x => {} } } // error: E0302 @ 27
+fn w11[T: Copy](r: &mut Rc[T], x: T) { std.mem.swap(&mut **r, &mut *make(x)) } // error: E0302 @ 28:58
+// error: E0302 @ 28:68
+fn w12[Rc](r: &mut Rc, x: Rc) { *r = x }
+fn w13(r: Rc[int]) { put(&mut *r, 1) } // error: E0302 @ 31
+
+// Taking the contents out.
+fn m1[T](r: Rc[T]) -> T { *r } // error: E0305 @ 34
+fn m2[T: Clone](r: &Rc[T]) -> T { **r } // error: E0305 @ 35
+fn m3[T](r: Rc[Cell[T]]) -> T { r.v } // error: E0305 @ 36
+fn m4[T](r: Rc[Cell[T]]) -> T { r.into() } // error: E0305 @ 37
+fn m5[T](r: Rc[Option[T]]) -> T { r.unwrap() } // error: E0305 @ 38
+fn m6[T](r: Rc[Option[T]]) -> T {
+    match *r { // error: E0305 @ 40
+        Some(x) => x
+        None => panic("")
+    }
+}
+fn m7[T](r: Rc[(T, int)]) -> T { r.0 } // error: E0305 @ 45
+fn m8[T](r: Rc[Vec[T]]) -> T { r[0] } // error: E0306 @ 46
+fn m9[T](r: Rc[T]) -> T { r.clone() } // error: E0202 @ 47
+fn m10[T](r: Rc[T]) -> T { (*r).clone() } // error: E0225 @ 48
+fn m11[T](x: T) -> T { *make(x) } // error: E0305 @ 49
+
+// References as contents.
+fn r1[T](x: &T) { let r = Rc.new(x) } // error: E0310 @ 52
+fn r2[T](x: &T) { let r = Box.new(x) } // error: E0310 @ 53
+fn r3[T](x: T) { let r = Rc.new(&x) } // error: E0310 @ 54
+fn r4[T](x: &T) { let r = Rc[&T].new(x) } // error: E0310 @ 55
+fn r5[T](x: Rc[&T]) {} // error: E0310 @ 56
+type Holder[T] struct { r: Rc[&T] } // error: E0310 @ 57
+fn r6(x: &int) { let r = make(x) } // error: E0310 @ 58
+fn r7[T](x: &T) { make(Rc.new(x)); } // error: E0310 @ 59
+fn r8[T](x: &Pair[T, int]) { match x { Pair { a, .. } => { let r = Rc.new(a) } } } // error: E0310 @ 60
+fn r9(v: &Vec[int]) { for x in v { make(x); } } // error: E0310 @ 61
+
+// Letting go of a handle while something in it is borrowed.
+fn b1[T](r: Rc[T]) { both_rc(&*r, r) } // error: E0303 @ 64
+fn b2[T](r: Rc[T], s: Rc[T]) {
+    var r = r
+    both(&*r, { r = s // error: E0303 @ 67
+        1 })
+}
+fn b3[T](r: Rc[Option[T]]) {
+    var r = r
+    if let Some(x) = &*r {
+        r = Rc.new(None) // error: E0304 @ 73
+        println("{:?}", x)
+    }
+}
+fn b4[T](v: &mut Vec[Rc[Vec[T]]]) { for x in &*v[0] { v.clear() } } // error: E0304 @ 77
+fn b5[T: Eq](r: Rc[T], a: T, b: T) -> bool {
+    var r = r
+    *r == { r = Rc.new(a) // error: E0303 @ 80
+        b }
+}
+
+// Two handles have no `==` or `<` yet, whatever the contents have. An `Rc`
+// is never `Copy`.
+fn eq[T: Eq](a: T, b: T) -> bool { a == b }
+fn less[T: Ord](a: T, b: T) -> bool { a < b }
+fn copy[T: Copy](a: T) {}
+fn c1[T: Eq](a: Rc[T], b: Rc[T]) -> bool { a == b } // error: E0219 @ 89
+fn c2[T: Ord](a: Rc[T], b: Rc[T]) -> bool { a < b } // error: E0219 @ 90
+fn c3[T: Eq](a: Rc[T], b: Rc[T]) -> bool { eq(a, b) } // error: E0241 @ 91
+fn c4(a: Rc[int], b: Rc[int]) -> bool { less(a, b) } // error: E0241 @ 92
+fn c5[T: Copy](a: Rc[T]) { copy(a) } // error: E0241 @ 93
+fn c6[T](a: Rc[T], b: Rc[T]) -> bool { *a == *b } // error: E0219 @ 94
+
+// Types that would never end.
+type Grow[T] struct { x: Option[Rc[Grow[Vec[T]]]] } // error: E0242 @ 97
+type Grow2[T] struct { x: Option[Rc[Grow2[Rc[T]]]] } // error: E0242 @ 98
+type Swap[A, B] struct { x: Option[Rc[Swap[B, A]]] }
+
+// A type parameter called `Rc` is no `Rc`.
+fn p1[Rc](x: Rc) { let r = Rc.new(x) } // error: E0225 @ 102
+fn p2[Rc](x: Rc[int]) {} // error: E0236 @ 103
+
+fn main() {}

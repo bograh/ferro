@@ -11,7 +11,7 @@ use ferro_diag::{Diagnostic, Span};
 use ferro_syntax::Symbol;
 use ferro_syntax::ast::*;
 
-use crate::check::{Checker, is_builtin_type_name};
+use crate::check::{Checker, is_builtin_type_name, is_reserved_type_name};
 use crate::own::TypePos;
 use crate::{Bound, ParamDef, ParamId, TemplateId, Ty, TyKind};
 
@@ -165,7 +165,7 @@ impl Checker<'_> {
     /// type parameter: it is a type's or another parameter's.
     fn param_name_taken(&mut self, name: Ident) -> bool {
         let text = self.name(name.sym).to_string();
-        let d = if is_builtin_type_name(&text) {
+        let d = if is_reserved_type_name(&text) {
             Diagnostic::error("E0212", format!("the name `{text}` is a built-in type"))
                 .primary(name.span, "can't be used as a type parameter")
         } else if let Some(&span) = self.type_spans.get(&name.sym) {
@@ -352,9 +352,8 @@ impl Checker<'_> {
                 found?.first().copied()
             }
             (_, Bound::Clone) => tcx
-                .parts_with_params(ty)
+                .clone_params(ty)
                 .into_iter()
-                .filter(|t| *t != ty)
                 .find_map(|t| match tcx.kind(t) {
                     TyKind::Param(p) if !tcx.satisfies(t, b) => Some(*p),
                     _ => None,
@@ -392,7 +391,11 @@ impl Checker<'_> {
                 TyKind::Param(_) => {}
                 // Fields can't hold references (E0310), so only the type
                 // arguments of a struct or enum matter.
-                TyKind::Tuple(_) | TyKind::Adt(_) | TyKind::Box(_) | TyKind::Vec(_) => {}
+                TyKind::Tuple(_)
+                | TyKind::Adt(_)
+                | TyKind::Box(_)
+                | TyKind::Vec(_)
+                | TyKind::Rc(_) => {}
             }
             todo.extend(self.t.tcx.parts(kind));
         }

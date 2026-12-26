@@ -26,6 +26,15 @@ void *ferro_alloc(size_t size) {
 
 void ferro_free(void *p) { free(p); }
 
+void *ferro_rc_alloc(size_t size) {
+    char *header = ferro_alloc(FERRO_RC_HEADER + size);
+    void *value = header + FERRO_RC_HEADER;
+    *ferro_rc_count(value) = 1;
+    return value;
+}
+
+void ferro_rc_free(void *value) { ferro_free((char *)value - FERRO_RC_HEADER); }
+
 void ferro_write_str(FILE *f, const char *s, size_t len) { fwrite(s, 1, len, f); }
 
 void ferro_write_i64(FILE *f, int64_t v) { fprintf(f, "%" PRId64, v); }

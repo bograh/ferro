@@ -1,0 +1,299 @@
+// `Rc[T]` in generic code: a list and a tree that share their parts, for
+// many types `T`, also those that are never dropped or are an `Rc`
+// themselves. The sanitized run checks that each value is freed with its
+// last handle, once.
+type Node[T] struct { value: T, next: Option[Rc[Node[T]]] }
+type List[T] struct { head: Option[Rc[Node[T]]] }
+type Tree[K, V] enum { Tip, Bin(l: Rc[Tree[K, V]], k: K, v: V, r: Rc[Tree[K, V]]) }
+type Pair[A, B] struct { a: A, b: B }
+
+impl[T] List[T] {
+    fn new() -> Self { Self { head: None } }
+
+    // A longer list. The old one stays as it is and is the new one's end.
+    fn push(&self, value: T) -> Self {
+        Self { head: Some(Rc.new(Node { value, next: self.head.clone() })) }
+    }
+
+    fn len(&self) -> int {
+        var n = 0
+        var cur = self.head.clone()
+        while let Some(node) = cur {
+            n += 1
+            cur = node.next.clone()
+        }
+        n
+    }
+
+    fn handles(&self) -> int {
+        match &self.head {
+            Some(node) => Rc.count(node)
+            None => 0
+        }
+    }
+
+    // Takes the nodes apart that nobody else holds.
+    fn take(self) -> Vec[T] {
+        var out = Vec[T].new()
+        let List { head } = self
+        var cur = head
+        while let Some(rc) = cur {
+            cur = match Rc.try_unwrap(rc) {
+                Ok(node) => {
+                    let Node { value, next } = node
+                    out.push(value)
+                    next
+                }
+                Err(_) => None
+            }
+        }
+        out
+    }
+}
+
+impl[T: Clone] List[T] {
+    fn to_vec(&self) -> Vec[T] {
+        var out = Vec[T].new()
+        var cur = self.head.clone()
+        loop {
+            cur = match &cur {
+                Some(node) => {
+                    out.push(node.value.clone())
+                    node.next.clone()
+                }
+                None => return out
+            }
+        }
+    }
+}
+
+impl[K: Ord + Clone, V: Clone] Tree[K, V] {
+    // Copies the nodes on the way to `k` and shares the rest.
+    fn insert(t: &Rc[Tree[K, V]], k: K, v: V) -> Rc[Tree[K, V]] {
+        match &**t {
+            Tip => Rc.new(Tree.Bin(t.clone(), k, v, t.clone()))
+            Bin(l, k2, v2, r) => if k < *k2 {
+                Rc.new(Tree.Bin(Tree.insert(l, k, v), k2.clone(), v2.clone(), r.clone()))
+            } else if k > *k2 {
+                Rc.new(Tree.Bin(l.clone(), k2.clone(), v2.clone(), Tree.insert(r, k, v)))
+            } else {
+                Rc.new(Tree.Bin(l.clone(), k, v, r.clone()))
+            }
+        }
+    }
+
+    fn get(&self, k: &K) -> Option[V] {
+        match self {
+            Tip => None
+            Bin(l, k2, v, r) => if *k < *k2 { l.get(k) } else if *k > *k2 { r.get(k) } else { Some(v.clone()) }
+        }
+    }
+
+    fn size(&self) -> int {
+        match self {
+            Tip => 0
+            Bin(l, _, _, r) => l.size() + 1 + r.size()
+        }
+    }
+}
+
+fn share[T](x: T) -> Rc[T] { Rc.new(x) }
+
+fn give_up[T](x: T) {}
+
+fn look[T](x: &T) { print("{:?} ", x) }
+
+fn holders[T](r: &Rc[T]) -> int { Rc.count(r) }
+
+// Every `Rc` can be cloned, whatever is in it.
+fn twice[T](x: T) -> (Rc[T], Rc[T]) {
+    let r = Rc.new(x)
+    (r.clone(), r)
+}
+
+fn into_inner[T: Clone](r: Rc[T]) -> T {
+    match Rc.try_unwrap(r) {
+        Ok(x) => x
+        Err(r) => (*r).clone()
+    }
+}
+
+// Temporary handles, in every place where one can end.
+fn temporaries[T: Clone](x: &T) {
+    look(&*share(x.clone()))
+    if let Some(y) = &*share(Some(x.clone())) { look(y) }
+    var i = 0
+    while let Some(y) = &*share(Some(x.clone())) {
+        look(y)
+        i += 1
+        if i == 2 { break }
+    }
+    for y in &share(vec[x.clone(), x.clone()]) {
+        look(y)
+        break
+    }
+    let a = i == 5 && share(vec[x.clone()]).len() == 1
+    let b = i == 2 && share(vec[x.clone()]).len() == 1
+    share(x.clone())
+    println("{} {}", a, b)
+}
+
+// One handle more or less on each path.
+fn paths[T](r: Rc[T], how: int) -> int {
+    let kept = r.clone()
+    if how == 0 { give_up(r) } else if how == 1 {
+        let both = (r, kept)
+        return Rc.count(&both.1)
+    }
+    Rc.count(&kept)
+}
+
+fn replace[T](slot: &mut Rc[T], x: T) -> Rc[T] {
+    let old = std.mem.replace(slot, Rc.new(x))
+    *slot = slot.clone()
+    old
+}
+
+fn use_all[T: Clone](x: T, y: T) {
+    let one = List[T].new().push(x.clone())
+    let two = one.push(y.clone())
+    let other = one.push(x.clone())
+    println("{:?} {:?} {}", two.to_vec(), other.to_vec(), one.handles())
+    give_up(other)
+    println("{} {} {:?}", one.len(), one.handles(), two.take())
+    println("{} {:?} {}", one.handles(), one.take(), List[T].new().handles())
+
+    let (a, b) = twice(x.clone())
+    println("{} {} {}", Rc.ptr_eq(&a, &b), Rc.ptr_eq(&a, &share(x.clone())), holders(&a))
+    println("{} {} {}", paths(a.clone(), 0), paths(a.clone(), 1), paths(a.clone(), 2))
+    println("{:?} {} {:?}", into_inner(a), Rc.count(&b), into_inner(b))
+    temporaries(&y)
+    var slot = share(x.clone())
+    let old = replace(&mut slot, y.clone())
+    println("{:?} {} {:?} {}", old, Rc.count(&old), slot, Rc.count(&slot))
+
+    var t = share(Tree[int, T].Tip)
+    let tip = t.clone()
+    var old = vec[t.clone()]
+    for i in 0..8 {
+        t = Tree.insert(&t, i * 5 % 8, if i % 2 == 0 { x.clone() } else { y.clone() })
+        if i % 3 == 0 { old.push(t.clone()) }
+    }
+    for o in &old { print("{} ", o.size()) }
+    println("{:?} {:?} {:?}", t.get(&7), old[2].get(&7), t.get(&9))
+    t = tip
+    old.clear()
+    println("{}", Rc.count(&t))
+}
+
+// What a `Copy` value is read out of.
+fn read[T: Copy](r: Rc[T], p: &Rc[Pair[T, Vec[T]]], o: Rc[Option[(T, T)]]) -> (T, T, T, T) {
+    match *o {
+        Some((a, b)) => (*r, p.a, p.b[0], b)
+        None => (*r, *r, *r, *r)
+    }
+}
+
+// Where the type argument comes from.
+fn inferred() {
+    let a: Rc[u8] = share(1)
+    let b: Rc[Option[u8]] = share(None)
+    let c: Result[u8, Rc[u8]] = Rc.try_unwrap(Rc.new(3))
+    println("{} {:?} {:?} {}", *a + 1, b, c, Rc.ptr_eq(&a, &share(1)))
+    let boxed = Box.new(a.clone())
+    println("{} {}", holders(&boxed), Rc.count(&share(share(a.clone()))))
+    look(&boxed)
+    println("{:?} {}", Rc[(u8, i8)].new((1, -1)), Rc[Vec[String]].new(vec[]).len())
+}
+
+fn main() {
+    use_all(1, 2)
+    use_all((), ())
+    use_all("a", "b")
+    use_all(Box.new(1), Box.new(2))
+    use_all(vec["a"], vec["b", "c"])
+    use_all(Rc.new("a"), Rc.new("b"))
+    // The strings in the end are held only here.
+    let s = Rc.new("s")
+    use_all(Pair { a: s.clone(), b: Some(s.clone()) }, Pair { a: s.clone(), b: None })
+    println("{}", Rc.count(&s))
+    println("{:?}", read(Rc.new(1), &Rc.new(Pair { a: 2, b: vec[3] }), Rc.new(Some((4, 5)))))
+    inferred()
+}
+
+// expect:
+// [2, 1] [1, 1] 3
+// 1 2 [2]
+// 1 [1] 0
+// true false 2
+// 3 4 4
+// 1 1 1
+// 2 2 2 2 2 false true
+// 1 1 2 1
+// 0 1 4 7 Some(2) Some(2) None
+// 1
+// [(), ()] [(), ()] 3
+// 1 2 [()]
+// 1 [()] 0
+// true false 2
+// 3 4 4
+// () 1 ()
+// () () () () () false true
+// () 1 () 1
+// 0 1 4 7 Some(()) Some(()) None
+// 1
+// ["b", "a"] ["a", "a"] 3
+// 1 2 ["b"]
+// 1 ["a"] 0
+// true false 2
+// 3 4 4
+// "a" 1 "a"
+// "b" "b" "b" "b" "b" false true
+// "a" 1 "b" 1
+// 0 1 4 7 Some("b") Some("b") None
+// 1
+// [2, 1] [1, 1] 3
+// 1 2 [2]
+// 1 [1] 0
+// true false 2
+// 3 4 4
+// 1 1 1
+// 2 2 2 2 2 false true
+// 1 1 2 1
+// 0 1 4 7 Some(2) Some(2) None
+// 1
+// [["b", "c"], ["a"]] [["a"], ["a"]] 3
+// 1 2 [["b", "c"]]
+// 1 [["a"]] 0
+// true false 2
+// 3 4 4
+// ["a"] 1 ["a"]
+// ["b", "c"] ["b", "c"] ["b", "c"] ["b", "c"] ["b", "c"] false true
+// ["a"] 1 ["b", "c"] 1
+// 0 1 4 7 Some(["b", "c"]) Some(["b", "c"]) None
+// 1
+// ["b", "a"] ["a", "a"] 3
+// 1 2 ["b"]
+// 1 ["a"] 0
+// true false 2
+// 3 4 4
+// "a" 1 "a"
+// "b" "b" "b" "b" "b" false true
+// "a" 1 "b" 1
+// 0 1 4 7 Some("b") Some("b") None
+// 1
+// [Pair { a: "s", b: None }, Pair { a: "s", b: Some("s") }] [Pair { a: "s", b: Some("s") }, Pair { a: "s", b: Some("s") }] 3
+// 1 2 [Pair { a: "s", b: None }]
+// 1 [Pair { a: "s", b: Some("s") }] 0
+// true false 2
+// 3 4 4
+// Pair { a: "s", b: Some("s") } 1 Pair { a: "s", b: Some("s") }
+// Pair { a: "s", b: None } Pair { a: "s", b: None } Pair { a: "s", b: None } Pair { a: "s", b: None } Pair { a: "s", b: None } false true
+// Pair { a: "s", b: Some("s") } 1 Pair { a: "s", b: None } 1
+// 0 1 4 7 Some(Pair { a: "s", b: None }) Some(Pair { a: "s", b: None }) None
+// 1
+// 1
+// (1, 2, 3, 5)
+// 2 None Ok(3) false
+// 2 1
+// 1 (1, -1) 0

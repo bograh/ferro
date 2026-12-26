@@ -1,0 +1,143 @@
+// A document with undo and branches: every edit makes a new version that
+// points back to the one it came from. Versions share their history through
+// `Rc`, so keeping many of them costs one small node each, not a copy of
+// everything before.
+//
+// Shows a recursive type through `Rc`, `.clone()` that shares, methods and
+// `match` on shared values, `Rc.count`, `Rc.ptr_eq` and `Rc.try_unwrap`.
+//
+// Run it from the repository root:
+//
+//     ferro run examples/rc.fe
+
+type Version struct {
+    line: String
+    before: History
+}
+
+// Nothing yet, or the latest version.
+type History enum {
+    Empty
+    Latest(v: Rc[Version])
+}
+
+impl History {
+    // A new version on top of this one. Cloning a `History` clones the
+    // `Rc` inside: the older versions are shared, not copied.
+    fn add(&self, line: String) -> History {
+        Latest(Rc.new(Version { line, before: self.clone() }))
+    }
+
+    // The version before the latest edit.
+    fn undo(&self) -> History {
+        match self {
+            Empty => Empty
+            Latest(v) => v.before.clone()
+        }
+    }
+
+    fn len(&self) -> int {
+        match self {
+            Empty => 0
+            Latest(v) => 1 + v.before.len()
+        }
+    }
+
+    // Prints the lines, oldest first.
+    fn show(&self) {
+        match self {
+            Empty => {}
+            Latest(v) => {
+                v.before.show()
+                println("  {}", v.line)
+            }
+        }
+    }
+}
+
+// How many places hold the latest version: branches and newer versions.
+fn holders(h: &History) -> int {
+    match h {
+        Empty => 0
+        Latest(v) => Rc.count(v)
+    }
+}
+
+// Whether two histories end in the very same version, not just in equal
+// lines.
+fn same_version(a: &History, b: &History) -> bool {
+    match a {
+        Empty => b.len() == 0
+        Latest(x) => match b {
+            Empty => false
+            Latest(y) => Rc.ptr_eq(x, y)
+        }
+    }
+}
+
+// Goes back one version. If nobody else holds the latest one, its line is
+// moved out; otherwise the line is copied, because the others still need it.
+fn pop(h: History) -> (History, Option[String]) {
+    match h {
+        Empty => (Empty, None)
+        Latest(v) => match Rc.try_unwrap(v) {
+            Ok(Version { line, before }) => (before, Some("moved: " + line))
+            Err(v) => (v.before.clone(), Some("copied: " + v.line))
+        }
+    }
+}
+
+fn main() {
+    let start = History.Empty.add("Dear Ada,").add("the compiler works.")
+
+    // Two branches from the same draft.
+    let formal = start.add("Yours sincerely, Grace")
+    let casual = start.add("See you soon!").add("G.")
+
+    println("formal, {} lines:", formal.len())
+    formal.show()
+    println("casual, {} lines:", casual.len())
+    casual.show()
+
+    // `start` and the first line of each branch hold the shared draft.
+    println("the draft is held {} times", holders(&start))
+    println("undo gives the draft back: {}", same_version(&formal.undo(), &start))
+    let retyped = start.undo().add("the compiler works.")
+    println("typing the line again gives the draft back: {}", same_version(&retyped, &start))
+
+    // Take the casual branch apart. Its own lines are moved out; the draft
+    // it shares with the others is copied and stays as it is.
+    var rest = casual
+    loop {
+        let (before, line) = pop(rest)
+        rest = before
+        match line {
+            Some(line) => println("{}", line)
+            None => break
+        }
+    }
+    println("the draft is held {} times", holders(&start))
+    formal.show()
+}
+
+// expect:
+// formal, 3 lines:
+//   Dear Ada,
+//   the compiler works.
+//   Yours sincerely, Grace
+// casual, 4 lines:
+//   Dear Ada,
+//   the compiler works.
+//   See you soon!
+//   G.
+// the draft is held 3 times
+// undo gives the draft back: true
+// typing the line again gives the draft back: false
+// moved: G.
+// moved: See you soon!
+// copied: the compiler works.
+// copied: Dear Ada,
+// the draft is held 2 times
+//   Dear Ada,
+//   the compiler works.
+//   Yours sincerely, Grace

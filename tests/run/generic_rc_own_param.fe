@@ -1,0 +1,28 @@
+// A type parameter called `Rc`: where it is in scope there is no built-in
+// `Rc`, and everywhere else there is.
+type Cell[Rc] struct { v: Rc }
+
+impl[Rc] Cell[Rc] {
+    fn set(&mut self, v: Rc) -> Rc { std.mem.replace(&mut self.v, v) }
+}
+
+fn both[Rc: Clone](x: &Rc) -> Vec[Rc] { vec[x.clone(), x.clone()] }
+
+fn first[Rc](a: Rc, b: Rc) -> Rc {
+    let kept: Rc = a
+    kept
+}
+
+fn count[T](x: Rc[T]) -> int { Rc.count(&x) }
+
+fn main() {
+    let r = Rc.new("a")
+    var c = Cell { v: r.clone() }
+    println("{} {}", first(1, 2), c.set(Rc.new("b")))
+    // `both` gives two more handles, which live until the statement ends.
+    println("{:?} {} {}", both(&r), c.v, count(r))
+}
+
+// expect:
+// 1 a
+// ["a", "a"] b 3

@@ -1,0 +1,123 @@
+// `Rc[T]`: making one, sharing it, and reading through it.
+type Point struct { x: int, y: int }
+type Page struct { title: String, words: Vec[String], at: Point, next: Option[Rc[Page]] }
+
+impl Point {
+    fn sum(&self) -> int { self.x + self.y }
+    fn into_x(self) -> int { self.x }
+}
+
+impl Page {
+    fn show(&self) { println("{}: {} word(s) at {}", self.title, self.words.len(), self.at.sum()) }
+    // Its own `clone` is used for the page, never for a handle to one.
+    fn clone(&self) -> String { "copy of " + self.title }
+}
+
+fn len(s: &String) -> int { s.len() }
+
+fn sum(p: &Point) -> int { p.sum() }
+
+fn total(v: &Vec[int]) -> int {
+    var t = 0
+    for x in v { t += *x }
+    t
+}
+
+fn count(r: &Rc[Point]) -> int { Rc.count(r) }
+
+fn main() {
+    // Two handles, one value.
+    let a = Rc.new(Page { title: "one", words: vec["to", "be"], at: Point { x: 1, y: 2 }, next: None })
+    let b = a.clone()
+    a.show()
+    b.show()
+    println("{} {} {}", Rc.count(&a), Rc.ptr_eq(&a, &b), a.words[1])
+    let other = Rc.new(Page { title: "two", words: vec[], at: Point { x: 0, y: 0 }, next: Some(b) })
+    println("{} {}", Rc.ptr_eq(&a, &other), Rc.count(&a))
+    println("{}", (*a).clone())
+    println("{:?}", other)
+
+    // Fields, elements and methods are reached through any mix of
+    // references, boxes and `Rc`s.
+    let deep = Box.new(Rc.new(Box.new(Rc.new(Point { x: 3, y: 4 }))))
+    println("{} {} {} {:?}", deep.x, deep.sum(), (****deep).y, deep)
+    println("{} {}", sum(&deep), count(&**deep))
+    println("{} {}", len(&a.title), sum(&a.at))
+    println("{}", total(&Rc.new(vec[1, 2, 3])))
+    for w in &a.words { print("{} ", w) }
+    let v = Rc.new(vec[10, 20, 30])
+    for x in &v { print("{} ", x) }
+    for x in &*v { print("{} ", x) }
+    println("{} {}", v[2], v.contains(&20))
+
+    // Operators and `{}` look at what an `Rc` holds.
+    let (n, m) = (Rc.new(2), Rc.new(2))
+    println("{} {} {} {}", *n == *m, *n < *m, *n + *m, n)
+    let (s, t) = (Rc.new("same"), Rc.new("same"))
+    println("{} {} {}", *s == *t, *s + *t, s)
+    println("{:?} {}", s, Rc.ptr_eq(&s, &t))
+    println("{:?} {:?}", Rc.new(()), (Rc.new('c'), 1))
+
+    // The expected type reaches the value.
+    let small: Rc[u8] = Rc.new(200)
+    println("{}", small)
+    let empty: Rc[Vec[int]] = Rc.new(vec[])
+    println("{:?} {}", empty, empty.is_empty())
+    let maybe: Rc[Option[int]] = Rc.new(None)
+    println("{} {}", maybe.is_none(), (*maybe).clone().unwrap_or(7))
+
+    // `Rc.try_unwrap` gives the value to the only handle.
+    match Rc.try_unwrap(s) {
+        Ok(text) => {
+            var text = text
+            text.push('!')
+            println("{}", text)
+        }
+        Err(s) => println("still shared: {}", s)
+    }
+    let u = t.clone()
+    match Rc.try_unwrap(t) {
+        Ok(text) => println("{}", text)
+        Err(t) => println("still shared: {} {}", t, Rc.count(&u))
+    }
+    println("{}", Rc.try_unwrap(u).is_ok())
+    println("{}", Rc.try_unwrap(Rc.new(Point { x: 9, y: 0 })).unwrap().into_x())
+    println("{:?}", Rc.try_unwrap(Rc.new(1)))
+
+    // A `var` handle can be pointed at another value.
+    var cur = a.clone()
+    cur = other
+    println("{} {}", cur.title, Rc.count(&a))
+    std.mem.swap(&mut cur, &mut Rc.new(Page { title: "three", words: vec[], at: Point { x: 0, y: 0 }, next: None }))
+    println("{} {}", cur.title, Rc.count(&a))
+    let old = std.mem.replace(&mut cur, a)
+    println("{} {} {}", old.title, cur.title, Rc.count(&cur))
+}
+
+// expect:
+// one: 2 word(s) at 3
+// one: 2 word(s) at 3
+// 2 true be
+// false 2
+// copy of one
+// Page { title: "two", words: [], at: Point { x: 0, y: 0 }, next: Some(Page { title: "one", words: ["to", "be"], at: Point { x: 1, y: 2 }, next: None }) }
+// 3 7 4 Point { x: 3, y: 4 }
+// 7 1
+// 3 3
+// 6
+// to be 10 20 30 10 20 30 30 true
+// true false 4 2
+// true samesame same
+// "same" false
+// () ('c', 1)
+// 200
+// [] true
+// true 7
+// same!
+// still shared: same 2
+// true
+// 9
+// Ok(1)
+// two 2
+// three 1
+// three one 1

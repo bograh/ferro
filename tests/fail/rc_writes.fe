@@ -1,0 +1,96 @@
+// The value in an `Rc` may have other owners, so nothing reached through
+// one can be changed (E0302), however the `Rc` itself is held.
+type Point struct { x: int, y: int }
+type Shape struct { at: Point, tags: Vec[int], name: String, corners: Box[Point] }
+type Holder struct { rc: Rc[Shape], list: Vec[Rc[Vec[int]]], boxed: Box[Rc[Point]] }
+
+impl Point {
+    fn shift(&mut self) { self.x += 1 }
+}
+
+impl Holder {
+    fn change(&mut self) {
+        self.rc.at.x = 1 // error: E0302 @ 13
+        self.rc.tags.push(1) // error: E0302 @ 14
+        self.list[0].push(1) // error: E0302 @ 15
+        self.boxed.shift() // error: E0302 @ 16
+    }
+}
+
+fn bump(n: &mut int) { *n += 1 }
+
+fn direct() {
+    var r = Rc.new(1)
+    *r = 2 // error: E0302 @ 24
+    *r += 2 // error: E0302 @ 25
+    bump(&mut *r) // error: E0302 @ 26
+    bump(&mut r) // error: E0202 @ 27
+    bump(&r) // error: E0202 @ 28
+    std.mem.swap(&mut *r, &mut *r) // error: E0302 @ 29:23
+    let old = std.mem.replace(&mut *r, 3) // error: E0302 @ 30
+    var v = Rc.new(vec[1])
+    v.push(2) // error: E0302 @ 32
+    v[0] = 2 // error: E0302 @ 33
+    v[0] += 2 // error: E0302 @ 34
+    v.clear() // error: E0302 @ 35
+    v.swap(0, 0) // error: E0302 @ 36
+    let all = std.mem.take(&mut *v) // error: E0302 @ 37
+    for x in &mut *v {} // error: E0302 @ 38
+    for x in &mut v {} // error: E0302 @ 39
+    match &mut *v { all => {} } // error: E0302 @ 40
+    if let 1 = &mut v[0] {} // error: E0302 @ 41
+    var s = Rc.new("a")
+    s += "b" // error: E0219 @ 43
+    *s += "b" // error: E0302 @ 44
+    s.push('b') // error: E0302 @ 45
+    Rc.new(vec[1]).push(2) // error: E0302 @ 46
+}
+
+fn fields(h: &mut Holder, r: Rc[(int, String)]) {
+    h.rc.at = Point { x: 1, y: 1 } // error: E0302 @ 50
+    h.rc.at.shift() // error: E0302 @ 51
+    h.rc.corners.shift() // error: E0302 @ 52
+    h.rc.corners = Box.new(Point { x: 1, y: 1 }) // error: E0302 @ 53
+    *h.rc.corners = Point { x: 1, y: 1 } // error: E0302 @ 54
+    bump(&mut h.rc.at.x) // error: E0302 @ 55
+    std.mem.swap(&mut h.rc.at, &mut **h.boxed) // error: E0302 @ 56:23
+    let name = std.mem.take(&mut h.rc.name) // error: E0302 @ 57
+    r.0 = 2 // error: E0302 @ 58
+    r.1.push('c') // error: E0302 @ 59
+}
+
+fn elements(list: &mut Vec[Rc[Vec[int]]], b: &mut Box[Rc[Point]], n: &mut Rc[Rc[int]]) {
+    list[0].push(1) // error: E0302 @ 63
+    list[0][0] = 1 // error: E0302 @ 64
+    (*list[0])[0] = 1 // error: E0302 @ 65
+    for x in &mut list[0] {} // error: E0302 @ 66
+    for x in &mut *list[0] {} // error: E0302 @ 67
+    for r in &mut *list {
+        r.push(1) // error: E0302 @ 69
+        r[0] = 1 // error: E0302 @ 70
+    }
+    b.x = 1 // error: E0302 @ 72
+    b.shift() // error: E0302 @ 73
+    (**b).x = 1 // error: E0302 @ 74
+    **b = Point { x: 1, y: 1 } // error: E0202 @ 75
+    ***b = Point { x: 1, y: 1 } // error: E0302 @ 76
+    **n = 1 // error: E0302 @ 77:5
+    ***n = 1 // error: E0302 @ 78
+    bump(n) // error: E0202 @ 79
+    bump(&mut **n) // error: E0302 @ 80:15
+}
+
+fn bindings(h: &mut Holder, o: Rc[Option[int]]) {
+    match &mut h.rc.at { p => {} } // error: E0302 @ 84
+    match &h.rc.at { p => p.x = 1 } // error: E0302 @ 85
+    if let Some(n) = &mut *o {} // error: E0302 @ 86
+}
+
+fn main() {}
+
+// The second error of a line:
+// error: E0302 @ 29:32
+// error: E0303 @ 29:27
+// error: E0302 @ 56:37
+// error: E0202 @ 77:11
+// error: E0202 @ 80:10

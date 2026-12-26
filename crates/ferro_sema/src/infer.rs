@@ -23,7 +23,7 @@ use ferro_syntax::ast::*;
 
 use crate::check::Checker;
 use crate::generics::{ArgFault, TypeRef};
-use crate::{BuiltinEnum, FnId, ParamId, Res, Ty, TyKind};
+use crate::{BuiltinEnum, FnId, ParamId, RcFn, Res, Ty, TyKind};
 
 /// The use of a generic item whose type arguments are worked out.
 pub(crate) struct Site {
@@ -278,9 +278,9 @@ impl Checker<'_> {
 
     /// Matches the type `found` of an operand against its declared type,
     /// through the conversions that `coerce_arg` makes: `&mut A` passes as
-    /// `&A`, and a reference to a box as a reference to its contents. A
-    /// box isn't looked into for a bare parameter: `&Box[P]` for `&T` makes
-    /// `T` a `Box[P]`.
+    /// `&A`, and a reference to a box or an `Rc` as a reference to its
+    /// contents. Neither is looked into for a bare parameter: `&Box[P]` for
+    /// `&T` makes `T` a `Box[P]`.
     fn match_operand(
         &self,
         generics: &[ParamId],
@@ -301,7 +301,7 @@ impl Checker<'_> {
                 *map = trial;
                 return true;
             }
-            match tcx.box_inner(found) {
+            match tcx.box_inner(found).or_else(|| tcx.rc_inner(found)) {
                 Some(inner) => found = inner,
                 None => return false,
             }
@@ -335,6 +335,7 @@ impl Checker<'_> {
             TyKind::Ref(a, _) => matches!(b, TyKind::Ref(b, _) if a == b),
             TyKind::Box(_) => matches!(b, TyKind::Box(_)),
             TyKind::Vec(_) => matches!(b, TyKind::Vec(_)),
+            TyKind::Rc(_) => matches!(b, TyKind::Rc(_)),
             TyKind::Adt(_) => {
                 matches!(b, TyKind::Adt(_)) && self.decl_of(declared) == self.decl_of(found)
             }
@@ -422,6 +423,14 @@ impl Checker<'_> {
                 }
                 if self.is_builtin_name(*recv, "Vec") {
                     return Needs::Hint;
+                }
+                if self.is_rc_name(*recv) {
+                    return match RcFn::named(self.name(name.sym)) {
+                        Some(RcFn::New | RcFn::TryUnwrap) => {
+                            args.first().map_or(Needs::Nothing, |a| self.needs(*a))
+                        }
+                        Some(RcFn::PtrEq | RcFn::Count) | None => Needs::Nothing,
+                    };
                 }
                 match self.named_type(*recv) {
                     Some(TypeRef::Template(t)) => {

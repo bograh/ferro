@@ -150,13 +150,16 @@ pub enum MethodRes {
     Assoc(FnId),
     /// `x.clone()` on a type without its own `clone` method: a copy of
     /// the receiver, which is borrowed (through any references). A box is
-    /// cloned with its contents.
+    /// cloned with its contents; the clone of an `Rc` is another handle to
+    /// the same contents.
     Clone,
     /// `Box.new(x)`: moves `x` into a new box.
     BoxNew,
     /// `Box.into_inner(b)`: moves the contents out of box `b` and frees
     /// the box.
     BoxInner,
+    /// `Rc.new(x)`, `Rc.count(&r)` and the other functions of `Rc`.
+    Rc(RcFn),
     /// `std.mem.swap(a, b)`: exchanges the values behind two `&mut T`.
     MemSwap,
     /// `std.mem.replace(dest, v)`: stores `v` behind the `&mut T` `dest`
@@ -207,6 +210,7 @@ impl MethodRes {
             MethodRes::Assoc(_)
             | MethodRes::BoxNew
             | MethodRes::BoxInner
+            | MethodRes::Rc(_)
             | MethodRes::MemSwap
             | MethodRes::MemReplace
             | MethodRes::MemTake
@@ -225,6 +229,7 @@ impl MethodRes {
             | MethodRes::String(_)
             | MethodRes::Vec(_) => ArgUse::Params,
             MethodRes::BoxNew | MethodRes::BoxInner | MethodRes::UnwrapOr => ArgUse::Owned,
+            MethodRes::Rc(f) => f.args(),
             MethodRes::Cast(_)
             | MethodRes::Clone
             | MethodRes::StringNew
@@ -232,6 +237,53 @@ impl MethodRes {
             | MethodRes::IsVariant(_)
             | MethodRes::Unwrap
             | MethodRes::VariantToOption(_) => ArgUse::None,
+        }
+    }
+}
+
+/// The functions of `Rc`. They are called on the name of the type, so
+/// they never hide a method of the contents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RcFn {
+    /// `Rc.new(x: T) -> Rc[T]`: moves `x` into a new `Rc`.
+    New,
+    /// `Rc.try_unwrap(r: Rc[T]) -> Result[T, Rc[T]]`: the contents if `r`
+    /// is the only handle, or else `r` itself.
+    TryUnwrap,
+    /// `Rc.ptr_eq(a: &Rc[T], b: &Rc[T]) -> bool`: whether both are handles
+    /// to the same value.
+    PtrEq,
+    /// `Rc.count(r: &Rc[T]) -> int`: the number of handles.
+    Count,
+}
+
+impl RcFn {
+    pub const ALL: [RcFn; 4] = [RcFn::New, RcFn::TryUnwrap, RcFn::PtrEq, RcFn::Count];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            RcFn::New => "new",
+            RcFn::TryUnwrap => "try_unwrap",
+            RcFn::PtrEq => "ptr_eq",
+            RcFn::Count => "count",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<RcFn> {
+        RcFn::ALL.into_iter().find(|f| f.name() == name)
+    }
+
+    pub fn arity(self) -> usize {
+        match self {
+            RcFn::New | RcFn::TryUnwrap | RcFn::Count => 1,
+            RcFn::PtrEq => 2,
+        }
+    }
+
+    pub fn args(self) -> ArgUse {
+        match self {
+            RcFn::New | RcFn::TryUnwrap => ArgUse::Owned,
+            RcFn::PtrEq | RcFn::Count => ArgUse::Params,
         }
     }
 }
@@ -393,12 +445,13 @@ impl VecMethod {
 
 /// An argument whose reference type is converted to the parameter's:
 /// `&mut T` to `&T`, and through boxes, `&Box[T]` to `&T` and
-/// `&mut Box[T]` to `&mut T` or `&T`. The argument is passed as a
+/// `&mut Box[T]` to `&mut T` or `&T`. An `Rc` is looked through like a
+/// box, but only to a `&T`. The argument is passed as a
 /// reborrow of the place it points to, with `boxes` more dereferences:
 /// `&*r`, `&**l` for `l: &Box[T]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Coercion {
-    /// How many boxes to look through after the reference.
+    /// How many boxes and `Rc`s to look through after the reference.
     pub boxes: u32,
     /// The parameter type: `&T` or `&mut T`.
     pub to: Ty,

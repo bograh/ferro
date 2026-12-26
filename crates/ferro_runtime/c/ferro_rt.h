@@ -27,6 +27,22 @@ _Noreturn void ferro_panic(const char *msg, const char *loc);
 /* Memory for boxes. ferro_alloc panics when memory runs out. */
 void *ferro_alloc(size_t size);
 void ferro_free(void *p);
+
+/* ----- Rc ---------------------------------------------------------------------
+ * A handle points at the shared value itself. The number of handles is in
+ * a header just before the value, in the same allocation; its size keeps
+ * the alignment that malloc gives. The count isn't atomic: a program has
+ * one thread. It can't overflow, since every handle takes up memory. */
+enum { FERRO_RC_HEADER = 16 };
+
+/* Memory for a value of `size` bytes, with one handle. */
+void *ferro_rc_alloc(size_t size);
+/* Frees the memory of `value`, which must have been moved out or dropped. */
+void ferro_rc_free(void *value);
+/* Where the number of handles to `value` is. */
+static inline uint64_t *ferro_rc_count(void *value) {
+    return (uint64_t *)(void *)((char *)value - FERRO_RC_HEADER);
+}
 void ferro_write_str(FILE *f, const char *s, size_t len);
 void ferro_write_i64(FILE *f, int64_t v);
 void ferro_write_u64(FILE *f, uint64_t v);
