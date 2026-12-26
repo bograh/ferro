@@ -12,10 +12,21 @@
 //! the way. Instances are endless exactly when some parameter can come back
 //! to itself after growing. Generic functions that call each other need the
 //! same check, with an edge for each type argument of a call.
+//!
+//! Instances that end can still be far too many (E0242 too):
+//!
+//! ```text
+//! type A[T] struct { x: Box[B[Vec[T]]], y: Box[B[Box[T]]] }
+//! type B[T] struct { x: Box[C[Vec[T]]], y: Box[C[Box[T]]] }
+//! ```
+//!
+//! and so on doubles them with every type. There is no short cut for that:
+//! `finish_decls` makes the instances that each declaration needs, and
+//! stops at a limit.
 
 use std::collections::{HashMap, HashSet};
 
-use crate::{AdtKind, ParamId, TemplateId, Ty, TyCtx, TyKind};
+use crate::{AdtId, AdtKind, ParamId, TemplateId, Ty, TyCtx, TyKind};
 
 /// A use of the parameter `from` in the type argument for `to`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +44,20 @@ pub struct EndlessField {
     /// The variant that has the field, in an enum.
     pub variant: Option<u32>,
     pub field: u32,
+}
+
+/// How many instances a template may need, for one choice of its own type
+/// arguments. Real types need a few.
+pub const MAX_FROM_ONE: usize = 10_000;
+
+/// What `finish_decls` found wrong with the program's templates.
+#[derive(Debug, Default)]
+pub struct BadDecls {
+    /// The fields that need endlessly many instances.
+    pub fields: Vec<EndlessField>,
+    /// The templates that need more than `MAX_FROM_ONE`. Those that only
+    /// mention one of them aren't listed.
+    pub large: Vec<TemplateId>,
 }
 
 /// The indices of the edges that grow and are part of a cycle, in order.
@@ -94,16 +119,97 @@ fn cycle_groups(edges: &[ParamEdge]) -> HashMap<ParamId, usize> {
 
 impl TyCtx {
     /// Ends the declaration of the program's types: finds the fields that
-    /// need endlessly many instances (E0242), then fills in the instances
-    /// made since `begin_decls`. The type of each field found becomes
-    /// `Ty::ERROR`, so that what is left ends and no other error follows.
-    pub fn finish_decls(&mut self) -> Vec<EndlessField> {
-        let endless = self.endless_fields();
-        for f in &endless {
+    /// need endlessly many instances and the templates that need too many
+    /// (E0242), and fills in the instances made since `begin_decls`. The
+    /// type of each field found, and of each field of the templates found,
+    /// becomes `Ty::ERROR`, so that what is left ends and no other error
+    /// follows.
+    pub fn finish_decls(&mut self) -> BadDecls {
+        let fields = self.endless_fields();
+        for f in &fields {
             self.forget_field_ty(f);
         }
+        let mut large = vec![];
+        // No template needs too many if all of them together don't.
+        if !self.fill_up_to(MAX_FROM_ONE) {
+            for t in self.templates_inside_out() {
+                if self.needs_too_many(t) {
+                    self.forget_fields(t);
+                    large.push(t);
+                }
+            }
+        }
         self.fill_deferred();
-        endless
+        BadDecls { fields, large }
+    }
+
+    /// Makes the instances that `t`, applied to its own parameters, needs.
+    /// Returns true, and gives up on the rest, if there are more than
+    /// `MAX_FROM_ONE`. Any other arguments need no more instances than
+    /// these. Types without parameters aren't counted: they follow from
+    /// the ones written in the program, not from `t`.
+    fn needs_too_many(&mut self, t: TemplateId) -> bool {
+        let start = self.template_ty(t);
+        let mut seen = HashSet::from([start]);
+        let mut found: Vec<AdtId> = vec![];
+        let mut todo = vec![start];
+        while let Some(ty) = todo.pop() {
+            let mut next = self.parts(self.kind(ty)).to_vec();
+            if let TyKind::Adt(id) = *self.kind(ty) {
+                found.push(id);
+                if found.len() <= MAX_FROM_ONE {
+                    self.fill(id);
+                    next.extend(self.adt(id).all_field_tys());
+                }
+            }
+            for ty in next {
+                if self.has_param(ty) && seen.insert(ty) {
+                    todo.push(ty);
+                }
+            }
+        }
+        let too_many = found.len() > MAX_FROM_ONE;
+        if too_many {
+            for id in found {
+                self.give_up_on(id);
+            }
+        }
+        too_many
+    }
+
+    /// The templates in an order in which each comes after those it
+    /// mentions, except in a cycle. So the innermost of several that need
+    /// too many instances is found first.
+    fn templates_inside_out(&self) -> Vec<TemplateId> {
+        let mentions = |t: TemplateId| -> Vec<TemplateId> {
+            let fields = self.template(t).kind.all_field_tys().into_iter();
+            let parts = fields.flat_map(|ty| self.parts_with_params(ty));
+            let adts = parts.filter_map(|ty| self.adt_of(ty));
+            adts.filter_map(|(_, def)| def.generic.as_ref().map(|(t, _)| *t))
+                .collect()
+        };
+        let mut order = vec![];
+        let mut seen = HashSet::new();
+        for t in (0..self.templates().len() as u32).map(TemplateId) {
+            if !seen.insert(t) {
+                continue;
+            }
+            let mut path = vec![(t, mentions(t).into_iter())];
+            while let Some((t, rest)) = path.last_mut() {
+                match rest.next() {
+                    Some(inner) => {
+                        if seen.insert(inner) {
+                            path.push((inner, mentions(inner).into_iter()));
+                        }
+                    }
+                    None => {
+                        order.push(*t);
+                        path.pop();
+                    }
+                }
+            }
+        }
+        order
     }
 
     fn endless_fields(&self) -> Vec<EndlessField> {
@@ -323,6 +429,12 @@ mod tests {
             self.tcx.set_adt_kind(id, AdtKind::Struct(defs(tys)));
         }
 
+        fn finish(&mut self) -> Vec<EndlessField> {
+            let bad = self.tcx.finish_decls();
+            assert_eq!(bad.large, []);
+            bad.fields
+        }
+
         /// Whether `t` contains itself, after `finish_decls`.
         fn infinite(&mut self, t: TemplateId) -> bool {
             let ty = self.tcx.template_ty(t);
@@ -358,7 +470,7 @@ mod tests {
         let boxed = d.boxed(inner);
         let opt = d.tcx.option(boxed);
         d.fields(dt, &[t, opt]);
-        assert_eq!(d.tcx.finish_decls(), [at(dt, 1)]);
+        assert_eq!(d.finish(), [at(dt, 1)]);
         // What is left is an ordinary type, with no second error.
         let ty = d.app(dt, Ty::I64);
         let (_, def) = d.tcx.adt_of(ty).unwrap();
@@ -387,7 +499,7 @@ mod tests {
         };
         let kind = AdtKind::Enum(vec![variant(vec![]), variant(defs(&[Ty::I64, vec]))]);
         d.tcx.set_template_kind(b, kind);
-        assert_eq!(d.tcx.finish_decls(), [at(a, 0)]);
+        assert_eq!(d.finish(), [at(a, 0)]);
 
         // type E[T] enum { V(int, Box[E[Vec[T]]]) }
         let mut d = Decls::new();
@@ -402,7 +514,7 @@ mod tests {
             variant: Some(1),
             field: 1,
         };
-        assert_eq!(d.tcx.finish_decls(), [found]);
+        assert_eq!(d.finish(), [found]);
     }
 
     #[test]
@@ -416,7 +528,7 @@ mod tests {
         let inner = d.app(dt, it);
         let field = d.app(id, inner);
         d.fields(dt, &[field]);
-        assert_eq!(d.tcx.finish_decls(), [at(dt, 0)]);
+        assert_eq!(d.finish(), [at(dt, 0)]);
     }
 
     #[test]
@@ -435,7 +547,7 @@ mod tests {
         let wv = d.app(w, vt);
         let c = d.app(w, wv);
         d.fields(dt, &[a, b, c]);
-        assert!(d.tcx.finish_decls().is_empty());
+        assert!(d.finish().is_empty());
         assert!(!d.infinite(dt) && !d.infinite(w));
         // Vectors of vectors of D are fine from outside.
         let vd = d.vec(di);
@@ -471,7 +583,7 @@ mod tests {
         let bc = d.boxed(c);
         d.plain_fields(c, &[wvc, bc]);
         // None of these grows, so filling them in ends.
-        assert!(d.tcx.finish_decls().is_empty());
+        assert!(d.finish().is_empty());
         assert!(d.infinite(dt) && d.tcx.contains_itself(a));
         assert!(!d.infinite(w));
         assert!(!d.tcx.contains_itself(b) && !d.tcx.contains_itself(c));
@@ -489,7 +601,7 @@ mod tests {
         let pi = d.app(p, Ty::I64);
         let opt = d.tcx.option(pi);
         d.fields(q, &[opt]);
-        assert!(d.tcx.finish_decls().is_empty());
+        assert!(d.finish().is_empty());
         assert!(d.infinite(p) && d.infinite(q));
     }
 }

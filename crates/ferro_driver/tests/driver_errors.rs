@@ -131,6 +131,32 @@ fn deeply_nested_expressions_do_not_overflow_the_stack() {
 }
 
 #[cfg(unix)]
+/// `ferro check` doesn't make the copies of generic functions, so only a
+/// build finds out that there are too many. Not a compiler bug either.
+#[test]
+fn too_many_copies_of_a_generic_function() {
+    let mut src = String::from("fn main() { f0(1, 2) }\n");
+    for i in 0..20 {
+        let next = i + 1;
+        src += &format!(
+            "fn f{i}[T](x: T, c: T) {{ if true {{ f{next}(vec[x], vec[c]) }} else {{ f{next}(Some(x), None) }} }}\n"
+        );
+    }
+    src += "fn f20[T](x: T, c: T) {}\n";
+    let dir = project(&[("many.fe", &src)]);
+    let out = ferro(&dir, &["check", "many.fe"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let out = ferro(&dir, &["build", "many.fe"]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("error[E0242]: the program needs more than 10000 copies of `f14`"),
+        "{err}"
+    );
+    assert!(err.contains("--> many.fe:15:"), "{err}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn build_refuses_to_overwrite_a_link_to_the_input() {
     let dir = project(&[("a.fe", HELLO)]);

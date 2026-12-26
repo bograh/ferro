@@ -780,6 +780,23 @@ impl[T: Ord] Cell[T] { fn less(&self, o: &T) -> bool { self.v < *o } }
         }
     }
 
+    /// The types of one long chain: none needs many others, all together
+    /// do. The error is about the program, and reported once.
+    #[test]
+    fn too_many_types_in_all() {
+        let n = 300;
+        let mut src = String::new();
+        for i in 0..n {
+            src += &format!("type C{i}[X] struct {{ x: Vec[C{}[Vec[X]]] }}\n", i + 1);
+        }
+        src += &format!("type C{n}[X] struct {{ x: X }}\n");
+        src += "fn f(c: C0[int]) -> int { c.x[0].x.len() }";
+        let (codes, text) = errors(&src);
+        assert_eq!(codes, ["E0242"], "{text}");
+        assert!(text.contains("more than 20000 types"), "{text}");
+        assert!(text.contains(&format!("made from `C{n}`")), "{text}");
+    }
+
     #[test]
     fn bounds_are_not_suggested_where_they_do_not_help() {
         for src in [

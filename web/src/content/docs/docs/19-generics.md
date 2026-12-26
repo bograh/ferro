@@ -292,6 +292,8 @@ type Deep[T] struct {
 
 The compiler looks at the types only. It doesn't notice that `depth` would end the recursion in `nest`.
 
+Copies can also multiply. If every type in a row of thirty mentions the next one as both `Next[Vec[T]]` and `Next[Box[T]]`, the last one is needed in a billion versions. The compiler stops at 10,000 types from one declaration, or 10,000 copies of one function, and that is E0242 too. Ordinary programs don't come near these limits.
+
 ## One copy for each type
 
 The compiler makes a separate copy of a generic function for each combination of type arguments that the program uses: `first(&words)` and `first(&numbers)` call two different functions. The same goes for types.

@@ -14,20 +14,24 @@
 
 use std::collections::HashMap;
 
+use ferro_diag::{Diagnostic, Span};
+
 use crate::fir::*;
 
 /// Limits that no real program reaches. The growth check refuses programs
-/// that need endlessly many instances, so passing one is a compiler bug;
-/// without the limits it would show as running out of memory.
+/// that need endlessly many instances, but type arguments can multiply: if
+/// each of 30 functions calls the next one with two different types, the
+/// last one has a billion instances.
+const MAX_COPIES: usize = 10_000;
 const MAX_INSTANCES: usize = 100_000;
-const MAX_NESTING: u32 = 500;
 
 /// The program without generic functions: every ordinary function, in the
 /// same order, then the instances that they need, directly or through
-/// other instances, in the order in which they are first called.
-pub fn specialize(m: FirModule) -> FirModule {
+/// other instances, in the order in which they are first called. E0242 if
+/// there are too many of them.
+pub fn specialize(m: FirModule) -> Result<FirModule, Box<Diagnostic>> {
     if !m.has_generics() {
-        return m;
+        return Ok(m);
     }
     let mut fns = vec![];
     let sources: Vec<Source> = m
@@ -47,25 +51,28 @@ pub fn specialize(m: FirModule) -> FirModule {
     };
     let mut s = Specializer {
         tcx: m.tcx,
+        copies: vec![0; sources.len()],
         sources,
         first_instance: fns.len(),
         instances: vec![],
         known: HashMap::new(),
-        nesting: HashMap::new(),
     };
     for f in &mut fns {
-        s.queue_calls(f);
+        s.queue_calls(f)?;
     }
     while let Some((i, args)) = s.instances.get(fns.len() - s.first_instance) {
         let mut f = s.instance(*i, args.clone(), fns.len() - s.first_instance);
-        s.queue_calls(&mut f);
+        if let Some(d) = s.tcx.too_many_types() {
+            return Err(Box::new(d));
+        }
+        s.queue_calls(&mut f)?;
         fns.push(f);
     }
-    FirModule {
+    Ok(FirModule {
         fns,
         main,
         tcx: s.tcx,
-    }
+    })
 }
 
 /// What a function of the generic program becomes.
@@ -80,6 +87,8 @@ struct Specializer {
     tcx: TyCtx,
     /// By index in the generic program.
     sources: Vec<Source>,
+    /// How many instances of each source were asked for.
+    copies: Vec<usize>,
     /// The index of the first instance in the result.
     first_instance: usize,
     /// The instances asked for so far, by number: the index of the generic
@@ -88,8 +97,6 @@ struct Specializer {
     instances: Vec<(usize, Vec<Ty>)>,
     /// The number of each instance.
     known: HashMap<(usize, Vec<Ty>), usize>,
-    /// The answers of `nesting`.
-    nesting: HashMap<Ty, u32>,
 }
 
 impl Specializer {
@@ -123,15 +130,16 @@ impl Specializer {
 
     /// Points the calls in `f`, whose types have no parameters, at the
     /// functions of the result, and asks for the instances among them.
-    fn queue_calls(&mut self, f: &mut FirFn) {
+    fn queue_calls(&mut self, f: &mut FirFn) -> Result<(), Box<Diagnostic>> {
         for bb in &mut f.blocks {
-            if let Terminator::Call { callee, .. } = &mut bb.term
+            if let Terminator::Call { callee, span, .. } = &mut bb.term
                 && let Some((i, args)) = callee.function_mut()
             {
-                *i = self.target(*i, std::mem::take(args));
+                *i = self.target(*i, std::mem::take(args), *span)?;
             }
         }
         self.queue_generated_calls(f);
+        Ok(())
     }
 
     /// The place for calls that the backends add. Dropping, cloning,
@@ -143,70 +151,38 @@ impl Specializer {
     fn queue_generated_calls(&mut self, _f: &FirFn) {}
 
     /// The index in the result of function `i` of the generic program, or
-    /// of its instance with the type arguments `args`.
-    fn target(&mut self, i: usize, args: Vec<Ty>) -> usize {
+    /// of its instance with the type arguments `args`, for the call at
+    /// `span`.
+    fn target(&mut self, i: usize, args: Vec<Ty>, span: Span) -> Result<usize, Box<Diagnostic>> {
         let name = match &self.sources[i] {
             Source::Ordinary(new) => {
                 assert!(args.is_empty(), "type arguments for an ordinary function");
-                return *new;
+                return Ok(*new);
             }
             Source::Generic(f) => &f.name,
         };
         let key = (i, args);
         if let Some(n) = self.known.get(&key) {
-            return self.first_instance + n;
+            return Ok(self.first_instance + n);
         }
         let n = self.instances.len();
-        if n >= MAX_INSTANCES {
-            panic!(
-                "the program needs more than {MAX_INSTANCES} copies of its generic functions, \
-                 the last one of `{name}`; the growth check (E0242) should have refused it"
-            );
-        }
-        let name = name.clone();
-        for &arg in &key.1 {
-            if self.nesting(arg) > MAX_NESTING {
-                panic!(
-                    "a type argument of `{name}` is nested more than {MAX_NESTING} levels deep: \
-                     `{}`; the growth check (E0242) should have refused the program",
-                    self.tcx.display(arg)
-                );
-            }
-        }
-        self.instances.push(key.clone());
-        self.known.insert(key, n);
-        self.first_instance + n
-    }
-
-    /// How deep the type `ty` is nested, as it is written: 0 for `int`, 2
-    /// for `Vec[Box[int]]`. An argument is built from earlier ones, whose
-    /// answers are known, so this never goes much deeper than one source
-    /// type.
-    fn nesting(&mut self, ty: Ty) -> u32 {
-        if let Some(&n) = self.nesting.get(&ty) {
-            return n;
-        }
-        let parts = match self.tcx.kind(ty) {
-            TyKind::Tuple(elems) => elems.clone(),
-            TyKind::Ref(_, inner) | TyKind::Box(inner) | TyKind::Vec(inner) => vec![*inner],
-            TyKind::Adt(id) => match &self.tcx.adt(*id).generic {
-                Some((_, args)) => args.clone(),
-                None => vec![],
-            },
-            TyKind::Int(_)
-            | TyKind::Float(_)
-            | TyKind::Bool
-            | TyKind::Char
-            | TyKind::Unit
-            | TyKind::Param(_)
-            | TyKind::String
-            | TyKind::Never
-            | TyKind::Error => vec![],
+        self.copies[i] += 1;
+        let msg = if self.copies[i] > MAX_COPIES {
+            format!("the program needs more than {MAX_COPIES} copies of `{name}`")
+        } else if n >= MAX_INSTANCES {
+            format!("the program needs more than {MAX_INSTANCES} copies of its generic functions")
+        } else {
+            self.instances.push(key.clone());
+            self.known.insert(key, n);
+            return Ok(self.first_instance + n);
         };
-        let inner = parts.into_iter().map(|t| self.nesting(t) + 1).max();
-        let n = inner.unwrap_or(0);
-        self.nesting.insert(ty, n);
-        n
+        let label = format!("this call of `{name}` is one with too many different types");
+        Err(Box::new(
+            Diagnostic::error("E0242", msg)
+                .primary(span, label)
+                .note("a generic function is compiled once for each type it is used with")
+                .hint("call it with fewer different types"),
+        ))
     }
 }
 
@@ -415,7 +391,7 @@ pub(crate) mod tests {
         p.func("lone", &[], &[], &[(0, &[Ty::STRING])]);
         p.m.main = 3;
         crate::validate(&p.m).unwrap();
-        let m = specialize(p.m.clone());
+        let m = specialize(p.m.clone()).unwrap();
         crate::validate(&m).unwrap();
         assert_eq!(m.fns[m.main].name, "main");
         assert_eq!(
@@ -434,7 +410,7 @@ pub(crate) mod tests {
         assert_eq!(m.fns[2].local_ty(Local(3)), vec_int);
         assert!(m.fns.iter().all(|f| f.generics.is_empty()));
         // The same program always gives the same result.
-        let again = specialize(p.m);
+        let again = specialize(p.m).unwrap();
         assert_eq!(format!("{:?}", again.fns), format!("{:?}", m.fns));
     }
 
@@ -444,7 +420,7 @@ pub(crate) mod tests {
         p.func("main", &[], &[Ty::I64], &[(1, &[])]);
         p.func("f", &[], &[], &[]);
         let blocks = p.m.fns[0].blocks.as_ptr();
-        let m = specialize(p.m);
+        let m = specialize(p.m).unwrap();
         assert_eq!(m.fns[0].blocks.as_ptr(), blocks);
         assert_eq!(summary(&m), ["f_main main: f_f", "f_f f: "]);
     }
@@ -495,7 +471,7 @@ pub(crate) mod tests {
             })
             .into();
         crate::validate(&p.m).unwrap();
-        let m = specialize(p.m);
+        let m = specialize(p.m).unwrap();
         crate::validate(&m).unwrap();
         let drops = |f: &FirFn| f.blocks[0].stmts.len();
         assert_eq!(m.fns[1..].iter().map(drops).collect::<Vec<_>>(), [2, 4, 2]);
@@ -503,28 +479,75 @@ pub(crate) mod tests {
         assert_eq!(m.tcx.display(m.fns[3].local_ty(Local(2))), "Pair[()]");
     }
 
-    #[test]
-    #[should_panic(expected = "a type argument of `f` is nested more than 500 levels deep: `Vec[")]
-    fn nesting_has_a_limit() {
-        let mut p = Program::new();
-        let (tp, t) = p.param("T", &[]);
-        let vec_t = p.vec(t);
-        p.func("f", &[tp], &[t], &[(0, &[vec_t])]);
-        p.func("main", &[], &[], &[(0, &[Ty::I64])]);
-        p.m.main = 1;
-        specialize(p.m);
+    /// The message of the error for a program that needs too many copies,
+    /// and the call that it is reported at.
+    fn refused(p: Program) -> (String, u32) {
+        let Err(d) = specialize(p.m) else {
+            panic!("not too many copies");
+        };
+        assert_eq!(d.code, "E0242");
+        (d.message.clone(), d.primary_span().unwrap().lo)
     }
 
     #[test]
-    #[should_panic(expected = "the program needs more than 100000 copies of its generic functions")]
-    fn the_number_of_instances_has_a_limit() {
+    fn the_number_of_copies_has_a_limit() {
+        // Each function calls the next one with two types. Call 0 is in
+        // `main`; `f14` is the first with more than 10000 copies.
         let mut p = Program::new();
-        let (ap, a) = p.param("A", &[]);
-        let (bp, b) = p.param("B", &[]);
-        let (vec_a, vec_b) = (p.vec(a), p.vec(b));
-        p.func("f", &[ap, bp], &[], &[(0, &[vec_a, b]), (0, &[a, vec_b])]);
-        p.func("main", &[], &[], &[(0, &[Ty::I64, Ty::I64])]);
-        p.m.main = 1;
-        specialize(p.m);
+        p.func("main", &[], &[], &[(1, &[Ty::I64])]);
+        for i in 1..=20 {
+            let (tp, t) = p.param("T", &[]);
+            let (vec_t, opt_t) = (p.vec(t), p.m.tcx.option(t));
+            let name = format!("f{}", i - 1);
+            p.func(&name, &[tp], &[], &[(i + 1, &[vec_t]), (i + 1, &[opt_t])]);
+        }
+        let (tp, _) = p.param("T", &[]);
+        p.func("f20", &[tp], &[], &[]);
+        crate::validate(&p.m).unwrap();
+        let (msg, call) = refused(p);
+        assert_eq!(msg, "the program needs more than 10000 copies of `f14`");
+        assert!(call == 27 || call == 28, "{call}");
+    }
+
+    #[test]
+    fn the_number_of_instances_has_a_limit() {
+        // 20 functions with 8192 copies each.
+        let mut p = Program::new();
+        p.func("main", &[], &[], &[(1, &[Ty::I64])]);
+        for i in 1..=13 {
+            let (tp, t) = p.param("T", &[]);
+            let (vec_t, opt_t) = (p.vec(t), p.m.tcx.option(t));
+            p.func("f", &[tp], &[], &[(i + 1, &[vec_t]), (i + 1, &[opt_t])]);
+        }
+        for i in 14..34 {
+            let (tp, t) = p.param("T", &[]);
+            let next = [t];
+            let calls: &[(usize, &[Ty])] = if i < 33 { &[(i + 1, &next)] } else { &[] };
+            p.func("g", &[tp], &[], calls);
+        }
+        let (msg, _) = refused(p);
+        assert_eq!(
+            msg,
+            "the program needs more than 100000 copies of its generic functions"
+        );
+    }
+
+    #[test]
+    fn deeply_nested_types() {
+        // Each function wraps the type once more. That is a lot of types,
+        // but not too many.
+        let n = 3000;
+        let mut p = Program::new();
+        p.func("main", &[], &[], &[(1, &[Ty::I64])]);
+        for i in 1..=n {
+            let (tp, t) = p.param("T", &[]);
+            let vec_t = p.vec(t);
+            p.func("f", &[tp], &[], &[(i + 1, &[vec_t])]);
+        }
+        let (tp, t) = p.param("T", &[]);
+        p.func("f", &[tp], &[t], &[]);
+        let m = specialize(p.m).unwrap();
+        crate::validate(&m).unwrap();
+        assert_eq!(m.fns.len(), n + 2);
     }
 }

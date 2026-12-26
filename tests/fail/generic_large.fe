@@ -1,0 +1,41 @@
+// Types that end, but only after a huge number of others. Each is reported
+// once, at the innermost type that needs too many, and not again at the
+// types that mention it.
+
+// Every order of nine types: 362880 of them.
+type Mix[A, B, C, D, E, F, G, H, I] struct { // error: E0242 @ 6:6
+    x: Option[Box[Mix[B, A, C, D, E, F, G, H, I]]]
+    y: Option[Box[Mix[B, C, D, E, F, G, H, I, A]]]
+}
+fn mix(m: &Mix[i8, i16, i32, int, u8, u16, u32, u64, bool]) {}
+
+// Twice as many with every type.
+type T0[T] struct { x: Vec[T1[Vec[T]]], y: Vec[T1[Box[T]]] }
+type T1[T] struct { x: Vec[T2[Vec[T]]], y: Vec[T2[Box[T]]] }
+type T2[T] struct { x: Vec[T3[Vec[T]]], y: Vec[T3[Box[T]]] }
+type T3[T] struct { x: Vec[T4[Vec[T]]], y: Vec[T4[Box[T]]] }
+type T4[T] enum { A(x: Vec[T5[Vec[T]]]), B(y: Vec[T5[Box[T]]]) }
+type T5[T] struct { x: Vec[T6[Vec[T]]], y: Vec[T6[Box[T]]] } // error: E0242 @ 18:6
+type T6[T] struct { x: Vec[T7[Vec[T]]], y: Vec[T7[Box[T]]] }
+type T7[T] struct { x: Vec[T8[Vec[T]]], y: Vec[T8[Box[T]]] }
+type T8[T] struct { x: Vec[T9[Vec[T]]], y: Vec[T9[Box[T]]] }
+type T9[T] struct { x: Vec[U0[Vec[T]]], y: Vec[U0[Box[T]]] }
+type U0[T] struct { x: Vec[U1[Vec[T]]], y: Vec[U1[Box[T]]] }
+type U1[T] struct { x: Vec[U2[Vec[T]]], y: Vec[U2[Box[T]]] }
+type U2[T] struct { x: Vec[U3[Vec[T]]], y: Vec[U3[Box[T]]] }
+type U3[T] struct { x: Vec[U4[Vec[T]]], y: Vec[U4[Box[T]]] }
+type U4[T] struct { x: Vec[U5[Vec[T]]], y: Vec[U5[Box[T]]] }
+type U5[T] struct { x: Vec[U6[Vec[T]]], y: Vec[U6[Box[T]]] }
+type U6[T] struct { x: Vec[U7[Vec[T]]], y: Vec[U7[Box[T]]] }
+type U7[T] struct { x: Vec[U8[Vec[T]]], y: Vec[U8[Box[T]]] }
+type U8[T] struct { x: T }
+fn tower(t: T0[int], v: Vec[T1[String]]) -> int { t.x.len() + v[0].y.len() }
+
+// Every order of six types is fine: 720.
+type Few[A, B, C, D, E, F] struct {
+    x: Option[Box[Few[B, A, C, D, E, F]]]
+    y: Option[Box[Few[B, C, D, E, F, A]]]
+}
+fn few(m: Few[i8, i16, i32, int, u8, bool]) -> bool { m.x.is_none() }
+
+fn main() {}
