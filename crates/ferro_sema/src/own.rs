@@ -139,6 +139,26 @@ impl Checker<'_> {
         }
     }
 
+    /// E0310 for `&mut {r}`, where `r` is a reference. Through it, the
+    /// reference could be exchanged for one to a value that is dropped
+    /// earlier, or be copied, so that two `&mut` lead to one value. The
+    /// borrow rules follow values, not references to references.
+    /// (`&mut r` is E0302: no variable that holds a reference is mutable.)
+    fn mut_ref_to_ref(&mut self, a: ExprId) -> bool {
+        let ty = self.t.ty(a);
+        if self.is_place_form(a) || !self.t.tcx.contains_ref(ty) {
+            return false;
+        }
+        let label = format!("this is a `{}` already", self.ty_name(ty));
+        let span = self.span(a);
+        self.err(
+            Diagnostic::error("E0310", "a `&mut` can't point to a reference")
+                .primary(span, label)
+                .hint("use the reference itself, without `&mut`"),
+        );
+        true
+    }
+
     fn escapes_in_parts(&mut self, e: ExprId, allowed: bool) -> bool {
         let span = self.span(e);
         match &self.m.expr(e).kind {
@@ -153,7 +173,10 @@ impl Checker<'_> {
             | ExprKind::TypeArgs(..)
             | ExprKind::Type(_)
             | ExprKind::Error => false,
-            ExprKind::Ref(_, a) => {
+            ExprKind::Ref(mutable, a) => {
+                if *mutable && self.mut_ref_to_ref(*a) {
+                    return true;
+                }
                 let here = !allowed;
                 if here {
                     self.err(
