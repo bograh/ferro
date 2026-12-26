@@ -8,7 +8,7 @@ use ferro_syntax::ast::*;
 use ferro_syntax::{Interner, Symbol};
 
 use crate::endless::{EndlessField, MAX_FROM_ONE};
-use crate::generics::TypeRef;
+use crate::generics::{TypeRef, impl_type};
 use crate::infer::RefArg;
 use crate::own::TypePos;
 use crate::{
@@ -41,6 +41,7 @@ pub fn check_with(
         type_by_name: HashMap::new(),
         type_spans: HashMap::new(),
         methods: HashMap::new(),
+        lost_methods: HashSet::new(),
         self_ty: None,
         type_params: vec![],
         fn_type_params: HashMap::new(),
@@ -110,6 +111,9 @@ pub(crate) struct Checker<'a> {
     /// Methods and associated functions by (`impl` type, name). See
     /// `method_of`.
     pub(crate) methods: HashMap<(TypeRef, Symbol), FnId>,
+    /// The methods of `impl` blocks whose header has an error. See
+    /// `is_lost_method`.
+    pub(crate) lost_methods: HashSet<(TypeRef, Symbol)>,
     /// The type `Self` refers to: the `impl` type, while checking one.
     pub(crate) self_ty: Option<Ty>,
     /// The type parameters in scope. `Ty::ERROR` for one that an `impl`
@@ -570,6 +574,10 @@ impl Checker<'_> {
         for (index, f) in imp.fns.iter().enumerate() {
             let id = self.collect_fn(f, FnSource::Method { item, index }, Some(owner), &params);
             if owner == Ty::ERROR {
+                let decl = self.type_by_name.get(&impl_type(imp).0.sym);
+                if let Some(&decl) = decl {
+                    self.lost_methods.insert((decl, f.name.sym));
+                }
                 continue;
             }
             if let Some((_, def)) = self.t.tcx.adt_of(owner)
