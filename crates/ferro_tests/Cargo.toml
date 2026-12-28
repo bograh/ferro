@@ -11,3 +11,4 @@ publish = false
 ferro_diag.workspace = true
 ferro_driver.workspace = true
 ferro_runtime.workspace = true
+ferro_fmt.workspace = true
