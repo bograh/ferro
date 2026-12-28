@@ -8,14 +8,16 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use ferro_codegen_c::CodegenOptions;
-use ferro_diag::{Diagnostic, Diagnostics, SourceMap};
+use ferro_diag::{Diagnostic, SourceMap};
 use ferro_fir::FirModule;
 use ferro_sema::Tables;
 use ferro_syntax::Interner;
-use ferro_syntax::ast::{Module, PackageId};
+use ferro_syntax::ast::Module;
 
+mod load;
 mod program;
 
+pub use load::LoadOptions;
 pub use program::Program;
 
 thread_local! {
@@ -25,6 +27,10 @@ thread_local! {
 /// The pipeline stage currently running on this thread (for ICE reports).
 pub fn current_stage() -> &'static str {
     STAGE.with(|s| s.get())
+}
+
+fn set_stage(name: &'static str) {
+    STAGE.with(|s| s.set(name));
 }
 
 /// Wall-clock time per stage, printed by `--timings`.
@@ -53,7 +59,7 @@ impl Timings {
 }
 
 fn stage<T>(name: &'static str, timings: &mut Timings, f: impl FnOnce() -> T) -> T {
-    STAGE.with(|s| s.set(name));
+    set_stage(name);
     let start = Instant::now();
     let result = f();
     timings.entries.push((name, start.elapsed()));
@@ -109,19 +115,13 @@ fn check_here(
     needs_main: bool,
     timings: &mut Timings,
 ) -> Result<Frontend, Vec<Diagnostic>> {
-    let mut diags = Diagnostics::new();
-    let mut interner = Interner::new();
-    let module = stage("parse", timings, || {
-        let mut module = Module::default();
-        for (i, files) in program.packages.iter().enumerate() {
-            let package = PackageId(i as u32);
-            for &file in files {
-                let file = program.sources.file(file);
-                ferro_syntax::parse_into(&mut module, package, file, &mut interner, &mut diags);
-            }
-        }
-        module
-    });
+    let load::Parsed {
+        module,
+        interner,
+        mut diags,
+        time,
+    } = load::parse(program);
+    timings.entries.push(("parse", time));
     // A parse error may have dropped `main`; don't pile "no `main`" on top.
     let require_main = needs_main && !diags.has_errors();
     let tables = stage("typecheck", timings, || {

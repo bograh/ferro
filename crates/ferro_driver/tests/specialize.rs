@@ -190,6 +190,7 @@ impl Generalize<'_> {
             let t = self.tcx.add_template(AdtTemplate {
                 name: def.name.clone(),
                 span: def.span,
+                home: None,
                 params: vec![p],
                 kind: match def.kind {
                     AdtKind::Struct(_) => AdtKind::Struct(vec![]),

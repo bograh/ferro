@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use ferro_diag::{Diagnostic, Severity, SourceMap};
-use ferro_driver::{BuildError, BuildOptions, Program, Timings};
+use ferro_driver::{BuildError, BuildOptions, LoadOptions, Program, Timings};
 
 const USAGE: &str = "\
 usage: ferro <command> [path] [options]
 
-The path is a `.fe` file, or a directory whose `.fe` files are one program.
-Without one, it is the current directory.
+The path is a `.fe` file, or a directory whose `.fe` files are one package.
+Without one, it is the current directory. The packages that it imports are
+found from the `ferro.mod` in its directory or above.
 
 commands:
   run      compile and run the program
@@ -22,6 +23,9 @@ commands:
 options:
   --timings      print time spent in each compiler stage
   --color=<when> colour diagnostics: auto, always or never (default: auto)
+
+option for `check`:
+  --all          check every package of the module
 
 options for `run` and `build`:
   --release      optimize (-O2) and wrap on integer overflow
@@ -43,6 +47,7 @@ enum Request {
 struct Args {
     command: String,
     path: PathBuf,
+    all: bool,
     release: bool,
     emit_c: bool,
     timings: bool,
@@ -113,6 +118,7 @@ fn parse_args() -> Result<Request, String> {
     let mut args = Args {
         command: command.clone(),
         path: PathBuf::from("."),
+        all: false,
         release: false,
         emit_c: false,
         timings: false,
@@ -124,6 +130,10 @@ fn parse_args() -> Result<Request, String> {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--help" | "-h" => return Ok(Request::Help),
+            "--all" => {
+                only_for("--all", &["check"])?;
+                args.all = true;
+            }
             "--release" => {
                 only_for("--release", &compiling)?;
                 args.release = true;
@@ -196,7 +206,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let program = match Program::load(&args.path) {
+    let options = LoadOptions {
+        all: args.all,
+        ..LoadOptions::default()
+    };
+    let program = match Program::load_with(&args.path, options) {
         Ok(program) => program,
         Err(e) => {
             eprintln!("error: {e}");
