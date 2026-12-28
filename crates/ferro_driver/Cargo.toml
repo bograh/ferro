@@ -16,3 +16,4 @@ ferro_fir.workspace = true
 ferro_borrowck.workspace = true
 ferro_codegen_c.workspace = true
 ferro_runtime.workspace = true
+ferro_fmt.workspace = true

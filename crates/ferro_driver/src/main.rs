@@ -1,5 +1,7 @@
 //! `ferro` command-line interface.
 
+mod fmt;
+
 use std::ffi::OsStr;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -10,17 +12,21 @@ use ferro_driver::{BuildError, BuildOptions, Timings};
 
 const USAGE: &str = "\
 usage: ferro <command> <file.fe> [options]
+       ferro fmt [--check] [<file.fe> | <directory> | -]...
 
 commands:
   run      compile and run the program
   build    compile to an executable
   check    report errors without compiling
+  fmt      rewrite source files in the Ferro style: the given ones, or all
+           in the current directory and below; `-` formats stdin to stdout
 
 options:
   --release      optimize (-O2) and wrap on integer overflow
   --emit=c       also write the generated C to <name>.c
   --timings      print time spent in each compiler stage
   --cc=<path>    C compiler to use (default: $CC, tcc, cc)
+  --check        with `fmt`: only list the files that would change
   --color=<when> colour diagnostics: auto, always or never (default: auto)
   -o <path>      output path for `build` (default: <name>)
 ";
@@ -134,12 +140,16 @@ fn install_ice_hook() {
 
 fn main() -> ExitCode {
     install_ice_hook();
+    let usage_error = |e: String| {
+        eprintln!("error: {e}\n\n{USAGE}");
+        ExitCode::from(2)
+    };
+    if std::env::args_os().nth(1).is_some_and(|a| a == "fmt") {
+        return fmt::run(std::env::args_os().skip(2)).unwrap_or_else(usage_error);
+    }
     let args = match parse_args() {
         Ok(a) => a,
-        Err(e) => {
-            eprintln!("error: {e}\n\n{USAGE}");
-            return ExitCode::from(2);
-        }
+        Err(e) => return usage_error(e),
     };
     let text = match std::fs::read_to_string(&args.file) {
         Ok(t) => t,
@@ -290,6 +300,11 @@ fn warn(warnings: &[Diagnostic], file: &SourceFile, color: bool) {
 
 /// Prints a failed compile's diagnostics and summary line to stderr.
 fn report(diags: &[Diagnostic], file: &SourceFile, color: bool) -> ExitCode {
+    report_as("compile", diags, file, color)
+}
+
+/// The same for something else that failed: `could not <what>`.
+fn report_as(what: &str, diags: &[Diagnostic], file: &SourceFile, color: bool) -> ExitCode {
     eprint!("{}", render(diags, file, color));
     let n = diags
         .iter()
@@ -301,7 +316,7 @@ fn report(diags: &[Diagnostic], file: &SourceFile, color: bool) -> ExitCode {
         "error"
     };
     eprintln!(
-        "\n{error}: could not compile `{}` due to {n} previous error(s)",
+        "\n{error}: could not {what} `{}` due to {n} previous error(s)",
         file.name
     );
     ExitCode::from(1)
