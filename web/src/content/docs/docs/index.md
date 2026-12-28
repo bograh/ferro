@@ -49,12 +49,13 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 13. [Strings](13-strings.md): `String`, literals as values, printing, `==`, `+`, the methods, `chars`/`split_whitespace`, `parse_int`/`parse_float`, ownership, `std.mem.take`
 14. [Vectors](14-vectors.md): `Vec[T]`, `vec[...]` literals, the methods, indexing and bounds checks, `for` loops over `&v` and `&mut v`, elements and ownership, the aliasing rules for elements and loops, recursive types through `Vec`
 15. [Input and files](15-input-and-files.md): `read_line`, `read_file`, their errors
-16. [The `ferro` tool](16-the-ferro-tool.md): `run`, `build`, `check`, and their flags
+16. [The `ferro` tool](16-the-ferro-tool.md): `run`, `build`, `check`, `fmt`, and their flags
 17. [Error reference](17-errors.md): every compiler error code and what it means
 18. [Sharing with Rc](18-rc.md): `Rc[T]`, handles and `.clone()`, `Rc.count`, `Rc.ptr_eq`, `Rc.try_unwrap`, why shared values are read-only, shared lists. Read it after [Boxes](11-boxes.md)
 19. [Generics](19-generics.md): type parameters on functions, structs, enums and `impl` blocks, type arguments, the bounds `Copy`, `Clone`, `Eq`, `Ord` and `Hash`
 20. [Traits](20-traits.md): declaring and implementing traits, traits as bounds, default methods, `Self`, how a method is found, which impls are allowed, printing your own types with `{}`
 21. [Functions as values and closures](21-closures.md): function types, `fn(x) => ...`, what a closure captures, `mut fn`, borrowed functions, functions in fields, the methods that take functions
+22. [Formatting](22-formatting.md): `ferro fmt`, the Ferro style, what it never changes, which files it finds
 
 ## Status
 
@@ -91,9 +92,10 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 | Debug builds that `gdb` and sanitizers map back to `.fe` lines (`#line`) | Implemented |
 | The `ferro` tool: `run`, `build`, `check`, `--release`, `--emit=c`, `--timings`, `--cc`, `--color` | Implemented |
 | Coloured diagnostics | Implemented |
+| `ferro fmt`: one style, which never changes what a program means | Implemented |
 | Example programs in `examples/` | Implemented |
 | Compile-speed benchmark in [`bench/`](../../../../../bench/README.md) | Implemented |
-| Packages, `ferro test`, `ferro fmt` | Planned (v0.3) |
+| Packages, `ferro test` | Planned (v0.3) |
 | Goroutines and channels | Planned (v0.4) |
 | Native backend (debug builds faster than `go build`) | Planned (v0.5) |
 
@@ -114,4 +116,4 @@ Two things to know about the compiler as it is:
 
 ## Roadmap
 
-v0.2 is done: generics, traits, `dyn`, closures and `Rc`, as described in the [v0.2 design spec](../../../../../docs/superpowers/specs/2026-12-24-ferro-v0.2-design.md). Next is v0.3, with packages, `ferro test` and `ferro fmt`. For the versions after that, see §7 of the [v0.1 design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#7-roadmap-beyond-this-spec).
+v0.2 is done: generics, traits, `dyn`, closures and `Rc`, as described in the [v0.2 design spec](../../../../../docs/superpowers/specs/2026-12-24-ferro-v0.2-design.md). Next is v0.3, with packages, `ferro test` and `ferro fmt`, which is there already. For the versions after that, see §7 of the [v0.1 design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#7-roadmap-beyond-this-spec).
