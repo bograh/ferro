@@ -17,6 +17,7 @@ type Shape enum {
     Line(from: Num, to: Name, w: int)
     Nothing
 }
+
 type Tree struct { n: Num, kids: Vec[Tree] }
 
 // The field `real` is copied as it is, `seen` is new.
@@ -45,6 +46,7 @@ fn wrapped[T: Clone](x: &T) -> Option[Box[(T, int)]] {
 trait Twice {
     fn twice(&self) -> Self
 }
+
 impl[T: Clone] Twice for Vec[T] {
     fn twice(&self) -> Self {
         var v = self.clone()

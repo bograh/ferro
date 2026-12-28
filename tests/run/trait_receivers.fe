@@ -5,7 +5,7 @@ trait Size {
     fn size(&self) -> int
     fn double(&self) -> int { twice(self) }
     fn eat(self) -> int
-    fn grow(&mut self) { }
+    fn grow(&mut self) {}
 }
 
 fn twice[T: Size](x: &T) -> int { x.size() * 2 }
@@ -16,8 +16,9 @@ impl[T: Size] Size for Tree[T] {
         for k in &self.kids { n += helper(k) }
         n
     }
+
     fn eat(self) -> int { let Tree { v, kids } = self
- v.eat() + kids.len() }
+        v.eat() + kids.len() }
 }
 
 fn helper[T: Size](x: &T) -> int { x.size() }
@@ -27,19 +28,22 @@ impl Size for int {
     fn eat(self) -> int { self }
     fn grow(&mut self) { *self += 1 }
 }
+
 impl Size for String {
     fn size(&self) -> int { self.len() }
     fn eat(self) -> int { self.len() + 100 }
     fn grow(&mut self) { self.push('x') }
 }
+
 impl[T: Size] Size for Box[T] {
     fn size(&self) -> int { 1000 + (**self).size() }
     fn eat(self) -> int { 1000 + Box.into_inner(self).eat() }
 }
+
 impl[A: Size, B] Size for (B, A) {
     fn size(&self) -> int { self.1.size() }
     fn eat(self) -> int { let (_, a) = self
- a.eat() }
+        a.eat() }
 }
 
 fn grow_all[T: Size](v: &mut Vec[T]) {

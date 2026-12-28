@@ -32,15 +32,18 @@ fn list(n: int, last: int) -> List[int] {
     for i in 0..n { l = Cons(i, Box.new(l)) }
     l
 }
+
 fn shared(n: int, last: int) -> Shared {
     var s = Shared { value: last, next: None }
     for i in 0..n { s = Shared { value: i, next: Some(Rc.new(s)) } }
     s
 }
+
 fn dir(size: int) -> Dir {
     let inner = Dir { name: "src", entries: vec[File("main.fe", size), File("lib.fe", 7)] }
     Dir { name: "root", entries: vec[File("README", 1), Sub(inner), Sub(Dir { name: "empty", entries: vec[] })] }
 }
+
 fn all[T: Eq + Ord + Hash](a: T, b: T) {
     println("{} {} {:?} {}", a == b, a < b, a.cmp(&b), a.hash() == b.hash())
 }

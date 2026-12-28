@@ -18,6 +18,7 @@ fn counter() -> mut fn() -> int {
         n
     }
 }
+
 fn greeter(greeting: String) -> fn(String) -> String { fn(name) => greeting + ", " + name }
 fn compose(f: fn(int) -> int, g: fn(int) -> int) -> fn(int) -> int { fn(x) => g(f(x)) }
 fn collector() -> mut fn(String) -> int {
@@ -27,6 +28,7 @@ fn collector() -> mut fn(String) -> int {
         all.len()
     }
 }
+
 fn choose(b: bool, s: String) -> fn() -> String {
     if b { return fn() => s.clone() }
     fn() => "none"

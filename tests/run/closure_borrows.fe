@@ -9,10 +9,12 @@ fn map[T, U](v: &Vec[T], f: &mut fn(&T) -> U) -> Vec[U] {
     for x in v { out.push(f(x)) }
     out
 }
+
 fn any(v: &Vec[int], f: &fn(&int) -> bool) -> bool {
     for x in v { if f(x) { return true } }
     false
 }
+
 fn update(v: &mut Vec[int], f: &mut fn(&mut int)) { for x in v { f(x) } }
 fn run(f: &mut fn()) { f() }
 fn twice(f: &fn(int) -> int, x: int) -> int { f(f(x)) }

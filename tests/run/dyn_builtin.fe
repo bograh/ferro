@@ -4,6 +4,7 @@ type Money struct { cents: int }
 impl Display for Money {
     fn to_string(&self) -> String { format("{}.{}", self.cents / 100, self.cents % 100) }
 }
+
 impl Hash for Money {}
 type Key struct { a: int, b: String }
 impl Hash for Key { fn hash(&self) -> u64 { 42 } }

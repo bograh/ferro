@@ -211,7 +211,7 @@ fn main() {
         "{:?} {:?} {:?}",
         first_multiple_of_3(7),
         first_multiple_of_3(4),
-        first_multiple_of_3(2)
+        first_multiple_of_3(2),
     )
     println("{:?} {:?} {:?}", pick(Some(Some(4))), pick(Some(None)), pick(None))
     println("{:?} {:?}", unbox(Ok(Box.new(1))), unbox(Err(Box.new(2))))
@@ -222,7 +222,7 @@ fn main() {
         in_guard(Some(Box.new(8))),
         in_guard(Some(Box.new(0))),
         in_guard(Some(Box.new(2))),
-        in_guard(None)
+        in_guard(None),
     )
     println("{:?} {:?}", halvings(8), halvings(6))
     println("{:?}", or_try(None, true))

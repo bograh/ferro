@@ -41,6 +41,7 @@ impl Clone for Lock {
         Lock { name: self.name + "'", copies: self.copies + 1 }
     }
 }
+
 type Plain struct { f: Lock }
 impl Drop for Plain { fn drop(&mut self) { println("plain {}", self.f.copies) } }
 impl Clone for Plain {}
@@ -72,7 +73,7 @@ fn parts() {
     let b = Batch {
         items: vec[File { fd: 20 }, File { fd: 21 }],
         last: Some(File { fd: 22 }),
-        one: File { fd: 23 }
+        one: File { fd: 23 },
     }
 }
 
@@ -95,6 +96,7 @@ type Bag[T] struct { items: Vec[T], name: String }
 impl[T] Drop for Bag[T] {
     fn drop(&mut self) { println("bag {}: {}", self.name, self.items.len()) }
 }
+
 fn bags() {
     let a = Bag { items: vec[1, 2], name: "ints" }
     let b = Bag { items: vec[Bag { items: vec[File { fd: 40 }], name: "in" }], name: "out" }
@@ -111,6 +113,7 @@ impl Drop for Empty {
             No => println("no") }
     }
 }
+
 fn small() {
     let m = vec[Mark {}, Mark {}]
     var e = Empty.Yes

@@ -1,29 +1,34 @@
 // Closures and functions as values together with traits.
 trait Shape {
-  fn area(&self) -> f64
-  fn unit() -> Self
-  fn times(&self, k: f64) -> f64 { apply(fn(x) => x * self.area(), k) }
-  fn counter(&self) -> mut fn() -> int {
-    var n = 0
-    fn() { n += 1
-      n }
-  }
-  fn made() -> fn() -> Self { fn() => Self.unit() }
+    fn area(&self) -> f64
+    fn unit() -> Self
+    fn times(&self, k: f64) -> f64 { apply(fn(x) => x * self.area(), k) }
+    fn counter(&self) -> mut fn() -> int {
+        var n = 0
+        fn() { n += 1
+            n }
+    }
+
+    fn made() -> fn() -> Self { fn() => Self.unit() }
 }
+
 fn apply(f: &fn(f64) -> f64, x: f64) -> f64 { f(x) }
 fn call(f: &mut fn()) { f() }
 type Sq struct { s: f64 }
 type Ci struct { r: f64 }
 impl Shape for Sq { fn area(&self) -> f64 { self.s * self.s }
-  fn unit() -> Sq { Sq { s: 1.0 } } }
+    fn unit() -> Sq { Sq { s: 1.0 } } }
+
 impl Shape for Ci { fn area(&self) -> f64 { apply(fn(x) => x * self.r * self.r, 3.0) }
-  fn unit() -> Ci { Ci { r: 2.0 } }
-  fn times(&self, k: f64) -> f64 { k } }
+    fn unit() -> Ci { Ci { r: 2.0 } }
+    fn times(&self, k: f64) -> f64 { k } }
+
 fn total[T: Shape](xs: &Vec[T], f: &fn(&T) -> f64) -> f64 {
-  var t = 0.0
-  for x in xs { t += f(x) }
-  t
+    var t = 0.0
+    for x in xs { t += f(x) }
+    t
 }
+
 fn gen[T: Shape](xs: &Vec[T]) -> f64 { total(xs, T.area) }
 fn mk[T: Shape]() -> fn() -> T { T.unit }
 type Loud struct { name: String }
@@ -31,64 +36,69 @@ impl Drop for Loud { fn drop(&mut self) { println("drop {}", self.name) } }
 fn loud(s: &String) -> Loud { Loud { name: s.clone() } }
 type P struct { a: int }
 impl Clone for P { fn clone(&self) -> P { println("clone P")
-  P { a: self.a + 1 } } }
+    P { a: self.a + 1 } } }
+
 impl Display for P { fn to_string(&self) -> String { call(fn() { println("in display") })
-  format("P{}", self.a) } }
+    format("P{}", self.a) } }
+
 type H struct { f: fn() -> int, p: P }
 impl Clone for H { fn clone(&self) -> H { let a = self.p.a
-  H { f: fn() => a, p: self.p.clone() } } }
+    H { f: fn() => a, p: self.p.clone() } } }
+
 type W[T] struct { x: T }
 impl[T] Drop for W[T] { fn drop(&mut self) { println("drop W") } }
 fn show_len[T](x: &T) {}
 fn hold[T](x: T) -> fn() { let w = W { x: x }
-  fn() { show_len(&w.x)
-    println("held") } }
+    fn() { show_len(&w.x)
+        println("held") } }
+
 fn show[T: Display](x: T) -> fn() -> String { fn() => x.to_string() }
 fn eqs[T: Eq](x: T) -> fn(&T) -> bool { fn(y) => x == *y }
 // A field that holds a function is called like a method of the type itself,
 // and comes before those of traits.
 type F struct { unit: fn() -> int, area: fn() -> f64 }
 impl Shape for F { fn area(&self) -> f64 { 1.0 }
-  fn unit() -> F { F { unit: fn() => 7, area: fn() => 8.0 } } }
+    fn unit() -> F { F { unit: fn() => 7, area: fn() => 8.0 } } }
+
 fn main() {
-  let own = F.unit()
-  println("{} {} {} {}", own.area(), Shape.area(&own), own.unit(), own.times(2.0))
-  let v = vec[Sq { s: 1.0 }, Sq { s: 2.0 }]
-  println("{} {}", total(&v, Sq.area), gen(&v))
-  println("{} {}", total(&v, Shape.area), v[1].times(3.0))
-  let c = Ci { r: 1.0 }
-  println("{} {}", c.area(), c.times(5.0))
-  var n = c.counter()
-  n()
-  println("{} {}", n(), Sq.made()().area())
-  let m: fn() -> Ci = mk()
-  println("{}", m().r)
-  println("{}", mk[Sq]()().s)
-  {
-    let a = loud(&"a")
-    let b = loud(&"b")
-    let f = fn() { println("have {}", a.name) }
-    f()
-    println("after f")
-    call(fn() { println("borrow {}", b.name) })
-    println("end block")
-  }
-  {
-    let a = loud(&"c")
-    var fs = vec[fn() { println("run {}", a.name) }]
-    fs.clear()
-    println("cleared")
-  }
-  let h = H { f: fn() => 1, p: P { a: 5 } }
-  let hs = vec[h]
-  let h2 = hs.clone()
-  println("{} {}", h2[0].f(), h2[0].p)
-  println("{:?}", h2)
-  { let g = hold(loud(&"w"))
-    g() }
-  println("{}", show(P { a: 7 })())
-  println("{}", eqs("abc")(&"abc"))
-  println("{:?}", (n, m))
+    let own = F.unit()
+    println("{} {} {} {}", own.area(), Shape.area(&own), own.unit(), own.times(2.0))
+    let v = vec[Sq { s: 1.0 }, Sq { s: 2.0 }]
+    println("{} {}", total(&v, Sq.area), gen(&v))
+    println("{} {}", total(&v, Shape.area), v[1].times(3.0))
+    let c = Ci { r: 1.0 }
+    println("{} {}", c.area(), c.times(5.0))
+    var n = c.counter()
+    n()
+    println("{} {}", n(), Sq.made()().area())
+    let m: fn() -> Ci = mk()
+    println("{}", m().r)
+    println("{}", mk[Sq]()().s)
+    {
+        let a = loud(&"a")
+        let b = loud(&"b")
+        let f = fn() { println("have {}", a.name) }
+        f()
+        println("after f")
+        call(fn() { println("borrow {}", b.name) })
+        println("end block")
+    }
+    {
+        let a = loud(&"c")
+        var fs = vec[fn() { println("run {}", a.name) }]
+        fs.clear()
+        println("cleared")
+    }
+    let h = H { f: fn() => 1, p: P { a: 5 } }
+    let hs = vec[h]
+    let h2 = hs.clone()
+    println("{} {}", h2[0].f(), h2[0].p)
+    println("{:?}", h2)
+    { let g = hold(loud(&"w"))
+        g() }
+    println("{}", show(P { a: 7 })())
+    println("{}", eqs("abc")(&"abc"))
+    println("{:?}", (n, m))
 }
 
 // expect:

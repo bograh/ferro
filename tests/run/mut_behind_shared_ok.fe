@@ -6,6 +6,7 @@ impl P {
     fn get(&self) -> int { self.v }
     fn bump(&mut self) { self.v += 1 }
 }
+
 fn f(n: &mut int, p: &mut P) {
     match &n {
         q => println("{} {}", **q, read(*q))
@@ -17,6 +18,7 @@ fn f(n: &mut int, p: &mut P) {
         u => u.bump()
     }
 }
+
 fn main() {
     var x = 4
     var p = P { v: 7 }

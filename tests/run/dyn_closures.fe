@@ -11,6 +11,7 @@ trait Step {
     fn change(&mut self, f: fn(int) -> int)
     fn later(&self) -> fn(int) -> int
 }
+
 type Times struct { k: int }
 type Table struct { rows: Vec[int], name: String }
 impl Step for Times {
@@ -21,16 +22,19 @@ impl Step for Times {
         fn(n) => n * k
     }
 }
+
 impl Step for Table {
     fn at(&self, n: int) -> int { self.rows[n] }
     fn change(&mut self, f: fn(int) -> int) {
         for r in &mut self.rows { *r = f(*r) }
     }
+
     fn later(&self) -> fn(int) -> int {
         let rows = self.rows.clone()
         fn(n) => rows[n]
     }
 }
+
 impl Drop for Table { fn drop(&mut self) { println("drop {}", self.name) } }
 type Adder struct { f: fn(int) -> int }
 impl Step for Adder {
@@ -39,6 +43,7 @@ impl Step for Adder {
         let old = std.mem.replace(&mut self.f, f)
         let _ = old(1)
     }
+
     fn later(&self) -> fn(int) -> int { fn(n) => n }
 }
 
@@ -48,11 +53,13 @@ fn by_mut(s: &mut dyn Step) -> int {
     let n = twice(fn() { s.change(fn(n) => n + 1) })
     n + s.at(1)
 }
+
 fn twice(f: &mut fn()) -> int {
     f()
     f()
     2
 }
+
 fn keep(b: Box[dyn Step]) -> fn(int) -> int { fn(n) => b.at(n) }
 fn share(r: &Rc[dyn Step]) -> fn(int) -> int {
     let r = r.clone()

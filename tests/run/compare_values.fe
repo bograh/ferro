@@ -16,13 +16,14 @@ type Wide struct {
     a: i8, b: i16, c: i32, d: u8, e: u16, f: u32, g: uint, h: f32,
     i: bool, j: char, k: String, m: (int, bool), n: Rc[Point]
 }
+
 impl Eq for Wide {}
 impl Ord for Wide {}
 
 fn wide() -> Wide {
     Wide {
         a: -1, b: 2, c: 3, d: 200, e: 5, f: 6, g: 18446744073709551615, h: 1.5,
-        i: true, j: 'x', k: "k", m: (1, false), n: Rc.new(Point { x: 1, y: 2 })
+        i: true, j: 'x', k: "k", m: (1, false), n: Rc.new(Point { x: 1, y: 2 }),
     }
 }
 
