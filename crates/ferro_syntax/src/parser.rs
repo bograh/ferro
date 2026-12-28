@@ -14,6 +14,11 @@ use crate::{Interner, Symbol};
 /// Lex and parse a whole file.
 pub fn parse(file: &SourceFile, interner: &mut Interner, diags: &mut Diagnostics) -> Module {
     let tokens = lex(&file.text, interner, diags);
+    parse_tokens(&tokens, interner, diags)
+}
+
+/// Parse the tokens of a file, for a caller that needs them too.
+pub fn parse_tokens(tokens: &[Token], interner: &mut Interner, diags: &mut Diagnostics) -> Module {
     let underscore = interner.intern("_");
     let self_value = interner.intern("self");
     let self_type = interner.intern("Self");
@@ -40,7 +45,7 @@ pub fn parse(file: &SourceFile, interner: &mut Interner, diags: &mut Diagnostics
 }
 
 struct Parser<'a> {
-    tokens: Vec<Token>,
+    tokens: &'a [Token],
     pos: usize,
     module: Module,
     diags: &'a mut Diagnostics,

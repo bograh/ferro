@@ -11,11 +11,23 @@ use crate::Interner;
 use crate::token::{Token, TokenKind};
 
 pub fn lex(src: &str, interner: &mut Interner, diags: &mut Diagnostics) -> Vec<Token> {
+    lex_into(vec![], src, interner, diags)
+}
+
+/// `lex`, but the result takes the place of `tokens`: a caller that reads
+/// the same amount of text again saves the memory.
+pub fn lex_into(
+    mut tokens: Vec<Token>,
+    src: &str,
+    interner: &mut Interner,
+    diags: &mut Diagnostics,
+) -> Vec<Token> {
+    tokens.clear();
     let mut lexer = Lexer {
         src,
         bytes: src.as_bytes(),
         pos: 0,
-        tokens: vec![],
+        tokens,
         interner,
         diags,
     };
