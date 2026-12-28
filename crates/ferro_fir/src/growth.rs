@@ -62,6 +62,8 @@ enum Call<'a> {
     /// A call of `callee`, whose parameter `param` is `arg`, or its use as
     /// a value. `what` says which.
     Fn {
+        /// Where the call is.
+        package: PackageId,
         span: Span,
         what: &'static str,
         callee: &'a FirFn,
@@ -69,7 +71,12 @@ enum Call<'a> {
         arg: Ty,
     },
     /// An operation on a value of type `ty`.
-    Op { span: Span, op: Op, ty: Ty },
+    Op {
+        package: PackageId,
+        span: Span,
+        op: Op,
+        ty: Ty,
+    },
 }
 
 impl Call<'_> {
@@ -80,6 +87,8 @@ impl Call<'_> {
     }
 
     fn error(self, m: &FirModule) -> Diagnostic {
+        let (Call::Fn { package, .. } | Call::Op { package, .. }) = self;
+        m.tcx.write_for(package);
         let grows = |ty| !matches!(m.tcx.kind(ty), TyKind::Param(_));
         let (msg, label) = match self {
             Call::Fn {
@@ -191,6 +200,7 @@ impl<'a> Graph<'a> {
                     None => Node::Param(callee, param),
                 };
                 let call = Call::Fn {
+                    package: f.package,
                     span,
                     what,
                     callee: target,
@@ -230,7 +240,12 @@ impl<'a> Graph<'a> {
         }
         for (op, ty, span) in ops_of(&m.tcx, f) {
             if m.tcx.has_user_op(op) {
-                let call = Call::Op { span, op, ty };
+                let call = Call::Op {
+                    package: f.package,
+                    span,
+                    op,
+                    ty,
+                };
                 self.flow(&|p| Node::Param(i, p), ty, Node::Op(op), Some(call));
             }
         }

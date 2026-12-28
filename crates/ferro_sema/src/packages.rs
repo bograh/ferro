@@ -83,6 +83,10 @@ impl<'a> Checker<'a> {
                 self.imports.by_name.insert(key, Imported { index, used });
                 continue;
             };
+            // It has an error already, perhaps in its name.
+            if import.incomplete {
+                continue;
+            }
             let path = self.import_path(import);
             self.err(d.hint(format!(
                 "give the package another name: `import {path} as other_name`"
@@ -273,15 +277,17 @@ impl<'a> Checker<'a> {
             PathKind::Trait => ("E0204", "trait"),
             PathKind::Fn => ("E0201", "function"),
         };
-        let msg = format!(
-            "cannot find {what} `{}` in the package `{}`",
-            self.name(sym),
-            self.m.packages[target.0 as usize]
-        );
-        let d = Diagnostic::error(code, msg).primary(path.name.span, "not found");
-        let d = match other {
-            Some((other, _, _)) => d.note(format!("`{}` is a {other}", self.path_text(path))),
-            None => self.similar_name_hint(d, sym, self.public_names(target, wanted)),
+        let d = if let Some((other, _, _)) = other {
+            let msg = format!("`{}` is a {other}, not a {what}", self.path_text(path));
+            Diagnostic::error(code, msg).primary(path.name.span, format!("expected a {what}"))
+        } else {
+            let msg = format!(
+                "cannot find {what} `{}` in the package `{}`",
+                self.name(sym),
+                self.m.packages[target.0 as usize]
+            );
+            let d = Diagnostic::error(code, msg).primary(path.name.span, "not found");
+            self.similar_name_hint(d, sym, self.public_names(target, wanted))
         };
         self.err(d);
         false

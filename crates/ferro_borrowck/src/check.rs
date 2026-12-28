@@ -11,6 +11,7 @@ use crate::init::{
 /// local.
 pub fn check(m: &FirModule, diags: &mut Diagnostics) {
     for f in &m.fns {
+        m.tcx.write_for(f.package);
         check_fn(m, f, diags);
     }
 }

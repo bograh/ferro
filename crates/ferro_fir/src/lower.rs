@@ -198,6 +198,7 @@ impl<'a> FnLowerer<'a> {
         FirFn {
             name: self.fn_name(self.id),
             symbol,
+            package: self.m.origins[info.source.item()].package,
             generics: info.generics.clone(),
             trait_method,
             type_args: vec![],

@@ -1,0 +1,163 @@
+// Every way to reach something private of another package.
+import app.bank
+import app.bank as b
+
+// Functions, called and as values.
+fn functions() {
+    println("{}", bank.hidden())
+    println("{}", bank.hidden_generic(1))
+    println("{}", bank.hidden_generic[int](1))
+    let f = bank.hidden
+    let g: fn(int) -> int = bank.hidden_generic
+    let h = bank.hidden_generic[int]
+    println("{}", b.hidden())
+}
+
+// Methods and associated functions.
+fn methods(a: &mut bank.Account) {
+    a.set(5)
+    bank.Account.set(a, 5)
+    let e = bank.Account.empty()
+    let f = bank.Account.empty
+    let w = bank.Wrap.new(1)
+    println("{}", w.take())
+    let x = bank.Wrap[int].take(bank.Wrap.new(1))
+    let g = fn(a: &mut bank.Account) => a.set(1)
+}
+
+fn show(n: &int) {}
+fn change(n: &mut int) {}
+
+// Fields.
+fn fields(a: &mut bank.Account, w: bank.Wrap[String]) {
+    println("{}", a.balance)
+    a.balance = 1
+    a.balance += 1
+    show(&a.balance)
+    change(&mut a.balance)
+    println("{}", a.secret.code)
+    let moved = w.value
+    let c = fn() => w.value.len()
+    std.mem.swap(&mut a.balance, &mut 1)
+    let old = std.mem.replace(&mut a.balance, 1)
+}
+
+// Literals.
+fn literals() {
+    let owner = "me".to_string()
+    let balance = 1
+    let a = bank.Account { owner, balance }
+    let b = bank.Account { owner: "me", balance: 1, secret: 2 }
+    let c = bank.Account { owner: "me" }
+    let w = bank.Wrap { value: 1, name: "x" }
+    let v = bank.Wrap[int] { value: 1, name: "x" }
+}
+
+// Patterns.
+fn patterns(a: &bank.Account, m: &bank.Mixed) {
+    let bank.Account { owner, balance, .. } = bank.Account.new("a")
+    let bank.Account { owner } = bank.Account.new("a")
+    if let bank.Account { balance: 3, .. } = a {}
+    match a {
+        bank.Account { owner, secret: _, .. } => {}
+    }
+    match m {
+        Full(bank.Account { balance, .. }) => {}
+        Empty => {}
+    }
+    if let bank.Mixed.Full(bank.Account { owner }) = m {}
+    let f = fn(a: &bank.Account) => match a { bank.Account { owner } => owner.len() }
+}
+
+// Types.
+type Holder struct {
+    s: bank.Secret
+    v: Vec[bank.Secret]
+    f: fn(&bank.Secret) -> int
+    t: (int, bank.Hidden)
+}
+
+fn types(x: &bank.Secret) -> Option[bank.Hidden] {
+    let h = bank.Hidden.On
+    let i: bank.Hidden = bank.Hidden.On
+    let s = bank.Secret { code: 1 }
+    let c = bank.Secret.code
+    None
+}
+
+// Traits.
+type Mine struct { n: int }
+
+impl bank.Internal for Mine {}
+
+fn bound[T: bank.Internal](x: T) {}
+
+fn boxed(x: Box[dyn bank.Internal]) {}
+
+fn traits(a: &bank.Account) {
+    println("{}", a.internal())
+    println("{}", 5.internal())
+    println("{}", bank.Internal.internal(a))
+}
+
+impl bank.Hidden {
+    fn more(&self) {}
+}
+
+fn main() {}
+
+// error: E0501 @ 7
+// error: E0501 @ 8
+// error: E0501 @ 9
+// error: E0501 @ 10
+// error: E0501 @ 11
+// error: E0501 @ 12
+// error: E0501 @ 13
+// error: E0501 @ 18
+// error: E0501 @ 19
+// error: E0501 @ 20
+// error: E0501 @ 21
+// error: E0501 @ 23
+// error: E0501 @ 24
+// error: E0501 @ 25
+// error: E0501 @ 33
+// error: E0501 @ 34
+// error: E0501 @ 35
+// error: E0501 @ 36
+// error: E0501 @ 37
+// error: E0501 @ 38
+// error: E0501 @ 39
+// error: E0501 @ 40
+// error: E0501 @ 41
+// error: E0501 @ 42
+// error: E0501 @ 49
+// error: E0501 @ 50:41
+// error: E0501 @ 50:53
+// error: E0501 @ 51
+// error: E0501 @ 52
+// error: E0501 @ 53
+// error: E0501 @ 58
+// error: E0501 @ 59
+// error: E0501 @ 60
+// error: E0501 @ 62
+// error: E0501 @ 65
+// error: E0501 @ 68
+// error: E0501 @ 69
+// error: E0501 @ 74
+// error: E0501 @ 75
+// error: E0501 @ 76
+// error: E0501 @ 77
+// error: E0501 @ 80:19
+// error: E0501 @ 80:42
+// error: E0501 @ 81
+// error: E0501 @ 82:17
+// error: E0501 @ 82:31
+// error: E0501 @ 83
+// error: E0501 @ 84
+// error: E0501 @ 91
+// error: E0501 @ 93
+// error: E0501 @ 95
+// error: E0501 @ 98
+// error: E0501 @ 99
+// error: E0501 @ 100
+// error: E0501 @ 103

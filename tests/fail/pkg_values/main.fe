@@ -1,0 +1,79 @@
+// What isn't there, and packages in places where they mean nothing.
+import app.a
+
+type P struct { x: int }
+
+fn takes(x: int) {}
+
+fn main() {
+    let v = a
+    takes(a)
+    a.one = 3
+    a = 3
+    println("{}", a)
+    println("{}", a.nope())
+    println("{}", a.nope)
+    println("{}", a[0])
+    let t: a.Nope = 1
+    let u: a = 1
+    let w: a.one = 1
+    let l = a.Nope { x: 1 }
+    let m = a.one { x: 1 }
+    let e = a.Kind.Nope
+    let f = a.Kind.nope()
+    let g = a.Kind
+    let h = a.Pair { a: 1 }
+    let i = a.Pair[int]
+    let j = a.one[int](2)
+    match 1 { a.Nope.X => {}, _ => {} }
+    match 1 { a.one => {}, _ => {} }
+    let k = a.a.one()
+    let s = a.std.mem.swap(&mut 1, &mut 2)
+    let o = a.Option.Some(1)
+    let q = a.String.new()
+    let r: a.int = 1
+    let x = a.main()
+    println("{}", a.one(1, 2))
+    println("{}", a.one("s"))
+}
+
+fn bound[T: a.Nope + a.Kind](x: T) {}
+
+impl a.Nope for P {}
+impl a.Shown for a.Missing {}
+fn boxed(x: Box[dyn a.Nope]) {}
+
+// error: E0201 @ 9
+// error: E0201 @ 10
+// error: E0213 @ 11
+// error: E0201 @ 12
+// error: E0201 @ 13
+// error: E0201 @ 14
+// error: E0201 @ 15
+// error: E0201 @ 16
+// error: E0204 @ 17
+// error: E0204 @ 18
+// error: E0204 @ 19
+// error: E0204 @ 20
+// error: E0204 @ 21
+// error: E0234 @ 22
+// error: E0234 @ 23
+// error: E0201 @ 24
+// error: E0221 @ 25
+// error: E0201 @ 26
+// error: E0236 @ 27
+// error: E0204 @ 28
+// error: E0204 @ 29
+// error: E0201 @ 30
+// error: E0201 @ 31
+// error: E0201 @ 32
+// error: E0201 @ 33
+// error: E0204 @ 34
+// error: E0201 @ 35
+// error: E0203 @ 36
+// error: E0202 @ 37
+// error: E0204 @ 40
+// error: E0260 @ 40
+// error: E0204 @ 42
+// error: E0204 @ 43
+// error: E0204 @ 44

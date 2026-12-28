@@ -1,0 +1,5 @@
+import app.missing
+
+pub fn one() -> int { missing.one() }
+
+// error: E0503 @ 1

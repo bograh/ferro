@@ -1,0 +1,41 @@
+// `pub` where it means nothing, and imports below declarations. These need
+// no other package.
+pub fn main() {}
+
+pub import app.text
+
+pub impl Point {
+    pub fn new() -> Point { Point { x: 1 } }
+}
+
+pub type Point struct {
+    pub x: int
+}
+
+pub type Shape enum {
+    pub Circle(r: int)
+    Rect(pub w: int, h: int)
+}
+
+pub trait Area {
+    pub fn area(&self) -> int
+}
+
+impl Area for Point {
+    pub fn area(&self) -> int { self.x }
+}
+
+fn local() {
+    pub let x = 1
+}
+
+// error: E0505 @ 5
+// error: E0503 @ 5
+// error: E0508 @ 5
+// error: E0505 @ 7
+// error: E0505 @ 16
+// error: E0505 @ 17
+// error: E0505 @ 21
+// error: E0505 @ 25
+// error: E0201 @ 29
+// error: E0101 @ 29

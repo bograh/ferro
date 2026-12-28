@@ -1,0 +1,3 @@
+import app.c
+
+pub fn one() -> int { c.one() }

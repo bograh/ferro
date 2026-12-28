@@ -502,6 +502,7 @@ pub(crate) mod tests {
             self.m.fns.push(FirFn {
                 name: name.into(),
                 symbol: format!("f_{base}"),
+                package: PackageId::ROOT,
                 generics: generics.to_vec(),
                 trait_method: None,
                 type_args: vec![],

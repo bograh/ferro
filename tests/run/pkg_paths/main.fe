@@ -1,0 +1,126 @@
+// Every kind of name that is reached through a package.
+import shop.geo
+import shop.geo.solid as s
+
+trait Label {
+    fn label(&self) -> String
+}
+
+// A trait of this package for a type of another one, and the other way.
+impl Label for geo.Point {
+    fn label(&self) -> String { format("({}, {})", self.x, self.y) }
+}
+
+type Square struct { side: int }
+
+impl geo.Area for Square {
+    fn area(&self) -> int { self.side * self.side }
+}
+
+type Holder[T: geo.Area] struct {
+    item: T
+    corner: geo.Point
+}
+
+fn total[T: geo.Area + Display](x: &T) -> String { format("{} has {}", x, x.area()) }
+
+fn twice(f: fn(int) -> int, n: int) -> int { f(f(n)) }
+
+fn describe(shape: &geo.Shape) -> String {
+    match shape {
+        geo.Shape.Circle(r) => format("circle {}", r),
+        geo.Shape.Rect(w, 1) => format("flat {}", w),
+        geo.Shape.Rect(w, h) => format("rect {} {}", w, h),
+        Empty => "empty",
+    }
+}
+
+fn corner(p: geo.Point) -> int {
+    let geo.Point { x, y } = p
+    x * 10 + y
+}
+
+fn main() {
+    // Functions, called and as values.
+    println("{} {}", geo.double(4), twice(geo.double, 3))
+    let f = geo.double
+    let g: fn(int) -> int = geo.first_of[int]
+    println("{} {}", f(1), g(5))
+    println("{} {}", geo.first_of("a"), geo.first_of[int](2))
+
+    // Types, literals and functions of types.
+    let p = geo.Point { x: 1, y: 2 }
+    let q: geo.Point = geo.Point.new(3, 4)
+    println("{:?} {} {}", p, q.x, p.plus(&q).label())
+    println("{}", corner(geo.Point { y: 7, x: 6 }))
+
+    // Generic ones.
+    let a = geo.Pair { a: 1, b: "one" }
+    let b = geo.Pair[int, String] { a: 2, b: "two" }
+    let c: geo.Pair[int, String] = geo.Pair[int, String].new(3, "three")
+    let d: geo.Pair[bool, int] = geo.Pair.new(true, 4)
+    println("{:?} {:?} {} {}", a, b, c.b, d.a)
+    let n: geo.Pair[geo.Pair[int, int], Vec[geo.Point]] = geo.Pair {
+        a: geo.Pair { a: 1, b: 2 },
+        b: vec[p.clone(), q],
+    }
+    println("{} {}", n.a.b, n.b[1].y)
+    let geo.Pair { a: first, b: _ } = b
+    println("{}", first)
+
+    // Enums, with and without their name.
+    let shapes = vec[
+        geo.Shape.Circle(3),
+        geo.Shape.Rect(2, 1),
+        geo.Shape.Rect(2, 5),
+        geo.Shape.Empty,
+    ]
+    for x in &shapes {
+        println("{}", describe(x))
+    }
+    let t = geo.Tree[int].Node(Box.new(geo.Tree.Leaf(1)), Box.new(geo.Tree.Leaf(2)))
+    println("{}", t.sum(&fn(n: &int) => *n))
+    if let geo.Tree.Node(l, _) = &t {
+        println("{:?}", l)
+    }
+
+    // Traits.
+    let sq = Square { side: 3 }
+    println("{} {} {}", sq.area(), geo.Area.area(&sq), sq.twice_area())
+    println("{}", vec[Square { side: 1 }, Square { side: 2 }].area())
+    println("{}", total(&s.Cube { side: 2 }))
+    let all: Vec[Box[dyn geo.Area]] = vec[Box.new(sq), Box.new(s.Cube { side: 1 }), Box.new(p)]
+    var sum = 0
+    for x in &all {
+        sum += x.area()
+    }
+    println("{}", sum)
+    let held = Holder { item: s.Cube { side: 2 }, corner: geo.origin() }
+    println("{} {}", held.item.area(), held.corner.label())
+
+    // A local variable comes before an import.
+    let geo = geo.Pair { a: 10, b: 20 }
+    println("{}", geo.a + geo.b)
+}
+
+// expect:
+// 8 12
+// 2 5
+// a 2
+// Point { x: 1, y: 2 } 3 (4, 6)
+// 67
+// Pair { a: 1, b: "one" } Pair { a: 2, b: "two" } three true
+// 2 4
+// 2
+// circle 3
+// flat 2
+// rect 2 5
+// empty
+// 3
+// Leaf(1)
+// 9 9 18
+// 5
+// cube 2 has 24
+// 18
+// 24 (0, 0)
+// 30

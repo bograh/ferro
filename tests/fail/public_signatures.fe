@@ -1,0 +1,100 @@
+// A public declaration can only name public types and traits, wherever they
+// stand in it. A program of one file has to follow this as well.
+type Secret struct { x: int }
+type Box2[T] struct { x: T }
+type Hidden enum { On, Off }
+trait Inner { fn inner(&self) -> int { 1 } }
+
+pub type Open struct { pub x: int }
+pub trait Seen { fn seen(&self) -> int { 1 } }
+pub type Own[T: Seen] struct { pub x: T }
+
+// Functions.
+pub fn param(s: Secret) {}
+pub fn by_ref(s: &Secret) {}
+pub fn by_mut(s: &mut Secret) {}
+pub fn result() -> Secret { Secret { x: 1 } }
+pub fn inside(v: &Vec[Option[Secret]]) {}
+pub fn boxed(v: Box[Secret], w: Rc[Secret]) {}
+pub fn tuple(t: (int, Secret)) {}
+pub fn function(f: fn(Secret) -> int) {}
+pub fn function_result(f: fn(int) -> Secret) {}
+pub fn generic_type(b: Box2[int]) {}
+pub fn argument(o: Option[(int, fn(Vec[Hidden]))]) {}
+pub fn bound[T: Inner](x: T) {}
+pub fn bounds[T: Seen + Inner](x: T) {}
+pub fn dynamic(x: &dyn Inner) {}
+pub fn boxed_dynamic(x: Box[dyn Inner]) {}
+pub fn two(a: Secret, b: Hidden) {}
+pub fn fine(a: Open, b: &dyn Seen, c: Vec[Open]) -> Own[Open] { Own { x: a } }
+
+// Types.
+pub type Fields struct {
+    pub a: Secret
+    pub b: Vec[Hidden]
+    c: Secret
+}
+pub type Variants enum {
+    One(s: Secret)
+    Two(n: int, s: Option[Hidden])
+    Three
+}
+pub type Bounded[T: Inner] struct { x: T }
+
+// Traits.
+pub trait Uses {
+    fn give(&self) -> Secret
+    fn take(&self, s: &Secret) { }
+    fn own(&self, n: int) -> int
+}
+
+// Impls.
+impl Open {
+    pub fn secret(&self) -> Secret { Secret { x: 1 } }
+    pub fn new(h: Hidden) -> Open { Open { x: 1 } }
+    fn private(h: Hidden) {}
+}
+impl[T: Seen + Inner] Own[T] {
+    pub fn get(&self) -> int { 1 }
+}
+impl Seen for Open {}
+impl[T: Inner] Seen for Option[T] {}
+
+// Private declarations can name everything.
+impl Secret {
+    pub fn all(&self, h: Hidden) -> Secret { Secret { x: 1 } }
+}
+impl Inner for Open {}
+impl Seen for Secret {}
+fn private(s: Secret, h: Hidden) {}
+trait Mine { fn m(&self) -> Secret }
+
+fn main() {}
+
+// error: E0506 @ 13
+// error: E0506 @ 14
+// error: E0506 @ 15
+// error: E0506 @ 16
+// error: E0506 @ 17
+// error: E0506 @ 18
+// error: E0506 @ 19
+// error: E0506 @ 20
+// error: E0506 @ 21
+// error: E0506 @ 22
+// error: E0506 @ 23
+// error: E0506 @ 24
+// error: E0506 @ 25
+// error: E0506 @ 26
+// error: E0506 @ 27
+// error: E0506 @ 28:15
+// error: E0506 @ 28:26
+// error: E0506 @ 33
+// error: E0506 @ 34
+// error: E0506 @ 38
+// error: E0506 @ 39
+// error: E0506 @ 42
+// error: E0506 @ 46
+// error: E0506 @ 53
+// error: E0506 @ 54
+// error: E0506 @ 57
+// error: E0506 @ 61

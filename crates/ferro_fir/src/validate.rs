@@ -1133,6 +1133,7 @@ mod tests {
         FirFn {
             name: "main".into(),
             symbol: "f_main".into(),
+            package: PackageId::ROOT,
             generics: vec![],
             trait_method: None,
             type_args: vec![],

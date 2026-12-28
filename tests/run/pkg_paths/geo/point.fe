@@ -1,0 +1,23 @@
+// The files of a package see each other, and it has no `main`.
+pub type Point struct {
+    pub x: int
+    pub y: int
+}
+
+impl Point {
+    pub fn new(x: int, y: int) -> Point { Point { x, y } }
+
+    pub fn plus(&self, other: &Point) -> Point {
+        Point { x: self.x + other.x, y: self.y + other.y }
+    }
+}
+
+impl Area for Point {
+    fn area(&self) -> int { 3 }
+}
+
+pub fn origin() -> Point { Point.new(0, 0) }
+
+pub fn double(n: int) -> int { n * 2 }
+
+pub fn first_of[T](x: T) -> T { x }

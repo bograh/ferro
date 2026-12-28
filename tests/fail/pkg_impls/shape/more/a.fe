@@ -1,0 +1,1 @@
+pub trait Extra { fn extra(&self) -> int { 1 } }

@@ -1,0 +1,4 @@
+import app.a
+import app.d
+
+fn main() { println("{} {}", a.one(), d.one()) }

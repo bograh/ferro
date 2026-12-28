@@ -468,6 +468,16 @@ impl Checker<'_> {
                 );
                 Ty::ERROR
             }
+            None if self.import_span(sym).is_some() => {
+                let text = self.name(sym);
+                let msg = format!("`{text}` is a package, not a type");
+                self.err(
+                    Diagnostic::error("E0204", msg)
+                        .primary(span, "expected a type")
+                        .hint(format!("name a type in it: `{text}.Name`")),
+                );
+                Ty::ERROR
+            }
             None => {
                 let msg = format!("cannot find type `{}` in this scope", self.name(sym));
                 let d = Diagnostic::error("E0204", msg).primary(span, "not found");
@@ -938,38 +948,34 @@ impl Checker<'_> {
         id
     }
 
+    /// `main` in the root package is where the program starts. The others can
+    /// have one only if they are checked along with it.
     fn check_main(&mut self, required: bool) {
-        self.package = PackageId::ROOT;
-        let main = self
-            .names()
-            .fns
-            .iter()
-            .find(|(s, _)| self.interner.get(**s) == "main")
-            .map(|(_, &id)| id);
-        let Some(id) = main else {
-            if required {
-                self.err(
-                    Diagnostic::error("E0211", "no `main` function found")
-                        .hint("add `fn main() { ... }`"),
-                );
-            }
-            return;
-        };
-        let info = &self.t.fns[id.0 as usize];
-        if !info.generics.is_empty() {
-            let span = info.span;
+        let main = self.interner.find("main");
+        let of = |names: &Names| names.fns.get(&main?).copied();
+        let mains: Vec<Option<FnId>> = self.packages.iter().map(of).collect();
+        self.t.main_fn = mains[PackageId::ROOT.0 as usize];
+        if required && self.t.main_fn.is_none() {
             self.err(
-                Diagnostic::error("E0211", "`main` can't have type parameters")
-                    .primary(span, "nothing says what they are when the program starts"),
-            );
-        } else if !info.sig.params.is_empty() || !matches!(info.sig.ret, Ty::UNIT | Ty::ERROR) {
-            let span = info.span;
-            self.err(
-                Diagnostic::error("E0211", "`main` must take no parameters and return `()`")
-                    .primary(span, "invalid `main` signature"),
+                Diagnostic::error("E0211", "no `main` function found")
+                    .hint("add `fn main() { ... }`"),
             );
         }
-        self.t.main_fn = Some(id);
+        for id in mains.into_iter().flatten() {
+            let info = &self.t.fns[id.0 as usize];
+            let span = info.span;
+            if !info.generics.is_empty() {
+                self.err(
+                    Diagnostic::error("E0211", "`main` can't have type parameters")
+                        .primary(span, "nothing says what they are when the program starts"),
+                );
+            } else if !info.sig.params.is_empty() || !matches!(info.sig.ret, Ty::UNIT | Ty::ERROR) {
+                self.err(
+                    Diagnostic::error("E0211", "`main` must take no parameters and return `()`")
+                        .primary(span, "invalid `main` signature"),
+                );
+            }
+        }
     }
 
     fn check_fn(&mut self, id: FnId) {

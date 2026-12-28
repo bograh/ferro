@@ -455,7 +455,7 @@ pub struct TyCtx {
     packages: Vec<String>,
     /// The package that `display` writes for. Names from others are written
     /// with their package.
-    reader: PackageId,
+    reader: Cell<PackageId>,
 }
 
 impl Default for TyCtx {
@@ -484,7 +484,7 @@ impl TyCtx {
             impl_by_ctor: HashMap::new(),
             ordering: None,
             packages: vec![],
-            reader: PackageId::ROOT,
+            reader: Cell::new(PackageId::ROOT),
         };
         for it in IntTy::ALL {
             tcx.intern(TyKind::Int(it));
@@ -1459,24 +1459,27 @@ impl TyCtx {
     }
 
     /// Makes `display` write for a reader in this package from now on.
-    pub fn write_for(&mut self, reader: PackageId) {
-        self.reader = reader;
+    pub fn write_for(&self, reader: PackageId) {
+        self.reader.set(reader);
     }
 
     /// Whether what is declared at `home`, and isn't `pub`, can be used
     /// by the package that `display` writes for.
     pub fn is_near(&self, home: Option<Home>) -> bool {
-        home.is_none_or(|h| h.package == self.reader)
+        home.is_none_or(|h| h.package == self.reader.get())
     }
 
     /// `name`, which is declared at `home`, for messages: `Map`, or
     /// `hashmap.Map` in another package.
     pub fn qualified(&self, home: Option<Home>, name: &str) -> String {
         match home {
-            Some(h) if h.package != self.reader => match self.packages.get(h.package.0 as usize) {
-                Some(package) => format!("{package}.{name}"),
-                None => name.to_string(),
-            },
+            Some(h) if h.package != self.reader.get() => {
+                // A program made without a module has no names for them.
+                match self.packages.get(h.package.0 as usize) {
+                    Some(package) if !package.is_empty() => format!("{package}.{name}"),
+                    _ => name.to_string(),
+                }
+            }
             _ => name.to_string(),
         }
     }

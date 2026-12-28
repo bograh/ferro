@@ -1,0 +1,7 @@
+import app.d
+import app.a
+
+pub fn one() -> int { d.two() + a.one() }
+pub fn two() -> int { 2 }
+
+// error: E0502 @ 1

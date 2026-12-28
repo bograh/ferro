@@ -6,6 +6,7 @@ pub use ferro_sema::{
     TyKind, VecFn, VecMethod,
 };
 pub use ferro_sema::{Bound, Op};
+pub use ferro_syntax::ast::PackageId;
 pub use ferro_syntax::ast::{BinOp, UnOp};
 
 /// A local slot. `Local(0)` is the return value; `Local(1..=param_count)`
@@ -437,6 +438,8 @@ pub struct FirFn {
     /// `c0_area` for the first closure, `g0_first` for the first instance of
     /// a generic function.
     pub symbol: String,
+    /// The package it is in, for errors about it.
+    pub package: PackageId,
     /// Which method of which trait this is, if it is declared in one. Calls
     /// name it, but it only runs, as an instance, for impls that don't have
     /// a version of their own. Without a default it never runs, and its

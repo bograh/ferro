@@ -1,0 +1,4 @@
+// Used in the other file, not here.
+import app.a
+
+// warning: W0501 @ 2

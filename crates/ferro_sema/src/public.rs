@@ -53,26 +53,26 @@ impl Checker<'_> {
                 Item::Fn(f) if f.public => {
                     names.signature(f);
                     self.enter(i);
-                    self.only_public(names, "function", f.name.sym);
+                    self.only_public(names, "the public function", f.name.sym);
                 }
                 Item::Struct(st) if st.public => {
                     names.bounds(&st.generics);
                     let fields = st.fields.iter().filter(|f| f.public);
                     fields.for_each(|f| names.ty(&f.ty));
                     self.enter(i);
-                    self.only_public(names, "type", st.name.sym);
+                    self.only_public(names, "the public type", st.name.sym);
                 }
                 Item::Enum(en) if en.public => {
                     names.bounds(&en.generics);
                     let fields = en.variants.iter().flat_map(|v| &v.fields);
                     fields.for_each(|f| names.ty(&f.ty));
                     self.enter(i);
-                    self.only_public(names, "type", en.name.sym);
+                    self.only_public(names, "the public type", en.name.sym);
                 }
                 Item::Trait(t) if t.public => {
                     t.fns.iter().for_each(|f| names.signature(f));
                     self.enter(i);
-                    self.only_public(names, "trait", t.name.sym);
+                    self.only_public(names, "the public trait", t.name.sym);
                 }
                 Item::Impl(imp) if imp.trait_name.is_some() => {
                     self.enter(i);
@@ -106,7 +106,7 @@ impl Checker<'_> {
         }
         let mut names = Mentioned::default();
         names.bounds(&imp.generics);
-        self.only_public(names, "trait", of.name.sym);
+        self.only_public(names, "an impl of the public trait", of.name.sym);
     }
 
     fn check_public_methods(&mut self, imp: &ImplDecl) {
@@ -120,20 +120,20 @@ impl Checker<'_> {
         }
         let mut names = Mentioned::default();
         names.bounds(&imp.generics);
-        self.only_public(names, "type", ty.name.sym);
+        self.only_public(names, "an impl with public functions for", ty.name.sym);
         for f in imp.fns.iter().filter(|f| f.public) {
             let mut names = Mentioned::default();
             names.signature(f);
-            self.only_public(names, "function", f.name.sym);
+            self.only_public(names, "the public function", f.name.sym);
         }
     }
 
-    /// E0506 for each private type or trait in `names`, which the public
-    /// `kind` called `sym` mentions.
-    fn only_public(&mut self, names: Mentioned, kind: &str, sym: Symbol) {
+    /// E0506 for each private type or trait in `names`, which `decl` mentions:
+    /// "the public function" before its name `sym`.
+    fn only_public(&mut self, names: Mentioned, decl: &str, sym: Symbol) {
         let mut seen = vec![];
         for path in names.0 {
-            let Some((what, decl)) = self.private_name(path) else {
+            let Some((what, span)) = self.private_name(path) else {
                 continue;
             };
             if seen.contains(&path.name.sym) {
@@ -141,14 +141,16 @@ impl Checker<'_> {
             }
             seen.push(path.name.sym);
             let (text, of) = (self.name(path.name.sym), self.name(sym));
-            let msg = format!("the public {kind} `{of}` mentions the private {what} `{text}`");
+            let msg = format!("{decl} `{of}` mentions the private {what} `{text}`");
+            let hint = match what {
+                "type" => format!("make `{text}` public too, or hide it in a private field"),
+                _ => format!("make `{text}` public too"),
+            };
             self.err(
                 Diagnostic::error("E0506", msg)
                     .primary(path.span(), "other packages can't name it")
-                    .secondary(decl, format!("`{text}` is declared here without `pub`"))
-                    .hint(format!(
-                        "make `{text}` public too, or hide it in a private field"
-                    )),
+                    .secondary(span, format!("`{text}` is declared here without `pub`"))
+                    .hint(hint),
             );
         }
     }
