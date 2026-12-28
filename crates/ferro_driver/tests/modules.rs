@@ -198,6 +198,11 @@ fn check_all() {
     // From anywhere in the module.
     assert_eq!(reported(&dir, &["check", "--all", "tool-1/deep"]), wanted);
     assert_eq!(reported(&dir.join("c"), &["check", "--all"]), wanted);
+    // Not from a place that doesn't exist.
+    let nowhere = ferro(&dir, &["check", "--all", "nowhere"]);
+    let err = String::from_utf8(nowhere.stderr).unwrap();
+    assert_eq!(nowhere.status.code(), Some(1));
+    assert!(err.starts_with("error: cannot read `nowhere`: "), "{err}");
     write(&dir, "b/b.fe", "pub fn b() -> int { 1 }\n");
     write(&dir, "a/a.fe", "pub fn a() -> int { 1 }\n");
     write(&dir, "tool-1/main.fe", "fn main() {}\n");
