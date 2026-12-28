@@ -111,7 +111,6 @@ fn main() {}
 // error: E0501 @ 17
 // error: E0501 @ 18:46
 // error: E0501 @ 18:66
-// error: E0237 @ 18
 // error: E0501 @ 20
 // error: E0501 @ 21
 // error: E0501 @ 26
@@ -132,10 +131,8 @@ fn main() {}
 // error: E0202 @ 58
 // error: E0501 @ 61:35
 // error: E0501 @ 61:44
-// error: E0237 @ 61
 // error: E0501 @ 62:41
 // error: E0501 @ 62:50
-// error: E0237 @ 62
 // error: E0501 @ 64
 // error: E0501 @ 65
 // error: E0501 @ 71
