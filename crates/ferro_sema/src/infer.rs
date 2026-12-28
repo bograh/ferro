@@ -302,6 +302,9 @@ impl Checker<'_> {
                 Some(Res::Fn(id)) => Some(id),
                 Some(Res::Local(_) | Res::Builtin(_)) | None => None,
             },
+            ExprKind::Field(base, name) if self.package_name(*base).is_some() => {
+                self.package_fn(*base, *name)
+            }
             ExprKind::Field(base, name) if self.is_open_trait_fn(*base, name.sym) => {
                 return true;
             }
@@ -514,8 +517,7 @@ impl Checker<'_> {
             ExprKind::Name(sym) => {
                 let found = self.lookup(*sym).is_some();
                 if !found
-                    && (BuiltinEnum::of_variant(*sym).is_some()
-                        || self.find_variant(*sym).is_some())
+                    && (BuiltinEnum::of_variant(*sym).is_some() || self.is_variant_somewhere(*sym))
                 {
                     Needs::Hint
                 } else {
@@ -543,6 +545,9 @@ impl Checker<'_> {
                 }
             }
             ExprKind::MethodCall(recv, name, args) => {
+                if let Some(id) = self.package_fn(*recv, *name) {
+                    return self.fn_needs(id, 0, args);
+                }
                 if self.is_builtin_name(*recv, "Box") {
                     return args.first().map_or(Needs::Nothing, |a| self.needs(*a));
                 }

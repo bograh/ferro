@@ -480,11 +480,13 @@ mod tests {
             let d = p.m.tcx.add_template(AdtTemplate {
                 name: "D".into(),
                 span: Span::default(),
+                home: None,
                 params: vec![qp],
                 kind: AdtKind::Struct(vec![FieldDef {
                     name: "x".into(),
                     sym: Symbol(0),
                     ty: q,
+                    public: true,
                 }]),
                 builtin: None,
             });

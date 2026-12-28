@@ -1059,10 +1059,12 @@ mod tests {
             name: name.into(),
             sym: Symbol(0),
             ty,
+            public: true,
         };
         let pair = tcx.add_template(AdtTemplate {
             name: "Pair".into(),
             span: Span::default(),
+            home: None,
             params: vec![p],
             kind: AdtKind::Struct(vec![field("a", t), field("b", vec_t)]),
             builtin: None,

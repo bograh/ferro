@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ferro_diag::{Diagnostic, Diagnostics, Span};
+use ferro_diag::{Diagnostic, Diagnostics, FileId, Span};
 use ferro_syntax::ast::*;
 use ferro_syntax::{Interner, Symbol};
 
@@ -13,8 +13,9 @@ use crate::generics::{TypeRef, impl_type};
 use crate::impls::TraitImpl;
 use crate::infer::RefArg;
 use crate::own::TypePos;
+use crate::packages::{Imports, PathKind};
 use crate::{
-    AdtDef, AdtKind, AdtTemplate, FieldDef, FnId, FnInfo, FnSig, FnSource, FnTy, LocalId,
+    AdtDef, AdtKind, AdtTemplate, FieldDef, FnId, FnInfo, FnSig, FnSource, FnTy, Home, LocalId,
     LocalInfo, ParamId, Tables, TemplateId, TraitId, Ty, TyKind, VariantDef,
 };
 
@@ -31,8 +32,13 @@ pub fn check_with(
     diags: &mut Diagnostics,
     require_main: bool,
 ) -> Tables {
-    let count = module.origins.iter().map(|o| o.package.0 + 1).max();
-    let packages = (0..count.unwrap_or(1)).map(|_| Names::default());
+    let used = module
+        .origins
+        .iter()
+        .map(|o| o.package.0 as usize + 1)
+        .max();
+    let count = used.unwrap_or(1).max(module.packages.len());
+    let packages = (0..count).map(|_| Names::default());
     let mut cx = Checker {
         m: module,
         interner,
@@ -44,6 +50,8 @@ pub fn check_with(
         },
         packages: packages.collect(),
         package: PackageId::ROOT,
+        file: FileId::default(),
+        imports: Imports::default(),
         methods: HashMap::new(),
         trait_items: HashMap::new(),
         trait_impls: HashMap::new(),
@@ -66,9 +74,12 @@ pub fn check_with(
         open_types: false,
         not_dyn: HashSet::new(),
     };
+    cx.t.tcx.name_packages(&module.packages);
+    cx.collect_imports();
     cx.collect_types();
     cx.collect_fns();
     cx.check_trait_impls();
+    cx.check_public_signatures();
     cx.check_main(require_main);
     for i in 0..cx.t.fns.len() {
         cx.check_fn(FnId(i as u32));
@@ -78,6 +89,7 @@ pub fn check_with(
     {
         cx.err(d);
     }
+    cx.unused_imports();
     cx.t
 }
 
@@ -108,6 +120,14 @@ pub(crate) struct LoopCx {
     pub(crate) expected: Option<Ty>,
 }
 
+/// Where a type is declared.
+#[derive(Clone, Copy)]
+pub(crate) struct Declared {
+    /// Of its name.
+    pub(crate) span: Span,
+    pub(crate) public: bool,
+}
+
 /// What the names at the top level of one package stand for.
 #[derive(Default)]
 pub(crate) struct Names {
@@ -116,9 +136,9 @@ pub(crate) struct Names {
     pub(crate) types: HashMap<Symbol, TypeRef>,
     /// Those that are enums, in order.
     pub(crate) enums: Vec<TypeRef>,
-    /// The name of every user-defined type, where it is declared. Complete
-    /// before the first type parameter is declared.
-    pub(crate) type_spans: HashMap<Symbol, Span>,
+    /// The name of every user-defined type, with where it is declared.
+    /// Complete before the first type parameter is declared.
+    pub(crate) type_spans: HashMap<Symbol, Declared>,
     pub(crate) traits: HashMap<Symbol, TraitId>,
 }
 
@@ -128,10 +148,13 @@ pub(crate) struct Checker<'a> {
     pub(crate) diags: &'a mut Diagnostics,
     pub(crate) t: Tables,
     /// The names of each package, by `PackageId`.
-    packages: Vec<Names>,
+    pub(crate) packages: Vec<Names>,
     /// The package of the item that is being collected or checked. Its
     /// names are the ones in scope; see `enter`.
-    package: PackageId,
+    pub(crate) package: PackageId,
+    /// The file of the same item, whose imports are in scope.
+    pub(crate) file: FileId,
+    pub(crate) imports: Imports,
     /// Methods and associated functions by (`impl` type, name). See
     /// `method_of`.
     pub(crate) methods: HashMap<(TypeRef, Symbol), FnId>,
@@ -215,10 +238,13 @@ impl Checker<'_> {
         &mut self.packages[self.package.0 as usize]
     }
 
-    /// Looks up names in the package of the item with the index `item` from
-    /// now on.
+    /// Looks up names in the package and the file of the item with the index
+    /// `item` from now on.
     pub(crate) fn enter(&mut self, item: usize) {
-        self.package = self.m.origins[item].package;
+        let origin = self.m.origins[item];
+        self.file = origin.file;
+        self.package = origin.package;
+        self.t.tcx.write_for(origin.package);
     }
 
     // ----- items ---------------------------------------------------------
@@ -259,7 +285,7 @@ impl Checker<'_> {
                 let mutable = *mutable;
                 self.t.tcx.intern(TyKind::Fn { mutable, sig })
             }
-            &TypeExprKind::Named(sym) if self.name(sym) == "Self" => match self.self_ty {
+            TypeExprKind::Named(path) if self.name(path.name.sym) == "Self" => match self.self_ty {
                 Some(ty) => ty,
                 None => {
                     self.err(
@@ -273,18 +299,18 @@ impl Checker<'_> {
                 }
             },
             TypeExprKind::Dyn(name) => self.dyn_not_here(*name, t.span),
-            &TypeExprKind::Named(sym) => {
-                if let Some(ty) = self.type_param(sym) {
-                    return ty;
+            &TypeExprKind::Named(path) => {
+                if !self.check_path(path, PathKind::Type) {
+                    return Ty::ERROR;
                 }
-                let Some(ctor) = self.type_ctor(sym) else {
-                    return self.resolve_type_name(sym, t.span);
+                let Some(ctor) = self.type_ctor(path) else {
+                    return self.plain_type(path);
                 };
                 let arity = self.ctor_arity(ctor);
                 let msg = format!(
                     "missing {} for `{}`",
                     plural(arity, "type argument"),
-                    self.name(sym)
+                    self.path_text(path)
                 );
                 let d = Diagnostic::error("E0236", msg)
                     .primary(t.span, format!("expected {}", count(arity)))
@@ -293,7 +319,13 @@ impl Checker<'_> {
                 Ty::ERROR
             }
             TypeExprKind::Generic(name, args) => {
-                let Some(ctor) = self.type_ctor(name.sym) else {
+                if !self.check_path(*name, PathKind::Type) {
+                    for a in args {
+                        self.resolve_type(a);
+                    }
+                    return Ty::ERROR;
+                }
+                let Some(ctor) = self.type_ctor(*name) else {
                     let ty = self.plain_type(*name);
                     for a in args {
                         self.resolve_type(a);
@@ -312,7 +344,7 @@ impl Checker<'_> {
                 if args.len() != arity {
                     let msg = format!(
                         "`{}` takes {} but {} were supplied",
-                        self.name(name.sym),
+                        self.path_text(*name),
                         count(arity),
                         args.len()
                     );
@@ -350,16 +382,18 @@ impl Checker<'_> {
         }
     }
 
-    /// The type called `sym` if it takes type arguments.
-    fn type_ctor(&self, sym: Symbol) -> Option<TypeCtor> {
-        if self.type_param(sym).is_some() {
-            return None;
+    /// The type called `path` if it takes type arguments.
+    fn type_ctor(&self, path: Path) -> Option<TypeCtor> {
+        if path.package.is_none() {
+            if self.type_param(path.name.sym).is_some() {
+                return None;
+            }
+            if let Some(g) = self.generic_named(path.name.sym) {
+                return Some(TypeCtor::Builtin(g));
+            }
         }
-        if let Some(g) = self.generic_named(sym) {
-            return Some(TypeCtor::Builtin(g));
-        }
-        match self.names().types.get(&sym) {
-            Some(&TypeRef::Template(t)) => Some(TypeCtor::Template(t)),
+        match self.find_type(path) {
+            Some(TypeRef::Template(t)) => Some(TypeCtor::Template(t)),
             Some(TypeRef::Ty(_)) | None => None,
         }
     }
@@ -379,40 +413,49 @@ impl Checker<'_> {
                 let example = vec!["int"; def.params.len()].join(", ");
                 format!(
                     "give each type parameter a type, e.g. `{}[{example}]`",
-                    def.name
+                    self.t.tcx.template_name(def)
                 )
             }
         }
     }
 
-    /// The type called `name`, which isn't one that takes type arguments:
+    /// The type called `path`, which isn't one that takes type arguments:
     /// `Self`, a type parameter, or see `resolve_type_name`.
-    fn plain_type(&mut self, name: Ident) -> Ty {
-        if self.name(name.sym) == "Self"
+    fn plain_type(&mut self, path: Path) -> Ty {
+        if path.package.is_some() {
+            return self.resolve_type_name(path);
+        }
+        let sym = path.name.sym;
+        if self.name(sym) == "Self"
             && let Some(ty) = self.self_ty
         {
             return ty;
         }
-        match self.type_param(name.sym) {
+        match self.type_param(sym) {
             Some(ty) => ty,
-            None => self.resolve_type_name(name.sym, name.span),
+            None => self.resolve_type_name(path),
         }
     }
 
-    /// The type named `sym`, a user-defined type, a built-in scalar type
+    /// The type called `path`, a user-defined type, a built-in scalar type
     /// or `String` (E0204 if there is none).
-    fn resolve_type_name(&mut self, sym: Symbol, span: Span) -> Ty {
-        let user = match self.names().types.get(&sym) {
-            Some(&TypeRef::Ty(ty)) => Some(ty),
+    fn resolve_type_name(&mut self, path: Path) -> Ty {
+        let (sym, span) = (path.name.sym, path.span());
+        let user = match self.find_type(path) {
+            Some(TypeRef::Ty(ty)) => Some(ty),
             Some(TypeRef::Template(_)) | None => None,
         };
-        match user.or_else(|| plain_builtin_type(self.name(sym))) {
+        let builtin = || {
+            let own = path.package.is_none();
+            own.then(|| plain_builtin_type(self.name(sym))).flatten()
+        };
+        match user.or_else(builtin) {
             Some(ty) => ty,
-            None if self.find_trait(sym).is_some() => {
-                let text = self.name(sym);
+            None if self.find_trait(path).is_some() => {
+                let text = self.path_text(path);
                 let msg = format!("`{text}` is a trait, not a type");
                 let generic = format!("use a type parameter: `T: {text}`");
-                let hint = match self.can_be_dyn(sym) {
+                let hint = match self.can_be_dyn(path) {
                     true => format!(
                         "for a value of any type with this trait, take a `&dyn {text}`, store a `Box[dyn {text}]`, or {generic}"
                     ),
@@ -454,9 +497,9 @@ impl Checker<'_> {
         let mut items = vec![];
         for (i, item) in self.m.items.iter().enumerate() {
             self.enter(i);
-            let name = match item {
-                Item::Struct(st) => st.name,
-                Item::Enum(en) => en.name,
+            let (name, public) = match item {
+                Item::Struct(st) => (st.name, st.public),
+                Item::Enum(en) => (en.name, en.public),
                 Item::Fn(_) | Item::Impl(_) | Item::Trait(_) => continue,
             };
             if is_reserved_type_name(self.name(name.sym)) {
@@ -468,7 +511,8 @@ impl Checker<'_> {
                 );
                 continue;
             }
-            if let Some(&prev_span) = self.names().type_spans.get(&name.sym) {
+            if let Some(prev) = self.names().type_spans.get(&name.sym) {
+                let prev_span = prev.span;
                 let msg = format!(
                     "the type `{}` is defined multiple times",
                     self.name(name.sym)
@@ -480,7 +524,11 @@ impl Checker<'_> {
                 );
                 continue;
             }
-            self.names_mut().type_spans.insert(name.sym, name.span);
+            let decl = Declared {
+                span: name.span,
+                public,
+            };
+            self.names_mut().type_spans.insert(name.sym, decl);
             items.push(i);
         }
         self.collect_trait_names();
@@ -495,10 +543,15 @@ impl Checker<'_> {
             };
             let params = self.declare_type_params(generics);
             let text = self.name(name.sym).to_string();
+            let home = Some(Home {
+                package: self.package,
+                public: self.names().type_spans[&name.sym].public,
+            });
             let decl = if params.is_empty() {
                 TypeRef::Ty(self.t.tcx.add_adt(AdtDef {
                     name: text,
                     span: name.span,
+                    home,
                     kind,
                     builtin: None,
                     generic: None,
@@ -507,6 +560,7 @@ impl Checker<'_> {
                 TypeRef::Template(self.t.tcx.add_template(AdtTemplate {
                     name: text,
                     span: name.span,
+                    home,
                     params,
                     kind,
                     builtin: None,
@@ -542,13 +596,16 @@ impl Checker<'_> {
                 .iter()
                 .find(|(decl, _, _)| *decl == TypeRef::Template(f.template))
                 .expect("only the program's templates can be endless");
+            self.enter(i);
             self.endless_field(f, &self.m.items[i]);
         }
         for t in bad.large {
+            self.write_for_template(t);
             self.large_type(t);
         }
         self.check_late_bounds();
-        for (decl, _, _) in &decls {
+        for (decl, i, _) in &decls {
+            self.enter(*i);
             let ty = self.decl_ty(*decl);
             if self.t.tcx.contains_itself(ty) {
                 let (_, def) = self.t.tcx.adt_of(ty).unwrap();
@@ -578,6 +635,13 @@ impl Checker<'_> {
                 let ty = self.t.tcx.ordering();
                 names.types.insert(sym, TypeRef::Ty(ty));
             }
+        }
+    }
+
+    /// Names types in messages as the package of the template `t` does.
+    fn write_for_template(&mut self, t: TemplateId) {
+        if let Some(home) = self.t.tcx.template(t).home {
+            self.t.tcx.write_for(home.package);
         }
     }
 
@@ -646,7 +710,9 @@ impl Checker<'_> {
                 );
                 continue;
             }
-            let fields = self.resolve_fields(&v.fields);
+            let mut fields = self.resolve_fields(&v.fields);
+            // As public as the enum: whoever has a value may take it apart.
+            fields.iter_mut().for_each(|f| f.public = true);
             variants.push(VariantDef {
                 name: self.name(v.name.sym).to_string(),
                 sym: v.name.sym,
@@ -678,6 +744,7 @@ impl Checker<'_> {
                 name: self.name(f.name.sym).to_string(),
                 sym: f.name.sym,
                 ty,
+                public: f.public,
             });
         }
         fields
@@ -715,7 +782,7 @@ impl Checker<'_> {
         for (index, f) in imp.fns.iter().enumerate() {
             let id = self.collect_fn(f, FnSource::Method { item, index }, Some(owner), &params);
             if owner == Ty::ERROR {
-                let decl = self.names().types.get(&impl_type(imp).0.sym);
+                let decl = self.names().types.get(&impl_type(imp).0.name.sym);
                 if let Some(&decl) = decl {
                     self.lost_methods.insert((decl, f.name.sym));
                 }

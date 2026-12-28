@@ -10,6 +10,7 @@ use ferro_syntax::ast::*;
 use crate::check::{Checker, LoopCx, LoopKind};
 use crate::exhaust::{self, Ctor, DPat};
 use crate::generics::TypeRef;
+use crate::packages::PathKind;
 use crate::{BuiltinEnum, LocalId, Ty, TyKind};
 
 /// How a binding captures the value it matches. Matching a structural
@@ -100,7 +101,7 @@ impl Checker<'_> {
                         && let Some(vi) = self.variant_of(self.t.tcx.auto_deref(boxed), name.sym)
                     {
                         let (_, def) = self.t.tcx.adt_of(self.t.tcx.auto_deref(boxed)).unwrap();
-                        let what = format!("variant `{}`", def.variant_path(vi));
+                        let what = format!("variant `{}`", self.t.tcx.variant_path(def, vi));
                         self.pat_mismatch(span, ty, &what);
                         self.bind_names_as_error(p, mutable, b);
                         return;
@@ -226,17 +227,27 @@ impl Checker<'_> {
         }
     }
 
-    /// The user type called `name` (or `Self`), reporting E0204 if unknown.
-    fn type_named(&mut self, name: Ident) -> Option<TypeRef> {
-        let ty = if self.name(name.sym) == "Self" {
+    /// The user type called `path` (or `Self`), reporting E0204 if unknown.
+    fn type_named(&mut self, path: Path) -> Option<TypeRef> {
+        if !self.check_path(path, PathKind::Type) {
+            return None;
+        }
+        let ty = if self.name(path.name.sym) == "Self" {
             self.self_ty.map(TypeRef::Ty)
         } else {
-            self.names().types.get(&name.sym).copied()
+            self.find_type(path)
         };
         if ty.is_none() {
-            let msg = format!("cannot find type `{}` in this scope", self.name(name.sym));
-            let d = Diagnostic::error("E0204", msg).primary(name.span, "not found");
-            self.err(self.similar_name_hint(d, name.sym, self.type_names()));
+            let msg = format!("cannot find type `{}` in this scope", self.path_text(path));
+            let d = Diagnostic::error("E0204", msg).primary(path.span(), "not found");
+            let d = match self.import_span(path.name.sym) {
+                Some(_) => d.hint(format!(
+                    "`{0}` is a package; name the enum too: `{0}.Enum.Variant`",
+                    self.name(path.name.sym)
+                )),
+                None => self.similar_name_hint(d, path.name.sym, self.type_names()),
+            };
+            self.err(d);
         }
         ty.filter(|t| *t != TypeRef::Ty(Ty::ERROR))
     }
@@ -404,7 +415,7 @@ impl Checker<'_> {
         if args.len() != field_tys.len() {
             let msg = format!(
                 "variant `{}` has {} field(s), but the pattern has {}",
-                def.variant_path(vi),
+                self.t.tcx.variant_path(def, vi),
                 field_tys.len(),
                 args.len()
             );
@@ -424,7 +435,7 @@ impl Checker<'_> {
         &mut self,
         p: PatId,
         ty: Ty,
-        name: Ident,
+        name: Path,
         fields: &[FieldPat],
         rest: bool,
         mode: BindMode,
@@ -446,11 +457,12 @@ impl Checker<'_> {
             }
         };
         let mut seen: Vec<(Symbol, Span)> = vec![];
+        let mut private = false;
         for f in fields {
             let Some(i) = def.field_index(f.name.sym) else {
                 let msg = format!(
                     "struct `{}` has no field named `{}`",
-                    def.name,
+                    self.t.tcx.adt_name(&def),
                     self.name(f.name.sym)
                 );
                 let d = Diagnostic::error("E0224", msg).primary(f.name.span, "unknown field");
@@ -458,6 +470,12 @@ impl Checker<'_> {
                 self.bind_names_as_error(f.pat, mutable, b);
                 continue;
             };
+            if !self.can_use_field(ty, &def.fields()[i]) {
+                self.private_field(ty, f.name);
+                private = true;
+                self.bind_names_as_error(f.pat, mutable, b);
+                continue;
+            }
             if let Some(&(_, first)) = seen.iter().find(|(s, _)| *s == f.name.sym) {
                 let msg = format!(
                     "field `{}` is matched more than once",
@@ -475,7 +493,19 @@ impl Checker<'_> {
             seen.push((f.name.sym, f.name.span));
             self.pat(f.pat, def.fields()[i].ty, mode, mutable, b);
         }
-        if !rest {
+        if !rest && self.hidden_field(ty).is_some() {
+            if !private {
+                let msg = format!(
+                    "`{}` has private fields, so this pattern must end in `..`",
+                    self.t.tcx.adt_name(&def)
+                );
+                self.err(
+                    Diagnostic::error("E0501", msg)
+                        .primary(span, "doesn't say that there are other fields")
+                        .hint("add `..` at the end"),
+                );
+            }
+        } else if !rest {
             let missing: Vec<String> = def
                 .fields()
                 .iter()

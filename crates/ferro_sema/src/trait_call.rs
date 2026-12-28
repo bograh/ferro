@@ -21,7 +21,7 @@ use crate::check::Checker;
 use crate::generics::TypeRef;
 use crate::infer::Site;
 use crate::{
-    Bound, FnId, MethodRes, Missing, Op, ParamId, TemplateId, TraitId, Ty, TyCtor, TyKind,
+    Bound, FnId, Home, MethodRes, Missing, Op, ParamId, TemplateId, TraitId, Ty, TyCtor, TyKind,
 };
 
 /// A method that a trait gives a type.
@@ -71,11 +71,23 @@ impl Checker<'_> {
     }
 
     /// The functions called `sym` that traits of the program give `ty`,
-    /// with a receiver or without.
+    /// with a receiver or without. A trait that is private to another
+    /// package gives nothing.
     pub(crate) fn user_offers(&self, ty: Ty, sym: Symbol, method: bool) -> Vec<Offer> {
+        self.offers_where(ty, sym, method, |home| self.can_use(home))
+    }
+
+    fn offers_where(
+        &self,
+        ty: Ty,
+        sym: Symbol,
+        method: bool,
+        allowed: impl Fn(Home) -> bool,
+    ) -> Vec<Offer> {
         let mut found = vec![];
-        for (t, _) in self.t.tcx.traits() {
-            if let Some(func) = self.trait_fn_named(t, sym)
+        for (t, def) in self.t.tcx.traits() {
+            if allowed(def.home)
+                && let Some(func) = self.trait_fn_named(t, sym)
                 && self.t.fn_info(func).receiver.is_some() == method
                 && self.may_have(ty, Bound::User(t))
             {
@@ -83,6 +95,26 @@ impl Checker<'_> {
             }
         }
         found
+    }
+
+    /// E0501 for `name` if only a trait that is private to another package
+    /// gives `ty` a function with that name. Returns true if so.
+    pub(crate) fn is_private_offer(&mut self, ty: Ty, name: Ident) -> bool {
+        let hidden = |method| self.offers_where(ty, name.sym, method, |home| !self.can_use(home));
+        let found = hidden(true).into_iter().chain(hidden(false)).next();
+        let Some(Offer::User(t, func)) = found else {
+            return false;
+        };
+        let what = format!(
+            "the trait `{}`, which has `{}`,",
+            self.t.tcx.trait_def(t).name,
+            self.name(name.sym)
+        );
+        let home = self.t.tcx.trait_def(t).home;
+        let decl = self.t.fn_info(func).span;
+        let d = self.private(name.span, &what, home.package, decl);
+        self.err(d);
+        true
     }
 
     /// The methods called `sym` that traits give `ty`.
@@ -118,7 +150,7 @@ impl Checker<'_> {
     /// Whether `ty` itself has something called `sym`, which hides the
     /// methods of traits. A field with a function counts: `x.sym()` calls it.
     fn has_own(&mut self, ty: Ty, sym: Symbol) -> bool {
-        self.method_of(ty, sym).is_some()
+        self.usable_method_of(ty, sym).is_some()
             || self.fn_field(ty, sym).is_some()
             || (self.name(sym) != "clone" && self.method_arity(ty, sym).is_some())
     }
@@ -143,9 +175,10 @@ impl Checker<'_> {
     /// Whether some trait gives the generic type `t` an associated function
     /// called `sym`.
     pub(crate) fn template_has_trait_fn(&self, t: TemplateId, sym: Symbol) -> bool {
-        self.t.tcx.traits().any(|(id, _)| {
+        self.t.tcx.traits().any(|(id, def)| {
             let ctor = TyCtor::Template(t);
-            self.t.tcx.impl_for(Bound::User(id), ctor).is_some()
+            self.can_use(def.home)
+                && self.t.tcx.impl_for(Bound::User(id), ctor).is_some()
                 && self
                     .trait_fn_named(id, sym)
                     .is_some_and(|f| self.t.fn_info(f).receiver.is_none())
@@ -253,7 +286,7 @@ impl Checker<'_> {
     /// the expected type tell what `Self` is.
     pub(crate) fn qualified_call(&mut self, site: CallSite<'_>, bound: Bound) -> Ty {
         let method = self.name(site.name.sym).to_string();
-        let trait_text = self.t.tcx.bound_name(bound).to_string();
+        let trait_text = self.t.tcx.bound_name(bound);
         match bound {
             Bound::User(t) => {
                 let Some(func) = self.trait_fn_named(t, site.name.sym) else {
@@ -426,7 +459,7 @@ impl Checker<'_> {
             if bound.op().is_none_or(|op| op.method() != method) {
                 return self.no_trait_fn(site, bound);
             }
-            let trait_text = self.t.tcx.bound_name(bound).to_string();
+            let trait_text = self.t.tcx.bound_name(bound);
             self.op_as_value(site.name, &trait_text);
             return Ty::ERROR;
         };
@@ -554,7 +587,7 @@ impl Checker<'_> {
     /// E0241 for the method `method` of the trait `b`, called on a `ty`
     /// that doesn't implement it because of `missing`.
     pub(crate) fn not_implemented(&mut self, ty: Ty, b: Bound, missing: Missing, method: Ident) {
-        let (name, bound) = (self.ty_name(ty), self.t.tcx.bound_name(b).to_string());
+        let (name, bound) = (self.ty_name(ty), self.t.tcx.bound_name(b));
         let d = Diagnostic::error("E0241", format!("`{name}` doesn't implement `{bound}`"))
             .primary(method.span, format!("this needs `{bound}`"));
         let d = self.missing_note(d, ty, missing);

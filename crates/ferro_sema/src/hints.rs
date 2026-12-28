@@ -104,11 +104,13 @@ impl Checker<'_> {
         user.map(|&s| self.name(s)).chain(BUILTIN_TYPES).collect()
     }
 
-    /// The fields of the struct type `ty`.
+    /// The fields of the struct type `ty` that aren't private here.
     pub(crate) fn field_names(&self, ty: Ty) -> Vec<&str> {
         match self.t.tcx.adt_of(ty) {
             Some((_, def)) if !def.is_enum() => {
-                def.fields().iter().map(|f| f.name.as_str()).collect()
+                let fields = def.fields().iter();
+                let fields = fields.filter(|f| self.can_use_field(ty, f));
+                fields.map(|f| f.name.as_str()).collect()
             }
             _ => vec![],
         }
@@ -129,6 +131,7 @@ impl Checker<'_> {
         let fns = self.methods.iter();
         let fns = fns.filter(|((owner, _), _)| Some(*owner) == decl);
         fns.filter(|(_, id)| self.t.fn_info(**id).receiver.is_some() == with_receiver)
+            .filter(|(_, id)| self.can_use(self.fn_home(**id)))
             .map(|((_, sym), _)| self.name(*sym))
             .chain(with_receiver.then_some("clone"))
             .collect()
@@ -170,7 +173,7 @@ impl Checker<'_> {
                 _ => None,
             };
         }
-        let id = self.method_of(ty, sym)?;
+        let id = self.usable_method_of(ty, sym)?;
         let info = self.t.fn_info(id);
         info.receiver?;
         Some(info.sig.params.len() - 1)

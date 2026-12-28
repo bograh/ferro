@@ -11,10 +11,11 @@ use crate::check::{Checker, LoopCx, LoopKind, count};
 use crate::format::parse_format;
 use crate::generics::TypeRef;
 use crate::infer::Site;
+use crate::packages::PathKind;
 use crate::trait_call::CallSite;
 use crate::{
-    AdtKind, Bound, Builtin, BuiltinEnum, Coercion, FmtPiece, FnId, FnTy, Res, StringMethod,
-    TemplateId, Ty, TyKind, VecFn, VecMethod,
+    AdtKind, Bound, Builtin, BuiltinEnum, Coercion, FmtPiece, FnId, FnTy, MethodRes, Res,
+    StringMethod, TemplateId, Ty, TyKind, VecFn, VecMethod,
 };
 
 /// See `Checker::place_mutability`.
@@ -136,6 +137,9 @@ impl Checker<'_> {
                     args: &[],
                     expected,
                 };
+                if self.package_name(*base).is_some() {
+                    return self.package_value(e, *base, *name, expected);
+                }
                 if let Some(owner) = self.type_ref(*base) {
                     if owner == TypeRef::Ty(Ty::ERROR) && self.type_exprs.contains(base) {
                         return Ty::ERROR;
@@ -143,7 +147,7 @@ impl Checker<'_> {
                     let ty = self.decl_ty(owner);
                     let (_, def) = self.t.tcx.adt_of(ty).unzip();
                     let variant = def.is_some_and(|def| def.variant_index(name.sym).is_some());
-                    if !variant && let Some(id) = self.method_of(ty, name.sym) {
+                    if !variant && let Some(id) = self.usable_method_of(ty, name.sym) {
                         self.t.expr_ty[base.0 as usize] = Ty::UNIT;
                         let what = format!(
                             "function `{}.{}`",
@@ -167,6 +171,10 @@ impl Checker<'_> {
                             return Ty::ERROR;
                         }
                     }
+                    if !variant && self.is_private_here(ty, *name) {
+                        self.t.expr_ty[base.0 as usize] = Ty::UNIT;
+                        return Ty::ERROR;
+                    }
                     if self.is_enum(ty) {
                         self.t.expr_ty[base.0 as usize] = Ty::UNIT;
                         return self.qualified_variant(e, owner, *name, None, expected);
@@ -186,7 +194,10 @@ impl Checker<'_> {
                     return Ty::ERROR;
                 }
                 if let Some(bound) = self.trait_ref(*base) {
-                    self.t.expr_ty[base.0 as usize] = Ty::UNIT;
+                    self.type_name_expr(*base);
+                    if !self.check_trait_ref(*base) {
+                        return Ty::ERROR;
+                    }
                     return self.trait_fn_of_trait(site, bound);
                 }
                 if let Some(ty) = self.word_type(*base) {
@@ -201,7 +212,12 @@ impl Checker<'_> {
                 if let Some((_, def)) = self.t.tcx.adt_of(base_ty)
                     && let Some(i) = def.field_index(name.sym)
                 {
-                    return def.fields()[i].ty;
+                    let field = &def.fields()[i];
+                    if self.can_use_field(base_ty, field) {
+                        return field.ty;
+                    }
+                    self.private_field(base_ty, *name);
+                    return Ty::ERROR;
                 }
                 let msg = format!(
                     "no field `{}` on type `{}`",
@@ -214,7 +230,7 @@ impl Checker<'_> {
                     // `each(p.area)`: the method with its `p` in it.
                     Some(t)
                         if self.t.tcx.fn_ty(t).is_some()
-                            && self.method_of(base_ty, name.sym).is_some() =>
+                            && self.usable_method_of(base_ty, name.sym).is_some() =>
                     {
                         d.hint("to pass it as a function, call it in a closure: `fn() => ...`")
                     }
@@ -824,34 +840,59 @@ impl Checker<'_> {
         expected: Option<Ty>,
     ) -> Ty {
         let span = self.span(name);
-        let sym = match (&self.m.expr(name).kind, self.bracketed(name)) {
-            (ExprKind::Name(sym), _) => *sym,
-            (_, Some((name, _))) => name.sym,
-            // `v[0] { .. }`, where `v` is a variable.
+        let path = match (&self.m.expr(name).kind, self.bracketed(name)) {
+            (&ExprKind::Name(sym), _) => Ident { sym, span }.into(),
+            (&ExprKind::Field(base, item), _) if !self.is_variable(base) => {
+                let ExprKind::Name(sym) = self.m.expr(base).kind else {
+                    unreachable!("the parser only allows a name");
+                };
+                let span = self.span(base);
+                let path = Path {
+                    package: Some(Ident { sym, span }),
+                    name: item,
+                };
+                // It may also not be imported.
+                if !self.check_path(path, PathKind::Type) {
+                    for f in fields {
+                        self.expr(f.value);
+                    }
+                    return Ty::ERROR;
+                }
+                path
+            }
+            (_, Some((name, _))) => name,
+            // `v[0] { .. }` or `p.x { .. }`, where `v` and `p` are variables.
             _ => {
                 for f in fields {
                     self.expr(f.value);
                 }
-                self.err(
-                    Diagnostic::error("E0204", "expected the name of a struct before `{`")
-                        .primary(span, "not a struct"),
-                );
+                let d = Diagnostic::error("E0204", "expected the name of a struct before `{`")
+                    .primary(span, "not a struct");
+                self.err(self.hidden_package_note(d, name));
                 return Ty::ERROR;
             }
         };
         // A struct is found even if a variable has its name.
         let found = match self.m.expr(name).kind {
-            ExprKind::Name(_) if self.name(sym) == "Self" => self.self_ty.map(TypeRef::Ty),
-            ExprKind::Name(_) => self.names().types.get(&sym).copied(),
+            ExprKind::Name(_) if self.name(path.name.sym) == "Self" => {
+                self.self_ty.map(TypeRef::Ty)
+            }
+            ExprKind::Name(_) | ExprKind::Field(..) => self.find_type(path),
             _ => self.type_ref(name),
         };
         self.t.expr_ty[name.0 as usize] = Ty::UNIT;
-        let name = Ident { sym, span };
+        let name = Ident {
+            sym: path.name.sym,
+            span,
+        };
         let Some(decl) = found else {
             for f in fields {
                 self.expr(f.value);
             }
-            let msg = format!("cannot find struct `{}` in this scope", self.name(name.sym));
+            let msg = format!(
+                "cannot find struct `{}` in this scope",
+                self.path_text(path)
+            );
             let d = Diagnostic::error("E0204", msg).primary(name.span, "not found");
             self.err(self.similar_name_hint(d, name.sym, self.type_names()));
             return Ty::ERROR;
@@ -874,16 +915,16 @@ impl Checker<'_> {
             return Ty::ERROR;
         }
         let def = self.t.tcx.adt_of(ty).unwrap().1.clone();
+        let def_name = self.t.tcx.adt_name(&def);
         if def.is_enum() {
             for f in fields {
                 self.expr(f.value);
             }
-            let msg = format!("`{}` is an enum, not a struct", def.name);
+            let msg = format!("`{def_name}` is an enum, not a struct");
             let hint = match def.variants().first() {
-                Some(v) => format!(
-                    "build a value from a variant, e.g. `{}.{}`",
-                    def.name, v.name
-                ),
+                Some(v) => {
+                    format!("build a value from a variant, e.g. `{def_name}.{}`", v.name)
+                }
                 None => "this enum has no variants, so it has no values".to_string(),
             };
             self.err(
@@ -891,6 +932,10 @@ impl Checker<'_> {
                     .primary(name.span, "not a struct")
                     .hint(hint),
             );
+            return Ty::ERROR;
+        }
+        if self.hidden_field(ty).is_some() {
+            self.cannot_build(ty, name.span, fields);
             return Ty::ERROR;
         }
         let mut seen: Vec<(Symbol, Span)> = vec![];
@@ -901,8 +946,7 @@ impl Checker<'_> {
             let Some(i) = def.field_index(f.name.sym) else {
                 self.expr(f.value);
                 let msg = format!(
-                    "struct `{}` has no field named `{}`",
-                    def.name,
+                    "struct `{def_name}` has no field named `{}`",
                     self.name(f.name.sym)
                 );
                 let d = Diagnostic::error("E0224", msg).primary(f.name.span, "unknown field");
@@ -936,9 +980,8 @@ impl Checker<'_> {
             .collect();
         if !missing.is_empty() {
             let msg = format!(
-                "missing field(s) {} in initializer of `{}`",
-                missing.join(", "),
-                def.name
+                "missing field(s) {} in initializer of `{def_name}`",
+                missing.join(", ")
             );
             let span = self.span(e);
             self.err(
@@ -953,7 +996,7 @@ impl Checker<'_> {
                 let site = Site {
                     e,
                     span: name.span,
-                    what: format!("type `{}`", def.name),
+                    what: format!("type `{def_name}`"),
                     example: Some(example),
                     generics: self.t.tcx.template(t).params.clone(),
                     from_impl: 0,
@@ -970,10 +1013,67 @@ impl Checker<'_> {
         }
     }
 
+    /// E0501 for a literal of the struct `ty`, which has fields that are
+    /// private here. `name` is where the literal names the type.
+    fn cannot_build(&mut self, ty: Ty, name: Span, fields: &[FieldInit]) {
+        let (_, def) = self.t.tcx.adt_of(ty).expect("a struct");
+        let is_private = |f: &&FieldInit| {
+            let field = def.fields().iter().find(|d| d.sym == f.name.sym);
+            field.is_some_and(|field| !self.can_use_field(ty, field))
+        };
+        let private: Vec<Ident> = fields.iter().filter(is_private).map(|f| f.name).collect();
+        if private.is_empty() {
+            let text = self.t.tcx.adt_name(def);
+            let msg = format!("`{text}` has private fields, so it can't be built here");
+            let d = Diagnostic::error("E0501", msg)
+                .primary(name, "only its own package can do that")
+                .secondary(def.span, "declared here");
+            let new = self.interner.find("new").and_then(|sym| {
+                let id = self.usable_method_of(ty, sym)?;
+                self.t.fn_info(id).receiver.is_none().then_some(id)
+            });
+            self.err(match new {
+                Some(_) => d.hint(format!("call `{text}.new(..)` instead")),
+                None => d,
+            });
+        }
+        for f in private {
+            self.private_field(ty, f);
+        }
+        for f in fields {
+            self.expr(f.value);
+        }
+    }
+
+    /// Whether `e` is the name of a variable.
+    fn is_variable(&self, e: ExprId) -> bool {
+        matches!(self.m.expr(e).kind, ExprKind::Name(sym) if self.is_local(sym))
+    }
+
+    /// `d`, about the path `e`, with a note if that starts with a variable
+    /// that has the name of an import.
+    fn hidden_package_note(&self, d: Diagnostic, e: ExprId) -> Diagnostic {
+        let base = match self.m.expr(e).kind {
+            ExprKind::Index(base, _) | ExprKind::TypeArgs(base, _) => base,
+            _ => e,
+        };
+        if let ExprKind::Field(package, _) = self.m.expr(base).kind
+            && let ExprKind::Name(sym) = self.m.expr(package).kind
+            && self.import_span(sym).is_some()
+        {
+            let text = self.name(sym);
+            return d.note(format!(
+                "`{text}` is a variable here, which hides the package `{text}`"
+            ));
+        }
+        d
+    }
+
     /// `Stack[int]`: how to write a generic type with type arguments.
     fn type_example(&self, t: TemplateId) -> String {
         let def = self.t.tcx.template(t);
-        format!("{}[{}]", def.name, vec!["int"; def.params.len()].join(", "))
+        let ints = vec!["int"; def.params.len()].join(", ");
+        format!("{}[{ints}]", self.t.tcx.template_name(def))
     }
 
     // ----- control flow --------------------------------------------------
@@ -1034,6 +1134,14 @@ impl Checker<'_> {
         }))
     }
 
+    /// `lookup` for a path, which doesn't start with a variable.
+    fn lookup_path(&self, path: Path) -> Option<Res> {
+        match path.package {
+            Some(_) => self.find_fn(path).map(Res::Fn),
+            None => self.lookup(path.name.sym),
+        }
+    }
+
     fn name_expr(&mut self, e: ExprId, sym: Symbol, expected: Option<Ty>) -> Ty {
         let span = self.span(e);
         let res = self.lookup(sym);
@@ -1058,6 +1166,10 @@ impl Checker<'_> {
                 self.builtin_as_value(sym, span);
                 Ty::ERROR
             }
+            None if self.import_span(sym).is_some() => {
+                self.package_as_value(sym, span);
+                Ty::ERROR
+            }
             None if self.names().traits.contains_key(&sym) => {
                 let msg = format!(
                     "`{}` is a trait and cannot be used as a value",
@@ -1076,6 +1188,73 @@ impl Checker<'_> {
                 Ty::ERROR
             }
         }
+    }
+
+    /// E0201 for the name `sym` of a package, used on its own.
+    fn package_as_value(&mut self, sym: Symbol, span: Span) {
+        // Not an unused import too.
+        let _ = self.find_fn(Path {
+            package: Some(Ident { sym, span }),
+            name: Ident { sym, span },
+        });
+        let text = self.name(sym);
+        self.err(
+            Diagnostic::error("E0201", format!("`{text}` is a package, not a value"))
+                .primary(span, "not a value")
+                .hint(format!("name something in it: `{text}.name`")),
+        );
+    }
+
+    /// The function `base.name`, if `base` is a package that has it.
+    pub(crate) fn package_fn(&self, base: ExprId, name: Ident) -> Option<FnId> {
+        self.find_fn(Path {
+            package: Some(self.package_name(base)?),
+            name,
+        })
+    }
+
+    /// The function `base.name`, where `base` is a package. Reports what is
+    /// wrong if there is none.
+    fn checked_package_fn(&mut self, base: ExprId, name: Ident) -> Option<(FnId, String)> {
+        self.type_name_expr(base);
+        let path = Path {
+            package: self.package_name(base),
+            name,
+        };
+        if !self.check_path(path, PathKind::Fn) {
+            return None;
+        }
+        let id = self.find_fn(path)?;
+        Some((id, format!("function `{}`", self.path_text(path))))
+    }
+
+    /// `base.name`, where `base` is a package: one of its functions as a
+    /// value.
+    fn package_value(&mut self, e: ExprId, base: ExprId, name: Ident, expected: Option<Ty>) -> Ty {
+        match self.checked_package_fn(base, name) {
+            Some((id, what)) => self.fn_value(e, id, name.span, what, vec![], expected),
+            None => Ty::ERROR,
+        }
+    }
+
+    /// `base.name(args)`, where `base` is a package: a call of one of its
+    /// functions.
+    pub(crate) fn package_call(
+        &mut self,
+        e: ExprId,
+        base: ExprId,
+        name: Ident,
+        args: &[ExprId],
+        expected: Option<Ty>,
+    ) -> Ty {
+        let Some((id, what)) = self.checked_package_fn(base, name) else {
+            self.check_args_only(args);
+            return Ty::ERROR;
+        };
+        // Recorded even if the arguments are wrong, so that `&` in them
+        // counts as a call argument (E0310).
+        self.t.method.insert(e, MethodRes::Assoc(id));
+        self.call_fn(e, id, name.span, what, vec![], args, expected)
     }
 
     /// E0207 for the built-in function `sym` used as a value.
@@ -1214,6 +1393,11 @@ impl Checker<'_> {
             }
         }
         match res {
+            None if self.import_span(sym).is_some() => {
+                self.check_args_only(args);
+                self.package_as_value(sym, span);
+                Ty::ERROR
+            }
             None => {
                 self.check_args_only(args);
                 let msg = format!("cannot find function `{}` in this scope", self.name(sym));
@@ -1323,14 +1507,20 @@ impl Checker<'_> {
         &mut self,
         call: ExprId,
         callee: ExprId,
-        name: Ident,
+        path: Path,
         items: &[ExprId],
         args: &[ExprId],
         expected: Option<Ty>,
     ) -> Option<Ty> {
         let types = items.iter().all(|&i| self.looks_like_type(i));
-        let text = self.name(name.sym).to_string();
-        let id = match self.lookup(name.sym) {
+        let (name, text) = (path.name, self.path_text(path));
+        if path.package.is_some() && !self.names_type(path) && !self.check_path(path, PathKind::Fn)
+        {
+            self.type_name_expr(callee);
+            self.check_args_only(args);
+            return Some(Ty::ERROR);
+        }
+        let id = match self.lookup_path(path) {
             // `f[0](x)`: a function has no elements.
             Some(Res::Fn(id)) => id,
             Some(Res::Local(_)) => return None,
@@ -1344,7 +1534,7 @@ impl Checker<'_> {
                 );
                 return Some(Ty::ERROR);
             }
-            None if types && self.names().types.contains_key(&name.sym) => return None,
+            None if types && self.find_type(path).is_some() => return None,
             None if types => {
                 self.check_args_only(args);
                 if BuiltinEnum::of_variant(name.sym).is_some() {
@@ -1411,32 +1601,36 @@ impl Checker<'_> {
     pub(crate) fn bracketed_value(
         &mut self,
         e: ExprId,
-        name: Ident,
+        path: Path,
         items: &[ExprId],
         expected: Option<Ty>,
     ) -> Ty {
-        let Some(Res::Fn(id)) = self.lookup(name.sym) else {
-            return self.type_args_as_value(name, self.span(e));
+        if path.package.is_some() {
+            self.type_name_expr(e);
+            if !self.names_type(path) && !self.check_path(path, PathKind::Fn) {
+                return Ty::ERROR;
+            }
+        }
+        let Some(Res::Fn(id)) = self.lookup_path(path) else {
+            return self.type_args_as_value(path, self.span(e));
         };
         self.type_exprs.insert(e);
         let known = self.fn_type_args(e, id, items);
         if known.is_empty() || known.contains(&Ty::ERROR) {
             return Ty::ERROR;
         }
-        let what = format!("function `{}`", self.name(name.sym));
-        self.fn_value(e, id, name.span, what, known, expected)
+        let what = format!("function `{}`", self.path_text(path));
+        self.fn_value(e, id, path.name.span, what, known, expected)
     }
 
     /// `name[..]`, where `name` isn't a variable, used as a value.
-    pub(crate) fn type_args_as_value(&mut self, name: Ident, span: Span) -> Ty {
-        let text = self.name(name.sym).to_string();
-        if let Some(Res::Builtin(_)) = self.lookup(name.sym) {
+    pub(crate) fn type_args_as_value(&mut self, path: Path, span: Span) -> Ty {
+        let (name, text) = (path.name, self.path_text(path));
+        if let Some(Res::Builtin(_)) = self.lookup_path(path) {
             self.builtin_as_value(name.sym, span);
             return Ty::ERROR;
         }
-        let d = if self.names().types.contains_key(&name.sym)
-            || crate::check::is_builtin_type_name(&text)
-        {
+        let d = if self.find_type(path).is_some() || crate::check::is_builtin_type_name(&text) {
             let msg = format!("`{text}` is a type and cannot be used as a value");
             Diagnostic::error("E0201", msg).primary(span, "not a value")
         } else {
@@ -1507,7 +1701,9 @@ impl Checker<'_> {
         match info.owner {
             None => {
                 let ints = vec!["int"; own].join(", ");
-                Some(format!("{}[{ints}]", self.name(info.name)))
+                let home = self.fn_home(id);
+                let name = self.t.tcx.qualified(Some(home), self.name(info.name));
+                Some(format!("{name}[{ints}]"))
             }
             // A method can only have its own parameters inferred.
             Some(_) if own > 0 => None,
@@ -1711,6 +1907,25 @@ impl Checker<'_> {
         plain.or_else(|| enums.iter().filter(|e| !is_plain(e)).find_map(path))
     }
 
+    /// Whether an enum that this package may use has a variant called `sym`.
+    pub(crate) fn is_variant_somewhere(&self, sym: Symbol) -> bool {
+        let tcx = &self.t.tcx;
+        let has = |&decl: &TypeRef| {
+            let (home, kind) = match decl {
+                TypeRef::Ty(ty) => {
+                    let (_, def) = tcx.adt_of(ty).expect("an enum");
+                    (def.home, &def.kind)
+                }
+                TypeRef::Template(t) => (tcx.template(t).home, &tcx.template(t).kind),
+            };
+            home.is_none_or(|home| self.can_use(home))
+                && kind.variants().iter().any(|v| v.sym == sym)
+        };
+        self.packages
+            .iter()
+            .any(|names| names.enums.iter().any(has))
+    }
+
     fn is_enum(&self, ty: Ty) -> bool {
         self.t.tcx.adt_of(ty).is_some_and(|(_, def)| def.is_enum())
     }
@@ -1756,7 +1971,7 @@ impl Checker<'_> {
             let msg = format!(
                 "no variant named `{}` in enum `{}`",
                 self.name(name.sym),
-                def.name
+                self.t.tcx.adt_name(def)
             );
             if let Some(args) = args {
                 self.check_args_only(args);
@@ -1781,7 +1996,7 @@ impl Checker<'_> {
     ) -> Ty {
         let ty = self.decl_ty(owner);
         let def = self.t.tcx.adt_of(ty).unwrap().1;
-        let what = def.variant_path(vi);
+        let what = self.t.tcx.variant_path(def, vi);
         let params: Vec<Ty> = def.variants()[vi as usize]
             .fields
             .iter()
