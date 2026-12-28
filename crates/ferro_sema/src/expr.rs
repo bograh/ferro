@@ -1921,7 +1921,7 @@ impl Checker<'_> {
                 }
                 TypeRef::Template(t) => (tcx.template(t).home, &tcx.template(t).kind),
             };
-            home.is_none_or(|home| self.can_use(home))
+            home.is_none_or(|home| self.can_use(home) && self.is_below(home.package))
                 && kind.variants().iter().any(|v| v.sym == sym)
         };
         self.packages

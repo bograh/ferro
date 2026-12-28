@@ -6,8 +6,8 @@
 //! private. After that, `find_type` and `find_trait` find what it names
 //! like any other name.
 
-use std::cell::Cell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 
 use ferro_diag::{Diagnostic, FileId, Span};
 use ferro_syntax::Symbol;
@@ -22,6 +22,9 @@ use crate::{Bound, FieldDef, FnId, Home, Ty};
 #[derive(Default)]
 pub(crate) struct Imports {
     by_name: HashMap<(FileId, Symbol), Imported>,
+    /// What `is_below` has found: for a package all that it imports, also
+    /// through others.
+    below: RefCell<HashMap<PackageId, HashSet<PackageId>>>,
 }
 
 struct Imported {
@@ -343,6 +346,31 @@ impl<'a> Checker<'a> {
     /// `home`.
     pub(crate) fn can_use(&self, home: Home) -> bool {
         home.public || home.package == self.package
+    }
+
+    /// Whether the package that is being checked imports `package`, itself or
+    /// through others, or is that. What it means can't depend on the others:
+    /// they are only there because of the rest of the program.
+    pub(crate) fn is_below(&self, package: PackageId) -> bool {
+        if package == self.package {
+            return true;
+        }
+        let mut below = self.imports.below.borrow_mut();
+        let below = below.entry(self.package).or_insert_with(|| {
+            let mut found = HashSet::new();
+            let mut todo = vec![self.package];
+            while let Some(package) = todo.pop() {
+                let imports = self.m.imports.iter();
+                let imports = imports.filter(|import| import.origin.package == package);
+                todo.extend(
+                    imports
+                        .filter_map(|i| i.target)
+                        .filter(|&t| found.insert(t)),
+                );
+            }
+            found
+        });
+        below.contains(&package)
     }
 
     /// `method_of`, without a function that is private to another package.

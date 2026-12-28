@@ -72,7 +72,8 @@ impl Checker<'_> {
 
     /// The functions called `sym` that traits of the program give `ty`,
     /// with a receiver or without. A trait that is private to another
-    /// package gives nothing.
+    /// package gives nothing, and neither does one that this package
+    /// doesn't import, itself or through others.
     pub(crate) fn user_offers(&self, ty: Ty, sym: Symbol, method: bool) -> Vec<Offer> {
         self.offers_where(ty, sym, method, |home| self.can_use(home))
     }
@@ -90,6 +91,7 @@ impl Checker<'_> {
                 && let Some(func) = self.trait_fn_named(t, sym)
                 && self.t.fn_info(func).receiver.is_some() == method
                 && self.may_have(ty, Bound::User(t))
+                && self.is_below(def.home.package)
             {
                 found.push(Offer::User(t, func));
             }
@@ -178,6 +180,7 @@ impl Checker<'_> {
         self.t.tcx.traits().any(|(id, def)| {
             let ctor = TyCtor::Template(t);
             self.can_use(def.home)
+                && self.is_below(def.home.package)
                 && self.t.tcx.impl_for(Bound::User(id), ctor).is_some()
                 && self
                     .trait_fn_named(id, sym)

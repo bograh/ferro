@@ -1,0 +1,5 @@
+import app.base
+
+pub trait Go { fn go(&self) -> int { 2 } }
+impl Go for int {}
+pub fn go(n: int) -> int { n.go() + base.zero() }

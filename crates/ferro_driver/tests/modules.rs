@@ -393,3 +393,111 @@ FAIL  app.h     doesn't compile
     );
     remove(&dir);
 }
+
+/// Types are named with their package where they come from another one, in
+/// errors of the checker and of the later stages.
+#[test]
+fn names_in_messages() {
+    let dir = module(&[
+        ("ferro.mod", "module app"),
+        (
+            "text/table.fe",
+            "\
+import app.html.table as html
+pub type Table struct { pub rows: int }
+pub fn bad() -> html.Table { Table { rows: 1 } }
+",
+        ),
+        (
+            "html/table/table.fe",
+            "\
+pub type Table struct { pub cells: int }
+pub type Pair[T] struct { pub a: T }
+",
+        ),
+        (
+            "sql/table/table.fe",
+            "pub type Table struct { pub name: String }\n",
+        ),
+    ]);
+    // The messages, the labels of what they are about, and the notes.
+    let messages = |path: &str| {
+        let err = String::from_utf8(ferro(&dir, &["check", path]).stderr).unwrap();
+        let lines = err.lines().filter_map(|l| match l.split_once("^ ") {
+            Some((_, label)) => Some(label.to_string()),
+            None if l.starts_with("error[") => Some(l.split_once(": ")?.1.to_string()),
+            None => Some(l.split_once("note: ")?.1.to_string()),
+        });
+        lines.collect::<Vec<_>>()
+    };
+    let mismatch = "mismatched types";
+    let wanted = [mismatch, "expected `table.Table`, found `Table`"];
+    assert_eq!(messages("text"), wanted);
+    write(
+        &dir,
+        "text/table.fe",
+        "\
+import app.html.table as html
+pub type Table struct { pub rows: int }
+pub type Mine struct { x: int }
+fn use_up[T](x: T) {}
+pub fn moved(t: Table, p: html.Pair[Mine]) {
+    use_up(t)
+    use_up(t)
+    use_up(p)
+    use_up(p)
+}
+",
+    );
+    let moved = |name: &str, ty: &str| {
+        [
+            format!("use of moved value `{name}`"),
+            "value used here after move".to_string(),
+            format!("`{name}` has type `{ty}`, which is moved, not copied"),
+        ]
+    };
+    let wanted = [moved("t", "Table"), moved("p", "table.Pair[Mine]")].concat();
+    assert_eq!(messages("text"), wanted);
+    write(
+        &dir,
+        "text/table.fe",
+        "\
+import app.html.table as html
+pub type Table struct { pub rows: int }
+pub fn grow[T](x: T, n: int) { if n > 0 { grow(html.Pair { a: x }, n - 1) } }
+",
+    );
+    let wanted = [
+        "this call of `grow` needs endlessly many copies of it",
+        "`T` of `grow` is `table.Pair[T]` here, and larger each time around",
+        "a generic function is compiled once for each type it is used with",
+    ];
+    assert_eq!(messages("text"), wanted);
+    write(
+        &dir,
+        "text/table.fe",
+        "pub type Table struct { pub rows: int }\n",
+    );
+    // Two that end in the same name have their whole paths.
+    write(
+        &dir,
+        "main.fe",
+        "\
+import app.html.table
+import app.sql.table as t
+import app.text
+fn main() {
+    let a: table.Table = t.Table { name: \"x\" }
+    let b: text.Table = table.Pair { a: 1 }
+}
+",
+    );
+    let wanted = [
+        mismatch,
+        "expected `app.html.table.Table`, found `app.sql.table.Table`",
+        mismatch,
+        "expected `text.Table`, found `app.html.table.Pair[i64]`",
+    ];
+    assert_eq!(messages("."), wanted);
+    remove(&dir);
+}

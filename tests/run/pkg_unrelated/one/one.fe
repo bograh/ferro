@@ -1,0 +1,8 @@
+import app.base
+
+pub trait Go { fn go(&self) -> int { 1 } fn first(&self) -> int { 10 } }
+impl Go for int {}
+trait Run { fn run(&self) -> int { 20 } }
+impl Run for int {}
+pub fn go(n: int) -> int { n.go() }
+pub fn runs(n: int) -> int { base.zero() + Run.run(&n) }
