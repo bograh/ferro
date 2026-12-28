@@ -1,6 +1,6 @@
 ---
 title: The ferro tool
-description: "The run, build and check commands, their flags and exit statuses."
+description: "The run, build, check and test commands, their flags and exit statuses."
 sidebar:
   label: 16. The ferro tool
 ---
@@ -14,6 +14,7 @@ ferro <command> [path] [options]
 | `ferro run` | Compiles to a temporary executable and runs it. The exit status is the program's own. |
 | `ferro build` | Compiles to an executable in the current directory, named after the file or directory. |
 | `ferro check` | Reports errors and warnings without generating code. This is the fastest way to check a program. |
+| `ferro test` | Runs the [tests](24-testing.md) in the `_test.fe` files of a directory. |
 
 `ferro --help` prints a summary of all this, and `ferro --version` prints the version.
 
@@ -25,7 +26,7 @@ The path says what to compile:
 |---|---|
 | None | The current directory: `ferro run` |
 | A directory | All `.fe` files directly in it, together: `ferro run wordcount` |
-| A `.fe` file | That one file: `ferro run hello.fe` |
+| A `.fe` file | That one file: `ferro run hello.fe`. Not for `ferro test` |
 
 The files of a directory see each other's functions, types and traits, whichever file or line comes first. Nothing has to be imported. A name can only be declared once in the whole directory (E0212).
 
@@ -41,11 +42,12 @@ $ cd wordcount
 $ ferro run               # main.fe and counter.fe
 $ ferro build             # writes ./wordcount
 $ ferro check main.fe     # only main.fe: it doesn't know Counter
+$ ferro test              # all three
 ```
 
 - Directories inside it aren't part of the program, and neither are files whose names start with a `.`.
-- Files whose names end in `_test.fe` are left out. They are for `ferro test`, which is *planned* for v0.3.
-- `run` and `build` need one `main` function. `ferro check` of a directory doesn't. A file on its own is always a whole program, so `ferro check counter.fe` reports that `main` is missing (E0211).
+- Files whose names end in `_test.fe` are only for [`ferro test`](24-testing.md). The other commands leave them out.
+- `run` and `build` need one `main` function. `ferro check` of a directory and `ferro test` don't. A file on its own is always a whole program, so `ferro check counter.fe` reports that `main` is missing (E0211).
 - A directory that holds separate programs, each with a `main`, doesn't compile as a whole: `main` is declared several times (E0212). Name the file: `ferro run fizzbuzz.fe`.
 - Errors and panics name a file relative to the directory: `panic at counter.fe:12:9`.
 - `ferro build wordcount` from the directory above can't write an executable called `wordcount` there, because the directory has that name. Give it another one with `-o`.
@@ -54,27 +56,39 @@ A file whose name doesn't end in `.fe` is a usage error (exit status 2), so a mi
 
 ## Options
 
-All three commands print warnings to stderr. Warnings don't change the exit status.
+All commands print warnings to stderr. Warnings don't change the exit status.
 
 `ferro run` runs the program in the current directory, with the same standard input, output and error, so `printf '1\n2\n' | ferro run sum.fe` feeds it two lines for [`read_line`](15-input-and-files.md#read_line), and [`read_file`](15-input-and-files.md#read_file) finds relative paths from where you ran `ferro`.
 
 | Option | Meaning |
 |---|---|
 | `--timings` | Print the time spent in each compiler stage to stderr. |
-| `--color=<when>` | When to colour errors and warnings: `auto` (the default), `always` or `never`. |
+| `--color=<when>` | When to colour errors and warnings, and the results of tests: `auto` (the default), `always` or `never`. |
+
+These are for `run`, `build` and `test`:
+
+| Option | Meaning |
+|---|---|
+| `--release` | Optimize (`-O2`) and let integer overflow wrap ([chapter 5](05-printing-panics-and-overflow.md#runtime-checks)). |
+| `--cc=<path>` | The C compiler to use. The default is `$CC`, then `tcc` (debug builds only, when installed), then `cc`. A relative path, such as `./tools/mycc`, is found from the directory you ran `ferro` in. |
 
 These are only for `run` and `build`:
 
 | Option | Meaning |
 |---|---|
-| `--release` | Optimize (`-O2`) and let integer overflow wrap ([chapter 5](05-printing-panics-and-overflow.md#runtime-checks)). |
 | `-o <path>` | Only for `build`: where to write the executable. It must be a file `ferro` can write: its directory must exist and allow it, and it can't be a directory or a source file. Otherwise the error is ``cannot write `<path>`: <reason>`` (an empty path is a usage error). |
 | `--emit=c` | Also write the generated C to `<name>.c` in the current directory, for curiosity or debugging. The name is that of the file or directory. |
-| `--cc=<path>` | The C compiler to use. The default is `$CC`, then `tcc` (debug builds only, when installed), then `cc`. A relative path, such as `./tools/mycc`, is found from the directory you ran `ferro` in. |
+
+And these only for `test`:
+
+| Option | Meaning |
+|---|---|
+| `--filter <text>` | Only run the tests with this text in their names. |
+| `--jobs <n>` | Run at most this many tests at once. The default is the number of cores. |
 
 An option for another command is a usage error: `ferro check --emit=c` would write no file.
 
-With `--color=auto`, `ferro` colours its diagnostics only when stderr is a terminal, so output piped to a file or another program stays plain. It also respects the [`NO_COLOR`](https://no-color.org) convention: if the `NO_COLOR` environment variable is set to anything but the empty string, `auto` prints no colour. `--color=always` colours even then.
+With `--color=auto`, `ferro` colours what it prints only when that goes to a terminal, so output piped to a file or another program stays plain. It also respects the [`NO_COLOR`](https://no-color.org) convention: if the `NO_COLOR` environment variable is set to anything but the empty string, `auto` prints no colour. `--color=always` colours even then.
 
 ## How it compiles
 
@@ -106,7 +120,7 @@ Breakpoints, stepping and backtraces use `.fe` lines. So do the stack traces in 
 | Status | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | The program has compile errors, a file could not be read or written, a directory has no `.fe` files, or the C compiler could not be started |
+| 1 | The program has compile errors, a test failed, a file could not be read or written, a directory has no `.fe` files, or the C compiler could not be started |
 | 2 | Bad command-line usage, including a source file whose name doesn't end in `.fe`, and an option that the command doesn't have |
 | 101 | An internal compiler error (a bug in ferro; please report it), or `ferro run` of a program that panicked |
 | 128 + n | `ferro run` only: the program was killed by signal number `n` (for example 143 for SIGTERM) |
