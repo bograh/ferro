@@ -257,6 +257,7 @@ A type implements a trait at most once (E0265), so there is never a choice betwe
 | `impl Show for &int` | Not allowed. Implement it for `int`; calls look through references |
 | `impl Display for int`, `impl[T] Display for Vec[T]` | Not allowed: a built-in trait for a built-in type. Wrap the type in a struct |
 | `impl Show for fn(int)` | Not allowed: [functions](21-closures.md) have no traits. Wrap the function in a struct |
+| `impl Display for stock.Item`, where `stock` is another [package](23-packages.md#traits-and-impls) | Not allowed: an impl belongs in the package of the trait or of the type |
 | `impl Copy for Point` | Not allowed: only [scalars and tuples of them](10-ownership.md#moves) are copied |
 
 A type argument can't be a reference, and neither can `Self`: with `n: &int`, `n.show()` uses the impl for `int`.

@@ -5,6 +5,7 @@ Ferro is a compiled programming language for people who like Go's simple syntax 
 ## What it can do
 
 - Compiles a `.fe` file, or a directory of them, to a native executable by generating C and handing it to `cc`.
+- Splits larger programs into packages with `import`. What isn't marked `pub` is private to its package.
 - Uses Go-shaped syntax: `fn`, `let`/`var`, no semicolons, and `if`, `for` and `match` without parentheses.
 - Supports integers of every width, floats, `bool`, `char`, tuples, structs with methods, and enums with data.
 - Has `match` with exhaustiveness checking, guards, `|` patterns, `if let` and `while let`.
@@ -20,7 +21,7 @@ Ferro is a compiled programming language for people who like Go's simple syntax 
 - Panics with a source location on overflow, division by zero, out-of-bounds indexing, and `unwrap` of `None`/`Err`.
 - Has `assert(cond)` and `assert_eq(a, b)`, which panic with the condition or both values, and `panic` with a format string like that of `println`.
 - Reports errors with a code, the source line, and a hint when a fix is mechanical.
-- Runs programs with `ferro run`, builds them with `ferro build`, and type-checks them without generating code with `ferro check`.
+- Runs programs with `ferro run`, builds them with `ferro build`, and type-checks them without generating code with `ferro check`, or every package of a module with `ferro check --all`.
 - Runs tests with `ferro test`: functions called `test_...` in `_test.fe` files, each in its own process.
 - Comes with example programs in [`examples/`](examples/README.md).
 

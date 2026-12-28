@@ -20,6 +20,8 @@ Write one field per line, or separate fields with commas: `type Point struct { x
 
 A struct with no fields is written `type Empty struct {}`. A struct can leave the types of its fields open, as in `type Pair[A, B] struct { first: A, second: B }`: see [Generics](19-generics.md#generic-types).
 
+In a program of several [packages](23-packages.md#public-and-private), a type, a field and a method can only be used by the others if it says `pub`: `pub type Point struct { pub x: int }`.
+
 A type can't be named after a built-in type such as `int`, `bool` or `char` (E0212).
 
 ## Creating values
@@ -182,7 +184,7 @@ Calling a method on the type (`Counter.get()`) or an associated function on a va
 
 ### Rules
 
-- `impl` works for structs declared in the same program. For a generic struct, write `impl[T] Stack[T]` ([chapter 19](19-generics.md#methods)). A type may have several `impl` blocks; all names across them must be different, also from those of the fields that hold functions (E0212). Two different types may each have a method with the same name.
+- `impl` works for structs declared in the same package. For a generic struct, write `impl[T] Stack[T]` ([chapter 19](19-generics.md#methods)). A type may have several `impl` blocks; all names across them must be different, also from those of the fields that hold functions (E0212). Two different types may each have a method with the same name.
 - Methods can't be defined for built-in types such as `int` (E0230), except through a [trait](20-traits.md) of your own: `impl Show for int`.
 - A method that several types share, or that generic code should call, belongs in a trait: `impl Shape for Rect` ([chapter 20](20-traits.md)). A type's own methods come before those of its traits.
 - A `self` parameter outside an `impl` block or a trait is E0231.

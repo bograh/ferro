@@ -12,9 +12,9 @@ ferro <command> [path] [options]
 | Command | What it does |
 |---|---|
 | `ferro run` | Compiles to a temporary executable and runs it. The exit status is the program's own. |
-| `ferro build` | Compiles to an executable in the current directory, named after the file or directory. |
+| `ferro build` | Compiles to an executable in the current directory, named after the file or directory. At the root of a [module](23-packages.md) it is named after that. |
 | `ferro check` | Reports errors and warnings without generating code. This is the fastest way to check a program. |
-| `ferro test` | Runs the [tests](24-testing.md) in the `_test.fe` files of a directory. |
+| `ferro test` | Runs the [tests](24-testing.md) in the `_test.fe` files of a directory, or of every package of a module. |
 
 `ferro --help` prints a summary of all this, and `ferro --version` prints the version.
 
@@ -24,7 +24,7 @@ The path says what to compile:
 
 | Path | The program |
 |---|---|
-| None | The current directory: `ferro run` |
+| None | The current directory: `ferro run`. For `ferro test`, every package of the [module](23-packages.md) that it is in |
 | A directory | All `.fe` files directly in it, together: `ferro run wordcount` |
 | A `.fe` file | That one file: `ferro run hello.fe`. Not for `ferro test` |
 
@@ -45,11 +45,11 @@ $ ferro check main.fe     # only main.fe: it doesn't know Counter
 $ ferro test              # all three
 ```
 
-- Directories inside it aren't part of the program, and neither are files whose names start with a `.`.
+- Directories inside it aren't part of the program unless it [imports](23-packages.md) them, and files whose names start with a `.` never are.
 - Files whose names end in `_test.fe` are only for [`ferro test`](24-testing.md). The other commands leave them out.
 - `run` and `build` need one `main` function. `ferro check` of a directory and `ferro test` don't. A file on its own is always a whole program, so `ferro check counter.fe` reports that `main` is missing (E0211).
 - A directory that holds separate programs, each with a `main`, doesn't compile as a whole: `main` is declared several times (E0212). Name the file: `ferro run fizzbuzz.fe`.
-- Errors and panics name a file relative to the directory: `panic at counter.fe:12:9`.
+- Errors and panics name a file relative to the directory, or to the root of the module: `panic at counter.fe:12:9`.
 - `ferro build wordcount` from the directory above can't write an executable called `wordcount` there, because the directory has that name. Give it another one with `-o`.
 
 A file whose name doesn't end in `.fe` is a usage error (exit status 2), so a mistyped `ferro build main` can't write the executable over your source. For the same reason, `build` refuses an output path that is one of the source files.
@@ -64,6 +64,12 @@ All commands print warnings to stderr. Warnings don't change the exit status.
 |---|---|
 | `--timings` | Print the time spent in each compiler stage to stderr. |
 | `--color=<when>` | When to colour errors and warnings, and the results of tests: `auto` (the default), `always` or `never`. |
+
+This one is for `check`:
+
+| Option | Meaning |
+|---|---|
+| `--all` | Check every package of the [module](23-packages.md) that the path is in, and not only one with its imports. |
 
 These are for `run`, `build` and `test`:
 
@@ -120,7 +126,7 @@ Breakpoints, stepping and backtraces use `.fe` lines. So do the stack traces in 
 | Status | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | The program has compile errors, a test failed, a file could not be read or written, a directory has no `.fe` files, or the C compiler could not be started |
+| 1 | The program has compile errors, a test failed, a file could not be read or written, a directory has no `.fe` files, a `ferro.mod` is missing or can't be understood, or the C compiler could not be started |
 | 2 | Bad command-line usage, including a source file whose name doesn't end in `.fe`, and an option that the command doesn't have |
 | 101 | An internal compiler error (a bug in ferro; please report it), or `ferro run` of a program that panicked |
 | 128 + n | `ferro run` only: the program was killed by signal number `n` (for example 143 for SIGTERM) |

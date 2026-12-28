@@ -56,6 +56,10 @@ A file whose name ends in `_test.fe` belongs to the package in its directory, li
 
 A package needs no `main` to be tested. If it has one, `ferro test` doesn't run it.
 
+### Packages
+
+In a program of several [packages](23-packages.md), a test file belongs to one of them and sees its private names. It can import others, also some that the package itself doesn't import, but not one that imports its own package: that would be a circle (E0502). Nobody can import what a test file declares.
+
 ## Tests
 
 **A test is a function in a test file whose name starts with `test_`.** It has no parameters, no type parameters and no result (E0507). Other functions in the file, such as `two_items` above, are helpers. So are methods, and a function called `test_...` in a file that isn't a test file is an ordinary function.
@@ -71,7 +75,7 @@ A test passes if it returns, and fails if it [panics](05-printing-panics-and-ove
 
 | Command | Runs |
 |---|---|
-| `ferro test` | The tests of the package in the current directory |
+| `ferro test` | The tests of every package of the [module](23-packages.md#modules-and-packages) that the current directory is in. Without a `ferro.mod`, those of the current directory |
 | `ferro test stack` | Those of the package in the directory `stack` |
 | `ferro test --filter pop` | Only tests with `pop` in their names |
 
@@ -103,6 +107,21 @@ If the package doesn't compile, the errors go to standard error as with `ferro c
 
 ```console
 FAIL  stack   doesn't compile
+```
+
+In a module, there is a line for each package, with its whole path. Packages without tests are listed too, and one that doesn't compile doesn't stop the others:
+
+```console
+$ ferro test
+ok    shop               no tests
+FAIL  shop.stock         1 of 7 tests failed
+
+--- test_never_below_zero
+panic at stock/item_test.fe:4:5: assertion failed: `a == b`
+  a: -20
+  b: 0
+
+ok    shop.stock.food    3 tests
 ```
 
 The exit status is 0 if all tests passed, or if there were none to run, and 1 if a test failed or the package didn't compile.

@@ -65,6 +65,19 @@
             "1": { "name": "keyword.declaration.trait.ferro" },
             "2": { "name": "entity.name.type.trait.ferro" }
           }
+        },
+        {
+          "match": "^\\s*(import)\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*)(?:\\s+(as)\\s+([A-Za-z_][A-Za-z0-9_]*))?",
+          "captures": {
+            "1": { "name": "keyword.control.import.ferro" },
+            "2": { "name": "entity.name.namespace.ferro" },
+            "3": { "name": "keyword.control.import.ferro" },
+            "4": { "name": "entity.name.namespace.ferro" }
+          }
+        },
+        {
+          "name": "keyword.modifier.pub.ferro",
+          "match": "\\bpub\\b(?=\\s+[A-Za-z_])"
         }
       ]
     },
