@@ -18,6 +18,8 @@ pub struct Program {
     /// Whether `check` reports that there is no `main`. A file is checked as
     /// a program of its own, but a directory can be a package for others.
     pub needs_main: bool,
+    /// Whether it is compiled to run its tests, instead of `main`.
+    pub testing: bool,
 }
 
 /// A program of one file. Panics if it has more than 4 GiB.
@@ -35,13 +37,23 @@ impl Program {
     /// directly in a directory are one package, apart from tests, whose names
     /// end in `_test.fe`. The error is a message for the user.
     pub fn load(path: &Path) -> Result<Program, String> {
+        Program::load_files(path, false)
+    }
+
+    /// The package in the directory `dir` with its tests, to run them.
+    pub fn load_tests(dir: &Path) -> Result<Program, String> {
+        Program::load_files(dir, true)
+    }
+
+    fn load_files(path: &Path, testing: bool) -> Result<Program, String> {
         let (mut program, files) = if path.is_dir() {
             let name = dir_name(path);
             let program = Program {
                 needs_main: false,
+                testing,
                 ..Program::new(name)
             };
-            let names = package_files(path)?.into_iter();
+            let names = package_files(path, testing)?.into_iter();
             let files = names.map(|name| (path.join(&name), name)).collect();
             (program, files)
         } else {
@@ -79,6 +91,7 @@ impl Program {
             sources: SourceMap::new(),
             packages: vec![],
             needs_main: true,
+            testing: false,
         }
     }
 
@@ -121,10 +134,16 @@ fn dir_name(dir: &Path) -> String {
     }
 }
 
+/// Whether a file with this name is for `ferro test` only.
+pub(crate) fn is_test_file(name: &str) -> bool {
+    name.ends_with("_test.fe")
+}
+
 /// The names of the files of the package in `dir`, sorted, so that the order
 /// of errors and of the generated C doesn't depend on the file system.
 /// Hidden files are left out: editors put temporary ones next to the source.
-fn package_files(dir: &Path) -> Result<Vec<String>, String> {
+/// Test files are too, unless `testing`.
+fn package_files(dir: &Path, testing: bool) -> Result<Vec<String>, String> {
     let cannot_read = |e: std::io::Error| format!("cannot read `{}`: {e}", dir.display());
     let mut names = vec![];
     let mut tests = false;
@@ -134,7 +153,7 @@ fn package_files(dir: &Path) -> Result<Vec<String>, String> {
         if !name.ends_with(".fe") || name.starts_with('.') || entry.path().is_dir() {
             continue;
         }
-        if name.ends_with("_test.fe") {
+        if is_test_file(&name) && !testing {
             tests = true;
         } else {
             names.push(name);

@@ -39,7 +39,9 @@
 //! A directory in one of these places is one test too: a program of all the
 //! `.fe` files in it, as `ferro run` and `ferro check` see it. The
 //! annotations of a run program can stand in any of its files. An `error` or
-//! `warning` annotation is about the file it stands in.
+//! `warning` annotation is about the file it stands in. A directory in
+//! `tests/fail` with `_test.fe` files is a package under `ferro test`, which
+//! includes them.
 //!
 //! `bench_program_checks` and `bench_generic_program_checks` generate a
 //! small version of the benchmark program with `bench/gen.py` and check,
@@ -114,6 +116,16 @@ fn run_programs_must_not_share_a_stem() {
 
 fn load(path: &Path) -> Program {
     Program::load(path).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The program in `path` for a fail test, with its tests if there are any.
+fn load_with_tests(path: &Path) -> Program {
+    let is_test = |e: std::fs::DirEntry| e.file_name().to_string_lossy().ends_with("_test.fe");
+    let mut files = std::fs::read_dir(path).into_iter().flatten().flatten();
+    if !files.any(is_test) {
+        return load(path);
+    }
+    Program::load_tests(path).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// The text of all files of `program`. The empty line between two
@@ -479,7 +491,7 @@ fn generated_c_is_iso_c11() {
 fn fail_tests() {
     let mut failures = vec![];
     for path in programs("tests/fail") {
-        let program = load(&path);
+        let program = load_with_tests(&path);
         let files = program.sources.files();
         let mut expected: Vec<Reported> = files.iter().flat_map(parse_errors).collect();
         expected.sort();

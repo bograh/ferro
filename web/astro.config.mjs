@@ -82,7 +82,10 @@ export default defineConfig({
           ],
         },
         { label: 'Reusable code', items: ['docs/generics', 'docs/traits', 'docs/closures'] },
-        { label: 'Reference', items: ['docs/the-ferro-tool', 'docs/errors', 'docs/benchmarks'] },
+        {
+          label: 'Reference',
+          items: ['docs/the-ferro-tool', 'docs/testing', 'docs/errors', 'docs/benchmarks'],
+        },
       ],
     }),
   ],

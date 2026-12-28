@@ -285,11 +285,11 @@ fn options_that_a_command_ignores_are_usage_errors() {
         ),
         (
             &["check", "--release"],
-            "`--release` only applies to `run` and `build`",
+            "`--release` only applies to `run`, `build` and `test`",
         ),
         (
             &["check", "--cc=tcc"],
-            "`--cc` only applies to `run` and `build`",
+            "`--cc` only applies to `run`, `build` and `test`",
         ),
     ] {
         let out = ferro(&app, args);

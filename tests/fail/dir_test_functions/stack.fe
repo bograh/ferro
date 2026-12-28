@@ -1,0 +1,5 @@
+// Tests are only looked for in files whose names end in `_test.fe`.
+fn test_value(n: int) -> int { n }
+
+// error: E0202 @ 5
+fn wrong() -> int { "1" }

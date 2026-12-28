@@ -1077,6 +1077,7 @@ mod tests {
         let m = FirModule {
             fns: vec![],
             main: Some(0),
+            tests: vec![],
             tcx,
             ops: Default::default(),
             dyn_fns: Default::default(),

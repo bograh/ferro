@@ -19,6 +19,9 @@ pub fn validate(m: &FirModule) -> Result<(), String> {
     if let Some(main) = m.main.filter(|&i| i >= m.fns.len()) {
         return Err(format!("main index {main} out of range"));
     }
+    if let Some(test) = m.tests.iter().find(|&&i| i >= m.fns.len()) {
+        return Err(format!("test index {test} out of range"));
+    }
     let subst_tcx = m.has_generics().then(|| RefCell::new(m.tcx.clone()));
     for f in &m.fns {
         let subst_tcx = subst_tcx.as_ref();
@@ -1122,6 +1125,7 @@ mod tests {
         FirModule {
             fns: vec![f],
             main: Some(0),
+            tests: vec![],
             tcx: TyCtx::new(),
             ops: Default::default(),
             dyn_fns: Default::default(),
