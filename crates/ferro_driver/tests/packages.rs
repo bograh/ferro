@@ -1,5 +1,5 @@
-//! Programs of several packages, made through the library: there is no
-//! syntax for them yet. Equal names in different packages are different
+//! Programs of several packages, made through the library, without imports or
+//! a `ferro.mod`. Equal names in different packages are different
 //! things, in the checker and in the generated C.
 
 use std::process::Command;

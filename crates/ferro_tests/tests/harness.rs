@@ -39,7 +39,8 @@
 //! A directory in one of these places is one test too: a program of all the
 //! `.fe` files in it, as `ferro run` and `ferro check` see it. The
 //! annotations of a run program can stand in any of its files. An `error` or
-//! `warning` annotation is about the file it stands in. A directory in
+//! `warning` annotation is about the file it stands in. With a `ferro.mod`,
+//! the packages below it that it imports are part of it. A directory in
 //! `tests/fail` with `_test.fe` files is a package under `ferro test`, which
 //! includes them.
 //!

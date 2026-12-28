@@ -1815,7 +1815,7 @@ mod tests {
         let (_, def) = tcx.adt_of(o).unwrap();
         assert_eq!(def.builtin, Some(BuiltinEnum::Option));
         assert_eq!(def.variant_index(Symbol::NONE), Some(0));
-        assert_eq!(tcx.variant_path(&def, BuiltinEnum::SOME), "Some");
+        assert_eq!(tcx.variant_path(def, BuiltinEnum::SOME), "Some");
         assert_eq!(tcx.builtin_payload(o, BuiltinEnum::SOME), Some(Ty::I64));
         assert_eq!(tcx.builtin_payload(o, BuiltinEnum::NONE), None);
         assert_eq!(tcx.builtin_payload(r, BuiltinEnum::ERR), Some(b));
@@ -2014,7 +2014,7 @@ mod tests {
         let box_ints = tcx.intern(TyKind::Box(ints));
         assert_eq!(field_tys(&tcx, ints), [box_ints, Ty::I64]);
         let (_, def) = tcx.adt_of(ints).unwrap();
-        assert_eq!(tcx.variant_path(&def, 1), "Tree.Node");
+        assert_eq!(tcx.variant_path(def, 1), "Tree.Node");
         // Made after the declarations.
         let strings = tcx.instance(tree, vec![Ty::STRING]);
         let box_strings = tcx.intern(TyKind::Box(strings));
