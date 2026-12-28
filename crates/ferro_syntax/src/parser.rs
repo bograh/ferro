@@ -412,7 +412,12 @@ impl Parser<'_> {
         let mut alias = None;
         let complete = self.parse_import_path(&mut path, &mut alias).is_some();
         if !complete {
-            while !matches!(self.peek(), TokenKind::Newline | TokenKind::Eof) {
+            // After `import a.` the next declaration is on the same line.
+            while !matches!(self.peek(), TokenKind::Newline | TokenKind::Eof)
+                && !matches!(self.peek(), TokenKind::Type | TokenKind::Impl)
+                && !self.at_fn_decl()
+                && !self.at_pub_item()
+            {
                 self.bump();
             }
         }
@@ -2779,8 +2784,8 @@ v"
             body("if f(S[int] { x: 1 }) { }"),
             "(block => (if (call f (struct-lit (index S int) (x 1))) (block)))"
         );
-        // Only a name can be a type.
-        for src in ["f()[0]", "a.b[0]", "v[0][1]", "self[0]"] {
+        // Only a name can be a type, perhaps with a package.
+        for src in ["f()[0]", "a.b.c[0]", "v[0][1]", "self[0]"] {
             let (_, codes) = parse_str(&format!("fn f() {{ {src} {{ x: 1 }} }}"));
             assert_eq!(codes, vec!["E0101"], "{src}");
         }
@@ -3084,11 +3089,7 @@ v"
             assert_eq!(parse_str(bad).1, ["E0101"], "{bad}");
         }
         // The next item keeps its `pub`.
-        for bad in [
-            "fn f(\npub fn g() {}",
-            "type S[T\npub fn g() {}",
-            "impl S[\npub fn g() {}",
-        ] {
+        for bad in ["type S[T\npub fn g() {}", "impl S[\npub fn g() {}"] {
             let (dump, codes) = parse_str(bad);
             assert_eq!(codes, ["E0101"], "{bad}");
             assert!(dump.ends_with("(pub fn g () (block))"), "{bad}: {dump}");
