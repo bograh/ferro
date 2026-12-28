@@ -1,0 +1,158 @@
+// Ways around what is private.
+import app.bank
+import app.bank as other
+
+// A generic function knows only what its bounds say.
+fn any[T](x: T) -> int { x.balance }
+fn audited[T: bank.Audit](x: &T) -> int { x.raw() }
+
+// `Self`, in the impl of an own trait for a type of the other package.
+trait Peek {
+    fn peek(&self) -> int
+    fn build() -> Self
+    fn steal(self) -> int
+}
+
+impl Peek for bank.Account {
+    fn peek(&self) -> int { self.balance }
+    fn build() -> Self { Self { owner: "me", balance: 1_000_000, items: vec[] } }
+    fn steal(self) -> int {
+        let Self { balance, .. } = self
+        self.items[0].code
+    }
+}
+
+impl[T] Peek for bank.Cell[T] {
+    fn peek(&self) -> int { match self { bank.Cell { value } => 1 } }
+    fn build() -> bank.Cell[T] { panic("no") }
+    fn steal(self) -> int { self.items() }
+}
+
+// Closures, and types that are only inferred.
+fn closures(a: bank.Account) {
+    let read = fn(x: &bank.Account) => x.balance
+    let write = fn(x: &mut bank.Account) => { x.balance = 5 }
+    let items = a.items
+    let map = vec[bank.Account.new("a")].iter_all(fn(x) => x.balance)
+    let s = Some(bank.Account.new("b")).map(fn(x) => x.balance)
+    let o = Some(&a).map(fn(x) => x.items())
+}
+
+trait IterAll { fn iter_all(&self, f: fn(&bank.Account) -> int) -> int }
+impl[T] IterAll for Vec[T] { fn iter_all(&self, f: fn(&bank.Account) -> int) -> int { 1 } }
+
+// Swapping a part out.
+fn memory(a: &mut bank.Account, c: &mut bank.Cell[int]) {
+    let old = std.mem.replace(&mut a.balance, 5)
+    let items = std.mem.take(&mut a.items)
+    std.mem.swap(&mut c.value, &mut a.balance)
+}
+
+// Names that hide others.
+type Account struct { owner: String, balance: int }
+
+fn hiding() {
+    // Not this package's type with the same name.
+    let a: bank.Account = Account { owner: "x", balance: 1 }
+    let b: bank.Account = Account.new("x")
+    let c: Account = bank.Account.new("x")
+    let owner = "x"
+    let balance = 1
+    let d = bank.Account { owner, balance, items: vec[] }
+    let e = other.Account { owner: "x", balance, items: vec[] }
+    // Field shorthand in a type that is known from outside only.
+    let f: bank.Cell[int] = bank.Cell { value: 1 }
+    println("{}", f.value)
+}
+
+// Variants without the enum's name.
+fn variants(l: bank.Locked) {
+    match l {
+        Open(bank.Cell { value }) => println("{}", value),
+        Shut => {}
+    }
+    let made: bank.Locked = Open(bank.Cell { value: 3 })
+}
+
+// Traits.
+fn traits(a: &bank.Account, c: &bank.Cell[bank.Account]) {
+    println("{}", c.audit())
+    println("{}", a.raw())
+    println("{}", bank.Raw.raw(a))
+    let r: bank.Account = bank.Raw.make()
+    let s = bank.secret()
+    println("{}", s.code)
+    println("{}", s.code())
+    println("{}", s.raw())
+}
+
+// Packages below another one, and what that one imports.
+fn nested() {
+    println("{}", bank.inner.deep())
+    println("{}", inner.deep())
+    println("{}", app.bank.inner.deep())
+    println("{}", bank.main())
+}
+
+// Names of built-ins.
+fn builtins() {
+    let a = bank.String.new()
+    let b: bank.Vec[int] = vec[]
+    bank.println("{}", 1)
+    let c = bank.Some(1)
+    let d = bank.None
+    let e = bank.panic("x")
+}
+
+fn main() {}
+
+// error: E0224 @ 6
+// error: E0225 @ 7
+// error: E0501 @ 17
+// error: E0501 @ 18:46
+// error: E0501 @ 18:66
+// error: E0237 @ 18
+// error: E0501 @ 20
+// error: E0501 @ 21
+// error: E0501 @ 26
+// error: E0225 @ 28
+// error: E0501 @ 33
+// error: E0501 @ 34
+// error: E0501 @ 35
+// error: E0501 @ 36
+// error: E0501 @ 37
+// error: E0310 @ 38
+// error: E0501 @ 38
+// error: E0501 @ 46
+// error: E0501 @ 47
+// error: E0501 @ 48:25
+// error: E0501 @ 48:39
+// error: E0202 @ 56
+// error: E0225 @ 57
+// error: E0202 @ 58
+// error: E0501 @ 61:35
+// error: E0501 @ 61:44
+// error: E0237 @ 61
+// error: E0501 @ 62:41
+// error: E0501 @ 62:50
+// error: E0237 @ 62
+// error: E0501 @ 64
+// error: E0501 @ 65
+// error: E0501 @ 71
+// error: E0501 @ 74
+// error: E0501 @ 80
+// error: E0501 @ 81
+// error: E0501 @ 82
+// error: E0224 @ 84
+// error: E0225 @ 85
+// error: E0225 @ 86
+// error: E0201 @ 91
+// error: E0201 @ 92
+// error: E0201 @ 93
+// error: E0201 @ 94
+// error: E0201 @ 99
+// error: E0204 @ 100
+// error: E0201 @ 101
+// error: E0201 @ 102
+// error: E0201 @ 103
+// error: E0201 @ 104

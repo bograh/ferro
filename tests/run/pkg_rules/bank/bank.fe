@@ -1,0 +1,44 @@
+import app.bank.audit
+
+pub type Account struct {
+    pub owner: String
+    balance: int
+    log: Vec[Entry]
+}
+
+impl Eq for Account {}
+impl Eq for Entry {}
+
+type Entry struct { amount: int }
+
+pub type Kind enum { Checking, Savings }
+
+impl Account {
+    pub fn open(owner: String, balance: int) -> Account {
+        Account { owner, balance, log: vec[Entry { amount: balance }] }
+    }
+    pub fn balance(&self) -> int { self.balance }
+    pub fn deposit(&mut self, amount: int) {
+        self.balance += amount
+        self.log.push(Entry { amount })
+    }
+    fn secret(&self) -> int { 7 }
+}
+
+impl audit.Audit for Account {
+    fn audit(&self) -> int { self.secret() + self.hidden() }
+}
+
+trait Private { fn hidden(&self) -> int { 1 } }
+impl Private for Account {}
+
+type Shy struct { n: int }
+impl audit.Audit for Shy {}
+
+pub fn boxed() -> Box[dyn audit.Audit] { Box.new(Shy { n: 4 }) }
+
+pub fn count(x: &Box[dyn audit.Audit]) -> int { x.audit() * 2 }
+
+pub fn make() -> Account { Account.open("made", 9) }
+
+pub fn with(a: &Account, f: fn(int) -> int) -> int { f(a.balance) }

@@ -1,0 +1,48 @@
+import app.bank.inner
+
+pub type Account struct {
+    pub owner: String
+    balance: int
+    items: Vec[Secret]
+}
+
+type Secret struct { pub code: int }
+
+pub type Cell[T] struct { value: T }
+
+pub type Locked enum { Open(cell: Cell[int]), Shut }
+
+impl Secret {
+    pub fn code(&self) -> int { self.code }
+}
+
+impl Account {
+    pub fn new(owner: String) -> Account {
+        Account { owner, balance: 0, items: vec[Secret { code: 1 }] }
+    }
+    // Public functions give away nothing of a private type.
+    pub fn total(&self) -> int { self.items[0].code() }
+    fn items(self) -> Vec[Secret] { let Account { items, .. } = self; items }
+}
+
+impl[T] Cell[T] {
+    pub fn new(value: T) -> Cell[T] { Cell { value } }
+}
+
+pub trait Audit {
+    fn audit(&self) -> int
+}
+
+trait Raw {
+    fn raw(&self) -> int { 1 }
+    fn make() -> Self
+}
+
+impl Audit for Account { fn audit(&self) -> int { self.raw() } }
+impl Audit for Secret { fn audit(&self) -> int { self.code } }
+impl Raw for Account { fn make() -> Account { Account.new("raw") } }
+impl[T: Audit] Audit for Cell[T] { fn audit(&self) -> int { self.value.audit() } }
+
+pub fn secret() -> Box[dyn Audit] { Box.new(Secret { code: 2 }) }
+
+pub fn inner_too() -> int { inner.deep() }

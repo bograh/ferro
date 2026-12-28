@@ -1,0 +1,115 @@
+// What the rules about private things leave possible.
+import app.bank
+import app.bank.audit as a
+
+trait Mine {
+    // The same names as private and public functions of `bank.Account`.
+    fn secret(&self) -> int { 1000 }
+    fn balance(&self) -> int { -1 }
+    fn hidden(&self) -> int { 2000 }
+}
+impl Mine for bank.Account {}
+
+type Audited struct { n: int }
+impl a.Audit for Audited {}
+
+fn total[T: a.Audit](x: &T) -> int { x.audit() + 1 }
+
+type Wrap struct { account: bank.Account }
+
+impl Wrap {
+    fn get(self) -> bank.Account { let Wrap { account } = self
+        account }
+}
+
+fn main() {
+    // Private fields are printed, compared, copied and moved with the rest.
+    var x = bank.Account.open("ann", 5)
+    let y = x.clone()
+    println("{:?} {}", x, x == y)
+    x.deposit(3)
+    println("{} {}", x == y, x.balance())
+    var z = bank.Account.open("bob", 1)
+    std.mem.swap(&mut x, &mut z)
+    println("{} {}", x.owner, z.owner)
+    x.owner = "carl"
+    x.owner.push('!')
+    match &x {
+        bank.Account { owner, .. } => println("{}", owner),
+    }
+    let bank.Account { owner, .. } = z
+    println("{}", owner)
+
+    // A private method doesn't hide the trait's, a public one does.
+    println("{} {}", x.secret(), Mine.secret(&x))
+    println("{} {}", x.balance(), Mine.balance(&x))
+    println("{}", x.hidden())
+
+    // Methods of traits work without an import of their package.
+    println("{} {}", x.audit(), bank.make().audit())
+    println("{} {}", total(&Audited { n: 1 }), Audited { n: 1 }.audit())
+
+    // A value of a private type can be passed on through a public trait.
+    let hidden = bank.boxed()
+    println("{} {}", hidden.audit(), bank.count(&hidden))
+
+    // References through several packages.
+    let w = Wrap { account: x }
+    println("{} {}", w.account.owner, w.account.balance())
+    println("{}", bank.with(&w.account, fn(n: int) => n + 1))
+    println("{}", w.get().balance())
+    println("{:?}", vec[3, 1, 2].iter_sum())
+
+    // The variants of a known type need no name, whatever else has it.
+    let k: bank.Kind = Checking
+    println("{:?} {}", k, name(Savings))
+
+    // Not a package here.
+    let bank = Wrap { account: bank.make() }
+    println("{}", bank.account.owner)
+    for a in 0..2 {
+        println("{}", a.max(1))
+    }
+}
+
+fn name(k: bank.Kind) -> String {
+    match k {
+        Checking => "c",
+        bank.Kind.Savings => "s",
+    }
+}
+
+trait Sum { fn iter_sum(&self) -> int }
+impl[T: ToInt] Sum for Vec[T] {
+    fn iter_sum(&self) -> int {
+        var n = 0
+        for x in self { n += x.to_int() }
+        n
+    }
+}
+trait ToInt { fn to_int(&self) -> int }
+impl ToInt for int { fn to_int(&self) -> int { *self } }
+
+trait Max { fn max(&self, n: int) -> int }
+impl Max for int { fn max(&self, n: int) -> int { if *self > n { *self } else { n } } }
+
+// expect:
+// Account { owner: "ann", balance: 5, log: [Entry { amount: 5 }] } true
+// false 8
+// bob ann
+// carl!
+// ann
+// 1000 1000
+// 1 -1
+// 2000
+// 8 8
+// 41 40
+// 40 80
+// carl! 1
+// 2
+// 1
+// 6
+// Checking s
+// made
+// 1
+// 1

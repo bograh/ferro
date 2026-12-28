@@ -1022,6 +1022,7 @@ impl Checker<'_> {
             field.is_some_and(|field| !self.can_use_field(ty, field))
         };
         let private: Vec<Ident> = fields.iter().filter(is_private).map(|f| f.name).collect();
+        let types: HashMap<Symbol, Ty> = def.fields().iter().map(|f| (f.sym, f.ty)).collect();
         if private.is_empty() {
             let text = self.t.tcx.adt_name(def);
             let msg = format!("`{text}` has private fields, so it can't be built here");
@@ -1041,7 +1042,9 @@ impl Checker<'_> {
             self.private_field(ty, f);
         }
         for f in fields {
-            self.expr(f.value);
+            // Without it, `vec[]` would be one more error.
+            let ty = types.get(&f.name.sym).copied();
+            self.expr_with(f.value, ty.filter(|ty| !self.t.tcx.has_param(*ty)));
         }
     }
 
