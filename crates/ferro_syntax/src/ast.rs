@@ -32,6 +32,10 @@ pub struct Origin {
 /// so an id is unique in the program.
 #[derive(Debug, Default)]
 pub struct Module {
+    /// The path of each package, such as `app.text`, by its id. Empty for a
+    /// program that only has the root package and no imports.
+    pub packages: Vec<String>,
+    pub imports: Vec<Import>,
     pub items: Vec<Item>,
     /// The origin of each item, by its index in `items`.
     pub origins: Vec<Origin>,
@@ -67,6 +71,56 @@ pub struct Ident {
     pub span: Span,
 }
 
+/// `Name`, or `package.Name` with the name of an import: how types and
+/// traits are written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Path {
+    pub package: Option<Ident>,
+    pub name: Ident,
+}
+
+impl Path {
+    pub fn span(self) -> Span {
+        match self.package {
+            Some(package) => package.span.to(self.name.span),
+            None => self.name.span,
+        }
+    }
+}
+
+impl From<Ident> for Path {
+    fn from(name: Ident) -> Path {
+        Path {
+            package: None,
+            name,
+        }
+    }
+}
+
+/// `import a.b.c` or `import a.b.c as t`
+#[derive(Debug)]
+pub struct Import {
+    /// Never empty.
+    pub path: Vec<Ident>,
+    pub alias: Option<Ident>,
+    pub origin: Origin,
+    /// The package at `path`. The parser doesn't look for it: whoever reads
+    /// the files fills this in. `None` if there is no such package, which
+    /// has been reported then.
+    pub target: Option<PackageId>,
+    /// Set after an error in the path, which isn't worth looking for.
+    pub incomplete: bool,
+    pub span: Span,
+}
+
+impl Import {
+    /// The name that the file uses for the package.
+    pub fn name(&self) -> Ident {
+        let last = self.path.last().expect("a path has a part");
+        self.alias.unwrap_or(*last)
+    }
+}
+
 #[derive(Debug)]
 pub enum Item {
     Fn(FnDecl),
@@ -81,12 +135,14 @@ pub enum Item {
 #[derive(Debug)]
 pub struct GenericParam {
     pub name: Ident,
-    pub bounds: Vec<Ident>,
+    pub bounds: Vec<Path>,
 }
 
 /// `type Name[T] enum { A, B(x: T, ...) ... }`
 #[derive(Debug)]
 pub struct EnumDecl {
+    /// Marked `pub`.
+    pub public: bool,
     pub name: Ident,
     pub generics: Vec<GenericParam>,
     pub variants: Vec<VariantDecl>,
@@ -103,6 +159,8 @@ pub struct VariantDecl {
 /// `trait Name { fn ... }`
 #[derive(Debug)]
 pub struct TraitDecl {
+    /// Marked `pub`.
+    pub public: bool,
     pub name: Ident,
     /// A function without a body is one that every impl must have.
     pub fns: Vec<FnDecl>,
@@ -118,7 +176,7 @@ pub struct TraitDecl {
 pub struct ImplDecl {
     pub generics: Vec<GenericParam>,
     /// The trait before `for`.
-    pub trait_name: Option<Ident>,
+    pub trait_name: Option<Path>,
     /// Any type after `for`. Without a trait, always `Named` or `Generic`,
     /// and never `Self`.
     pub ty: TypeExpr,
@@ -131,6 +189,8 @@ pub struct ImplDecl {
 /// `type Name[T] struct { field: Type ... }`
 #[derive(Debug)]
 pub struct StructDecl {
+    /// Marked `pub`.
+    pub public: bool,
     pub name: Ident,
     pub generics: Vec<GenericParam>,
     pub fields: Vec<FieldDecl>,
@@ -139,12 +199,18 @@ pub struct StructDecl {
 
 #[derive(Debug)]
 pub struct FieldDecl {
+    /// Marked `pub`. Never set for the field of a variant, which is as
+    /// public as its enum.
+    pub public: bool,
     pub name: Ident,
     pub ty: TypeExpr,
 }
 
 #[derive(Debug)]
 pub struct FnDecl {
+    /// Marked `pub`. Never set for the function of a trait or of its impl,
+    /// which is as public as the trait.
+    pub public: bool,
     pub name: Ident,
     /// The function's own parameters, without those of its `impl`.
     pub generics: Vec<GenericParam>,
@@ -187,14 +253,14 @@ pub struct TypeExpr {
 
 #[derive(Clone, Debug)]
 pub enum TypeExprKind {
-    Named(Symbol),
+    Named(Path),
     Unit,
     /// `(A, B)`; `(A,)` is a one-element tuple.
     Tuple(Vec<TypeExpr>),
     /// `&T` (`false`) or `&mut T` (`true`).
     Ref(bool, Box<TypeExpr>),
     /// `Name[A, B]`: a type with type arguments, such as `Box[Node]`.
-    Generic(Ident, Vec<TypeExpr>),
+    Generic(Path, Vec<TypeExpr>),
     /// `fn(A) -> B`, or `mut fn(A) -> B` (`mutable`): a function. `&fn(A)`
     /// and `&mut fn(A)` are a `Ref` of one that isn't `mutable`.
     Fn {
@@ -203,7 +269,7 @@ pub enum TypeExprKind {
         ret: Option<Box<TypeExpr>>,
     },
     /// `dyn Trait`
-    Dyn(Ident),
+    Dyn(Path),
 }
 
 #[derive(Debug)]
@@ -253,17 +319,17 @@ pub enum PatKind {
     /// `lo..=hi`, inclusive at both ends.
     Range(PatLit, PatLit),
     /// `V(p, ...)`, `E.V(p, ...)` or `E.V` (`args` is `None` without
-    /// parentheses). A bare `V` parses as a `Binding`; the type checker
+    /// parentheses). `E` may have a package, as in `t.E.V`. A bare `V` parses as a `Binding`; the type checker
     /// decides whether it names a unit variant.
     Variant {
-        enum_name: Option<Ident>,
+        enum_name: Option<Path>,
         name: Ident,
         args: Option<Vec<PatId>>,
     },
     /// `Name { f: p, g, .. }`; the shorthand `g` is stored as `g: g`.
     /// `rest` is true when `..` ends the field list.
     Struct {
-        name: Ident,
+        name: Path,
         fields: Vec<FieldPat>,
         rest: bool,
     },
@@ -325,7 +391,8 @@ pub enum ExprKind {
     Tuple(Vec<ExprId>),
     /// `Name { field: value, other }`; the shorthand `other` is stored as
     /// `other: other` (a `Name` expression). The first part is what stands
-    /// before the `{`: a `Name`, or `Name[int]` as an `Index` or `TypeArgs`.
+    /// before the `{`: a `Name`, a `Field` for `package.Name`, or either with
+    /// type arguments, as in `Name[int]`, as an `Index` or `TypeArgs`.
     StructLit(ExprId, Vec<FieldInit>),
     /// `base.0`; the span is that of the index.
     TupleField(ExprId, u32, Span),
