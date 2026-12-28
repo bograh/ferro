@@ -20,6 +20,7 @@ mod pat;
 mod rc;
 mod string;
 mod tables;
+mod test_fns;
 mod trait_call;
 mod traits;
 mod ty;
@@ -32,6 +33,7 @@ pub use tables::{
     FnInfo, FnSig, FnSource, LocalId, LocalInfo, MethodRes, RcFn, Res, StringMethod, Tables,
     TraitItem, VecFn, VecMethod,
 };
+pub use test_fns::find_tests;
 pub use traits::{
     Bound, ImplDef, ImplId, ImplSource, Missing, Op, OpImpl, TraitDef, TraitId, TraitMethod, TyCtor,
 };
