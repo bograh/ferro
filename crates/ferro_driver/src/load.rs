@@ -13,22 +13,11 @@ use ferro_syntax::Interner;
 use ferro_syntax::ast::{Import, Item, Module, PackageId};
 use ferro_syntax::token::TokenKind;
 
-use crate::program::{Program, lossy};
+use crate::program::{Program, is_test_file, lossy};
 use crate::{on_compiler_stack, set_stage};
 
 /// The name of the file at the root of a module.
 const MOD_FILE: &str = "ferro.mod";
-
-/// Which packages of a module are the program.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct LoadOptions {
-    /// Every package of the module that the path is in, and not only the one
-    /// at the path.
-    pub all: bool,
-    /// Also the files of tests, whose names end in `_test.fe`, in the
-    /// packages that are asked for. Those that are only imported go without.
-    pub tests: bool,
-}
 
 /// The syntax tree of a program.
 #[derive(Debug)]
@@ -43,15 +32,63 @@ pub(crate) struct Parsed {
 impl Program {
     /// The program that the file or directory `path` holds, with everything
     /// it imports. All `.fe` files directly in a directory are one package,
-    /// apart from tests. The error is a message for the user; what is wrong
-    /// with an import is reported by `check`.
+    /// apart from tests, whose names end in `_test.fe`. The error is a
+    /// message for the user; what is wrong with an import is reported by
+    /// `check`.
     pub fn load(path: &Path) -> Result<Program, String> {
-        Program::load_with(path, LoadOptions::default())
+        on_compiler_stack(|| {
+            let mut loader = Loader::new(path)?;
+            match path.is_dir() {
+                true => loader.add_directory(path, false)?,
+                false => loader.add_single_file(path)?,
+            }
+            loader.finish()
+        })
     }
 
-    pub fn load_with(path: &Path, options: LoadOptions) -> Result<Program, String> {
-        on_compiler_stack(|| load(path, options))
+    /// The package in the directory `dir` with its tests, to run them. The
+    /// packages that it imports go without theirs.
+    pub fn load_tests(dir: &Path) -> Result<Program, String> {
+        on_compiler_stack(|| {
+            let mut loader = Loader::new(dir)?;
+            loader.add_directory(dir, true)?;
+            loader.program.testing = true;
+            loader.finish()
+        })
     }
+
+    /// Every package of the module that `path` is in, to check them. They
+    /// don't make one program, so it can't be compiled.
+    pub fn load_all(path: &Path) -> Result<Program, String> {
+        on_compiler_stack(|| {
+            let mut loader = Loader::new(path)?;
+            loader.add_module(path)?;
+            loader.finish()
+        })
+    }
+}
+
+/// The directory and the path of each package of the module that `path` is
+/// in, also of those that only have tests. `None` if it isn't in a module.
+pub fn module_packages(path: &Path) -> Result<Option<Vec<(PathBuf, String)>>, String> {
+    let Some(root) = Loader::new(path)?.root else {
+        return Ok(None);
+    };
+    let mut packages = vec![];
+    for dir in package_dirs(&root.dir)? {
+        let (names, _) = package_files(&dir, true)?;
+        if !names.is_empty() {
+            let path = root.path_of(&dir);
+            packages.push((dir, path));
+        }
+    }
+    Ok(Some(packages))
+}
+
+/// What the package in the directory `dir` is called: its path, or outside of
+/// a module the name of the directory.
+pub fn package_name(dir: &Path) -> Result<String, String> {
+    Ok(Loader::new(dir)?.package_name(dir))
 }
 
 /// The syntax tree of `program`, with its imports pointing to its packages.
@@ -221,7 +258,7 @@ fn package_files(dir: &Path, tests: bool) -> Result<(Vec<String>, bool), String>
         if !name.ends_with(".fe") || name.starts_with('.') || entry.path().is_dir() {
             continue;
         }
-        if name.ends_with("_test.fe") && !tests {
+        if is_test_file(&name) && !tests {
             left_out = true;
         } else {
             names.push(name);
@@ -268,56 +305,12 @@ fn dir_name(dir: &Path) -> String {
 
 // ----- loading -----------------------------------------------------------
 
-fn load(path: &Path, options: LoadOptions) -> Result<Program, String> {
-    let is_dir = path.is_dir();
-    let dir = if is_dir {
-        Some(path)
-    } else {
-        path.parent().map(|dir| {
-            if dir == Path::new("") {
-                Path::new(".")
-            } else {
-                dir
-            }
-        })
-    };
-    // A path that can't be read is reported when its files are.
-    let absolute = dir.and_then(|dir| std::fs::canonicalize(dir).ok());
-    let root = match &absolute {
-        Some(dir) => ModuleRoot::above(dir)?,
-        None => None,
-    };
-    let mut loader = Loader {
-        program: Program::new(""),
-        parser: Parser::default(),
-        root,
-        size: 0,
-        found: HashMap::new(),
-    };
-    if options.all {
-        loader.add_all(path, options.tests)?;
-    } else if is_dir {
-        let dir = absolute.as_deref().unwrap_or(path);
-        loader.add_root_package(path, dir, options.tests)?;
-    } else {
-        loader.add_single_file(path, absolute.as_deref())?;
-    }
-    loader.follow_imports()?;
-    loader.report_circles();
-    let Loader {
-        mut program,
-        parser,
-        ..
-    } = loader;
-    let parsed = parser.finish(&program);
-    program.parsed = Some(parsed).into();
-    Ok(program)
-}
-
 struct Loader {
     program: Program,
     parser: Parser,
     root: Option<ModuleRoot>,
+    /// The directory of the path that is loaded, as an absolute path.
+    dir: Option<PathBuf>,
     /// The size of all files so far.
     size: u64,
     /// The packages that were asked for or imported, by their paths, or why
@@ -351,45 +344,53 @@ impl Problem {
 }
 
 impl Loader {
-    // ----- what is asked for ---------------------------------------------
-
-    /// Every package of the module. They are checked, but don't make one
-    /// program.
-    fn add_all(&mut self, path: &Path, tests: bool) -> Result<(), String> {
-        let Some(root) = &self.root else {
-            return Err(format!(
-                "`{}` isn't in a module: there is no `{MOD_FILE}` in its directory or above",
-                path.display()
-            ));
+    /// Finds the module that `path` is in.
+    fn new(path: &Path) -> Result<Loader, String> {
+        let dir = match path.is_dir() {
+            true => Some(path),
+            false => path.parent().map(|dir| match dir.as_os_str().is_empty() {
+                true => Path::new("."),
+                false => dir,
+            }),
         };
-        let (dir, name) = (root.dir.clone(), root.name.clone());
-        self.program = Program {
-            needs_main: false,
-            ..Program::new(name)
+        // A path that can't be read is reported when its files are.
+        let dir = dir.and_then(|dir| std::fs::canonicalize(dir).ok());
+        let root = match &dir {
+            Some(dir) => ModuleRoot::above(dir)?,
+            None => None,
         };
-        for dir in package_dirs(&dir)? {
-            let (names, _) = package_files(&dir, tests)?;
-            if !names.is_empty() {
-                self.add_package(&dir, names)?;
-            }
-        }
-        if self.program.packages.is_empty() {
-            return Err(format!("no `.fe` files in the module `{}`", dir.display()));
-        }
-        Ok(())
+        Ok(Loader {
+            program: Program::new(""),
+            parser: Parser::default(),
+            root,
+            dir,
+            size: 0,
+            found: HashMap::new(),
+        })
     }
 
-    /// The package in the directory `path`, which is `dir` as an absolute
-    /// path.
-    fn add_root_package(&mut self, path: &Path, dir: &Path, tests: bool) -> Result<(), String> {
-        let name = match &self.root {
-            Some(root) if root.dir == dir => root.name.clone(),
+    /// What the package in the directory `path`, which this loads, is called.
+    fn package_name(&self, path: &Path) -> String {
+        match (&self.root, &self.dir) {
+            (Some(root), Some(dir)) => root.path_of(dir),
             _ => dir_name(path),
-        };
-        self.program = Program {
-            needs_main: false,
-            ..Program::new(name)
-        };
+        }
+    }
+
+    /// The program, once its own packages have been added.
+    fn finish(mut self) -> Result<Program, String> {
+        self.follow_imports()?;
+        self.report_main();
+        self.report_circles();
+        let parsed = self.parser.finish(&self.program);
+        self.program.parsed = Some(parsed).into();
+        Ok(self.program)
+    }
+
+    // ----- what is asked for ---------------------------------------------
+
+    /// The package in the directory `path`.
+    fn add_directory(&mut self, path: &Path, tests: bool) -> Result<(), String> {
         let (names, left_out) = package_files(path, tests)?;
         if names.is_empty() {
             let but = match left_out {
@@ -398,9 +399,18 @@ impl Loader {
             };
             return Err(format!("no `.fe` files in `{}`{but}", path.display()));
         }
-        match self.root {
-            Some(_) => self.add_package(dir, names)?,
-            None => {
+        let output = match (&self.root, &self.dir) {
+            (Some(root), Some(dir)) if root.dir == *dir => root.name.clone(),
+            _ => dir_name(path),
+        };
+        self.program = Program {
+            output,
+            needs_main: false,
+            ..Program::new(self.package_name(path))
+        };
+        match (&self.root, &self.dir) {
+            (Some(_), Some(dir)) => self.add_package(&dir.clone(), names)?,
+            _ => {
                 let files = names.into_iter().map(|name| (path.join(&name), name));
                 self.add_files(String::new(), files.collect())?
             }
@@ -408,11 +418,11 @@ impl Loader {
         Ok(())
     }
 
-    /// One file as a program of its own. `dir` is where it is. In a module,
-    /// it can import the packages of that.
-    fn add_single_file(&mut self, path: &Path, dir: Option<&Path>) -> Result<(), String> {
+    /// One file as a program of its own. In a module, it can import the
+    /// packages of that.
+    fn add_single_file(&mut self, path: &Path) -> Result<(), String> {
         let name = lossy(path.file_name());
-        let shown = match (&self.root, dir) {
+        let shown = match (&self.root, &self.dir) {
             (Some(root), Some(dir)) => {
                 let mut parts = root.parts_to(dir);
                 parts.push(name.clone());
@@ -422,6 +432,34 @@ impl Loader {
         };
         self.program = Program::of_file(&name);
         self.add_files(String::new(), vec![(path.to_path_buf(), shown)])?;
+        Ok(())
+    }
+
+    /// Every package of the module that `path` is in.
+    fn add_module(&mut self, path: &Path) -> Result<(), String> {
+        let Some(root) = &self.root else {
+            return Err(format!(
+                "`{}` isn't in a module: there is no `{MOD_FILE}` in its directory or above",
+                path.display()
+            ));
+        };
+        let root_dir = root.dir.clone();
+        self.program = Program {
+            needs_main: false,
+            ..Program::new(root.name.clone())
+        };
+        for dir in package_dirs(&root_dir)? {
+            let (names, _) = package_files(&dir, false)?;
+            if !names.is_empty() {
+                self.add_package(&dir, names)?;
+            }
+        }
+        if self.program.packages.is_empty() {
+            return Err(format!(
+                "no `.fe` files in the module `{}`",
+                root_dir.display()
+            ));
+        }
         Ok(())
     }
 
@@ -499,7 +537,6 @@ impl Loader {
             };
             self.parser.module.imports[next - 1].target = target;
         }
-        self.report_main();
         Ok(())
     }
 

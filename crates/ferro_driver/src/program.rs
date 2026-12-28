@@ -23,6 +23,8 @@ pub struct Program {
     /// Whether `check` reports that there is no `main`. A file is checked as
     /// a program of its own, but a directory can be a package for others.
     pub needs_main: bool,
+    /// Whether it is compiled to run its tests, instead of `main`.
+    pub testing: bool,
     /// What is wrong with the imports: E0502 and E0503.
     pub(crate) import_errors: Vec<Diagnostic>,
     /// The syntax tree, which loading the program made to find the imports.
@@ -58,6 +60,7 @@ impl Program {
             sources: SourceMap::new(),
             packages: vec![],
             needs_main: true,
+            testing: false,
             import_errors: vec![],
             parsed: Mutex::new(None),
         }
@@ -97,4 +100,9 @@ pub(crate) fn lossy(name: Option<&std::ffi::OsStr>) -> String {
         Some(name) => name.to_string_lossy().into_owned(),
         None => "out".to_string(),
     }
+}
+
+/// Whether a file with this name is for `ferro test` only.
+pub(crate) fn is_test_file(name: &str) -> bool {
+    name.ends_with("_test.fe")
 }

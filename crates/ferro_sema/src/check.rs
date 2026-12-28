@@ -961,7 +961,12 @@ impl Checker<'_> {
                     .hint("add `fn main() { ... }`"),
             );
         }
-        for id in mains.into_iter().flatten() {
+        for (p, id) in mains.into_iter().enumerate() {
+            // Without a path, no module says that it is a program too.
+            let named = self.m.packages.get(p).is_some_and(|path| !path.is_empty());
+            let Some(id) = id.filter(|_| p == PackageId::ROOT.0 as usize || named) else {
+                continue;
+            };
             let info = &self.t.fns[id.0 as usize];
             let span = info.span;
             if !info.generics.is_empty() {

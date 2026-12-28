@@ -765,6 +765,8 @@ pub struct Tables {
     /// What is known about each closure, by the literal.
     pub closures: HashMap<ExprId, ClosureInfo>,
     pub main_fn: Option<FnId>,
+    /// The tests, for `ferro test`: see `find_tests`.
+    pub tests: Vec<FnId>,
 }
 
 impl Tables {

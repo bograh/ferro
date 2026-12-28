@@ -546,6 +546,9 @@ pub struct FirModule {
     /// Index of `main` in `fns`. `None` if the program has none, which can
     /// be checked but not compiled.
     pub main: Option<usize>,
+    /// The functions that are tests. If there are any, the executable runs
+    /// one of them instead of `main`.
+    pub tests: Vec<usize>,
     /// Every type the program uses; `Ty` ids in the FIR index into it.
     pub tcx: TyCtx,
     /// Every operation on a type that the C generator needs code for,

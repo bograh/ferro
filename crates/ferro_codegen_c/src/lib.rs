@@ -64,12 +64,29 @@ pub fn generate(m: &FirModule, sources: &SourceMap, opts: &CodegenOptions) -> St
         .emit();
         lines.reset(&mut out);
     }
-    let _ = writeln!(
-        out,
-        "int main(void) {{\n    {}();\n    return 0;\n}}",
-        m.fns[m.main.expect("a program with a `main`")].symbol
-    );
+    emit_main(m, &mut out);
     out
+}
+
+/// The C `main`. It calls the program's `main`, or the test whose number in
+/// `m.tests` is its argument.
+fn emit_main(m: &FirModule, out: &mut String) {
+    let start = m.main.filter(|_| m.tests.is_empty());
+    if let Some(main) = start {
+        let symbol = &m.fns[main].symbol;
+        let _ = writeln!(out, "int main(void) {{\n    {symbol}();\n    return 0;\n}}");
+        return;
+    }
+    out.push_str("#include <stdlib.h>\n");
+    out.push_str("int main(int argc, char **argv) {\n");
+    // Its output goes to a pipe. A test that crashes would lose what is
+    // still in the buffer, the lines that help most.
+    out.push_str("    setvbuf(stdout, NULL, _IOLBF, BUFSIZ);\n");
+    out.push_str("    switch (argc == 2 ? atoi(argv[1]) : -1) {\n");
+    for (i, &test) in m.tests.iter().enumerate() {
+        let _ = writeln!(out, "    case {i}: {}(); return 0;", m.fns[test].symbol);
+    }
+    out.push_str("    default: return 2;\n    }\n}\n");
 }
 
 /// Writes the `#line` directives that leave function bodies. Code with no

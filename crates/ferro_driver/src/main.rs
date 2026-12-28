@@ -6,19 +6,23 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use ferro_diag::{Diagnostic, Severity, SourceMap};
-use ferro_driver::{BuildError, BuildOptions, LoadOptions, Program, Timings};
+use ferro_driver::{BuildError, BuildOptions, Program, Timings, interrupt};
+
+mod test;
 
 const USAGE: &str = "\
 usage: ferro <command> [path] [options]
 
 The path is a `.fe` file, or a directory whose `.fe` files are one package.
-Without one, it is the current directory. The packages that it imports are
+Without one, it is the current directory; for `test`, it is every package of
+the module. The packages that it imports are
 found from the `ferro.mod` in its directory or above.
 
 commands:
   run      compile and run the program
   build    compile to an executable
   check    report errors without compiling
+  test     run the tests in the `_test.fe` files
 
 options:
   --timings      print time spent in each compiler stage
@@ -27,11 +31,17 @@ options:
 option for `check`:
   --all          check every package of the module
 
-options for `run` and `build`:
+options for `run`, `build` and `test`:
   --release      optimize (-O2) and wrap on integer overflow
-  --emit=c       also write the generated C to <name>.c
   --cc=<path>    C compiler to use (default: $CC, tcc, cc)
+
+options for `run` and `build`:
+  --emit=c       also write the generated C to <name>.c
   -o <path>      output path, only for `build` (default: <name>)
+
+options for `test`:
+  --filter <text>  only run tests with <text> in their names
+  --jobs <n>       run at most <n> tests at once (default: one per core)
 
 ferro --help     print this help
 ferro --version  print the version
@@ -46,7 +56,8 @@ enum Request {
 
 struct Args {
     command: String,
-    path: PathBuf,
+    /// `None` is the current directory, or for `test` the whole module.
+    path: Option<PathBuf>,
     all: bool,
     release: bool,
     emit_c: bool,
@@ -54,12 +65,30 @@ struct Args {
     cc: Option<String>,
     out: Option<PathBuf>,
     color: ColorChoice,
+    /// Only run tests whose names contain this.
+    filter: Option<String>,
+    /// How many tests may run at once.
+    jobs: Option<usize>,
+}
+
+impl Args {
+    fn path(&self) -> &Path {
+        self.path.as_deref().unwrap_or(Path::new("."))
+    }
+
+    fn build_options(&self) -> BuildOptions {
+        BuildOptions {
+            release: self.release,
+            sanitize: false,
+            cc: self.cc.clone(),
+        }
+    }
 }
 
 /// When to colour diagnostics, from `--color`.
 #[derive(Clone, Copy)]
 enum ColorChoice {
-    /// Colour when stderr is a terminal and `NO_COLOR` is unset or empty.
+    /// Colour when the output is a terminal and `NO_COLOR` is unset or empty.
     Auto,
     Always,
     Never,
@@ -77,20 +106,20 @@ impl ColorChoice {
         }
     }
 
-    /// Whether to colour what we print to stderr.
-    fn enabled(self) -> bool {
+    /// Whether to colour what we print to `output`, stdout or stderr.
+    fn enabled(self, output: &impl IsTerminal) -> bool {
         match self {
             ColorChoice::Always => true,
             ColorChoice::Never => false,
             ColorChoice::Auto => auto_color(
-                std::io::stderr().is_terminal(),
+                output.is_terminal(),
                 std::env::var_os("NO_COLOR").as_deref(),
             ),
         }
     }
 }
 
-/// What `--color=auto` does, given whether stderr is a terminal and the
+/// What `--color=auto` does, given whether the output is a terminal and the
 /// value of `NO_COLOR`.
 fn auto_color(is_tty: bool, no_color: Option<&OsStr>) -> bool {
     is_tty && no_color.is_none_or(|v| v.is_empty())
@@ -100,7 +129,7 @@ fn parse_args() -> Result<Request, String> {
     let mut it = std::env::args().skip(1);
     let command = it.next().ok_or("missing command")?;
     match command.as_str() {
-        "run" | "build" | "check" => {}
+        "run" | "build" | "check" | "test" => {}
         "help" | "--help" | "-h" => return Ok(Request::Help),
         "--version" | "-V" => return Ok(Request::Version),
         _ => return Err(format!("unknown command `{command}`")),
@@ -110,14 +139,19 @@ fn parse_args() -> Result<Request, String> {
         true => Ok(()),
         false => {
             let commands: Vec<String> = commands.iter().map(|c| format!("`{c}`")).collect();
-            let commands = commands.join(" and ");
+            let commands = match commands.split_last() {
+                Some((last, rest)) if !rest.is_empty() => {
+                    format!("{} and {last}", rest.join(", "))
+                }
+                _ => commands.concat(),
+            };
             Err(format!("`{option}` only applies to {commands}"))
         }
     };
-    let compiling = ["run", "build"];
+    let compiling = ["run", "build", "test"];
     let mut args = Args {
         command: command.clone(),
-        path: PathBuf::from("."),
+        path: None,
         all: false,
         release: false,
         emit_c: false,
@@ -125,6 +159,8 @@ fn parse_args() -> Result<Request, String> {
         cc: None,
         out: None,
         color: ColorChoice::Auto,
+        filter: None,
+        jobs: None,
     };
     let mut path = None;
     while let Some(a) = it.next() {
@@ -139,7 +175,7 @@ fn parse_args() -> Result<Request, String> {
                 args.release = true;
             }
             "--emit=c" => {
-                only_for("--emit=c", &compiling)?;
+                only_for("--emit=c", &["run", "build"])?;
                 args.emit_c = true;
             }
             "--timings" => args.timings = true,
@@ -147,6 +183,16 @@ fn parse_args() -> Result<Request, String> {
                 only_for("-o", &["build"])?;
                 let path = it.next().filter(|p| !p.is_empty());
                 args.out = Some(path.ok_or("`-o` needs a path")?.into());
+            }
+            "--filter" => {
+                only_for("--filter", &["test"])?;
+                args.filter = Some(it.next().ok_or("`--filter` needs a text")?);
+            }
+            "--jobs" => {
+                only_for("--jobs", &["test"])?;
+                let jobs = it.next().and_then(|n| n.parse().ok());
+                let jobs = jobs.filter(|&n| n > 0);
+                args.jobs = Some(jobs.ok_or("`--jobs` needs a number, 1 or more")?);
             }
             _ if a.starts_with("--cc=") => {
                 only_for("--cc", &compiling)?;
@@ -161,13 +207,19 @@ fn parse_args() -> Result<Request, String> {
         }
     }
     if let Some(path) = path {
+        if command == "test" && path.is_file() {
+            return Err(format!(
+                "`{}` is a file (`test` takes the directory of a package)",
+                path.display()
+            ));
+        }
         if path.exists() && !path.is_dir() && path.extension().is_none_or(|e| e != "fe") {
             return Err(format!(
                 "`{}` is not a Ferro source file (expected a `.fe` extension)",
                 path.display()
             ));
         }
-        args.path = path;
+        args.path = Some(path);
     }
     Ok(Request::Compile(args))
 }
@@ -206,11 +258,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let options = LoadOptions {
-        all: args.all,
-        ..LoadOptions::default()
+    if args.command == "test" {
+        return test::test(&args);
+    }
+    let path = args.path();
+    let program = match args.all {
+        true => Program::load_all(path),
+        false => Program::load(path),
     };
-    let program = match Program::load_with(&args.path, options) {
+    let program = match program {
         Ok(program) => program,
         Err(e) => {
             eprintln!("error: {e}");
@@ -226,14 +282,14 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &Args, program: &Program, timings: &mut Timings) -> ExitCode {
-    let color = args.color.enabled();
+    let color = args.color.enabled(&std::io::stderr());
     if args.command == "check" {
         return match ferro_driver::check(program, timings) {
             Ok(fe) => {
                 warn(&fe.warnings, program, color);
                 ExitCode::SUCCESS
             }
-            Err(diags) => report(&diags, program, color),
+            Err(diags) => report(&diags, error_count(&diags), program, color),
         };
     }
     let (out, temp) = if args.command == "build" {
@@ -272,18 +328,29 @@ fn run(args: &Args, program: &Program, timings: &mut Timings) -> ExitCode {
                 ExitCode::SUCCESS
             }
         }
-        Err(BuildError::Compile(diags)) => report(&diags, program, color),
-        Err(BuildError::Io(e)) => {
+        Err(e) => build_failed(e, program, color),
+    };
+    if let Some(dir) = temp {
+        interrupt::remove_dir(&dir);
+    }
+    code
+}
+
+/// Prints why `program` couldn't be built to stderr.
+fn build_failed(error: BuildError, program: &Program, color: bool) -> ExitCode {
+    match error {
+        BuildError::Compile(diags) => report(&diags, error_count(&diags), program, color),
+        BuildError::Io(e) => {
             eprintln!("error: {e}");
             ExitCode::from(1)
         }
-        Err(BuildError::CcFailed { cc, stderr }) => {
-            let stderr = match stderr.trim() {
+        BuildError::CcFailed { cc, output } => {
+            let output = match output.trim() {
                 "" => "(the C compiler printed nothing)",
                 text => text,
             };
             eprintln!(
-                "internal compiler error in cc: the generated C failed to compile with `{cc}`\n{stderr}"
+                "internal compiler error in cc: the generated C failed to compile with `{cc}`\n{output}"
             );
             eprintln!(
                 "note: if `--cc` or `$CC` names an unusual C compiler, that may be the cause; \
@@ -291,11 +358,7 @@ fn run(args: &Args, program: &Program, timings: &mut Timings) -> ExitCode {
             );
             ExitCode::from(101)
         }
-    };
-    if let Some(dir) = temp {
-        let _ = std::fs::remove_dir_all(dir);
     }
-    code
 }
 
 /// Compiles `program` to the executable `out`, and to C if `--emit=c` asks
@@ -306,11 +369,6 @@ fn build(
     out: &Path,
     timings: &mut Timings,
 ) -> Result<Vec<Diagnostic>, BuildError> {
-    let opts = BuildOptions {
-        release: args.release,
-        sanitize: false,
-        cc: args.cc.clone(),
-    };
     let compiled = ferro_driver::compile_to_c(program, args.release, timings);
     let compiled = compiled.map_err(BuildError::Compile)?;
     if args.emit_c {
@@ -318,7 +376,7 @@ fn build(
         std::fs::write(&path, &compiled.c)
             .map_err(|e| BuildError::Io(format!("cannot write `{path}`: {e}")))?;
     }
-    ferro_driver::build_c(&compiled.c, out, &opts, timings)?;
+    ferro_driver::build_c(&compiled.c, out, &args.build_options(), timings)?;
     Ok(compiled.warnings)
 }
 
@@ -360,13 +418,15 @@ fn warn(warnings: &[Diagnostic], program: &Program, color: bool) {
     );
 }
 
-/// Prints a failed compile's diagnostics and summary line to stderr.
-fn report(diags: &[Diagnostic], program: &Program, color: bool) -> ExitCode {
+fn error_count(diags: &[Diagnostic]) -> usize {
+    let errors = diags.iter().filter(|d| d.severity == Severity::Error);
+    errors.count()
+}
+
+/// Prints a failed compile's diagnostics and summary line, which says that
+/// there were `n` errors, to stderr.
+fn report(diags: &[Diagnostic], n: usize, program: &Program, color: bool) -> ExitCode {
     eprint!("{}", render(diags, &program.sources, color));
-    let n = diags
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .count();
     let error = if color {
         "\x1b[1;31merror\x1b[0m"
     } else {

@@ -14,10 +14,11 @@ use ferro_sema::Tables;
 use ferro_syntax::Interner;
 use ferro_syntax::ast::Module;
 
+pub mod interrupt;
 mod load;
 mod program;
 
-pub use load::LoadOptions;
+pub use load::{module_packages, package_name};
 pub use program::Program;
 
 thread_local! {
@@ -125,7 +126,12 @@ fn check_here(
     // A parse error may have dropped `main`; don't pile "no `main`" on top.
     let require_main = needs_main && !diags.has_errors();
     let tables = stage("typecheck", timings, || {
-        ferro_sema::check_with(&module, &interner, &mut diags, require_main)
+        let mut tables = ferro_sema::check_with(&module, &interner, &mut diags, require_main);
+        if program.testing {
+            let is_test_file = |f| program::is_test_file(&program.sources.file(f).name);
+            ferro_sema::find_tests(&module, &interner, is_test_file, &mut tables, &mut diags);
+        }
+        tables
     });
     if diags.has_errors() {
         return Err(diags.into_vec());
@@ -161,6 +167,9 @@ fn check_here(
 pub struct Compiled {
     pub c: String,
     pub warnings: Vec<Diagnostic>,
+    /// The names of the tests, for a program that is `testing`. The
+    /// executable runs the one whose index is its argument.
+    pub tests: Vec<String>,
 }
 
 /// Run the whole pipeline up to C source.
@@ -169,7 +178,12 @@ pub fn compile_to_c(
     release: bool,
     timings: &mut Timings,
 ) -> Result<Compiled, Vec<Diagnostic>> {
-    let fe = on_compiler_stack(|| check_here(program, true, timings))?;
+    let fe = on_compiler_stack(|| check_here(program, !program.testing, timings))?;
+    let tests = fe.tables.tests.iter().map(|&test| {
+        let name = fe.tables.fn_info(test).name;
+        fe.interner.get(name).to_string()
+    });
+    let tests = tests.collect();
     let generic = fe.fir.has_generics();
     validate(&fe.fir, timings);
     let fir = stage("specialize", timings, || {
@@ -196,6 +210,7 @@ pub fn compile_to_c(
     Ok(Compiled {
         c,
         warnings: fe.warnings,
+        tests,
     })
 }
 
@@ -250,9 +265,9 @@ pub enum BuildError {
     /// The output can't be written, the C compiler could not be started
     /// or the build directory failed: a problem with the environment.
     Io(String),
-    /// The C compiler `cc` rejected our output, printing `stderr`: a
+    /// The C compiler `cc` rejected our output, printing `output`: a
     /// compiler bug, unless `cc` is an unusual compiler.
-    CcFailed { cc: String, stderr: String },
+    CcFailed { cc: String, output: String },
 }
 
 fn on_path(program: &str) -> bool {
@@ -282,7 +297,7 @@ pub fn temp_dir(prefix: &str) -> std::io::Result<PathBuf> {
     if dir.exists() {
         std::fs::remove_dir_all(&dir)?;
     }
-    std::fs::create_dir_all(&dir)?;
+    interrupt::create_dir(&dir)?;
     Ok(dir)
 }
 
@@ -369,7 +384,7 @@ pub fn build_executable(
     opts: &BuildOptions,
     timings: &mut Timings,
 ) -> Result<Vec<Diagnostic>, BuildError> {
-    let Compiled { c, warnings } =
+    let Compiled { c, warnings, .. } =
         compile_to_c(program, opts.release, timings).map_err(BuildError::Compile)?;
     build_c(&c, out, opts, timings)?;
     Ok(warnings)
@@ -414,15 +429,17 @@ pub fn build_c(
         .arg(absolute_out)
         .arg("main.c")
         .arg(ferro_runtime::SOURCE_NAME)
-        .arg("-lm");
-    let result = stage("cc", timings, || cmd.output());
-    let _ = std::fs::remove_dir_all(&dir);
-    let output =
+        .arg("-lm")
+        // For its own temporary files, which it leaves behind when killed.
+        .env("TMPDIR", std::path::absolute(&dir).map_err(io)?);
+    let result = stage("cc", timings, || interrupt::run(cmd));
+    interrupt::remove_dir(&dir);
+    let (status, output) =
         result.map_err(|e| BuildError::Io(format!("could not run the C compiler `{cc}`: {e}")))?;
-    if !output.status.success() {
+    if !status.success() {
         return Err(BuildError::CcFailed {
             cc,
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            output: String::from_utf8_lossy(&output).into_owned(),
         });
     }
     Ok(())

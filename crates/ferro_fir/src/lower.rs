@@ -73,6 +73,7 @@ pub fn lower_module(m: &Module, t: &Tables, interner: &Interner) -> FirModule {
     FirModule {
         fns,
         main,
+        tests: t.tests.iter().map(|id| id.0 as usize).collect(),
         tcx,
         ops: HashMap::new(),
         dyn_fns: HashMap::new(),
