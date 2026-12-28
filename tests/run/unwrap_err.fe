@@ -16,4 +16,4 @@ fn main() {
 // expect:
 // 4
 // expect-exit: 101
-// expect-stderr: panic at unwrap_err.fe:13:10: called `unwrap()` on an `Err` value
+// expect-stderr: panic at unwrap_err.fe:13:10: called `unwrap()` on an `Err` value: '!'

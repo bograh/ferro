@@ -1,9 +1,15 @@
 // The numbers `bench/compare/run.py` recorded.
 import data from '../data/benchmarks.json';
 
-export type Lang = 'ferro' | 'go' | 'rust';
-export const LANGS: Lang[] = ['ferro', 'go', 'rust'];
-export const LANG_NAMES: Record<Lang, string> = { ferro: 'Ferro', go: 'Go', rust: 'Rust' };
+export type Lang = 'ferro' | 'go' | 'rust' | 'c' | 'cpp';
+export const LANGS: Lang[] = ['ferro', 'go', 'rust', 'c', 'cpp'];
+export const LANG_NAMES: Record<Lang, string> = {
+  ferro: 'Ferro',
+  go: 'Go',
+  rust: 'Rust',
+  c: 'C',
+  cpp: 'C++',
+};
 
 export interface Timing {
   median_ms: number;

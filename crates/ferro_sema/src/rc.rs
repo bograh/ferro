@@ -45,7 +45,7 @@ impl Checker<'_> {
     /// Whether the program declares a type or, for the code that is being
     /// checked, a type parameter called `sym`.
     fn is_own_type_name(&self, sym: Symbol) -> bool {
-        self.type_by_name.contains_key(&sym) || self.type_param(sym).is_some()
+        self.names().types.contains_key(&sym) || self.type_param(sym).is_some()
     }
 
     /// True if `e` is the name of the built-in `Rc`, and not a variable, a

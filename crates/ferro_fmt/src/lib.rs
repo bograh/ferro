@@ -65,7 +65,7 @@ fn layout(
     }
 
     let mut diags = Diagnostics::new();
-    let new_tokens = lex_into(tokens, &out, interner, &mut diags);
+    let new_tokens = lex_into(tokens, &out, 0, interner, &mut diags);
     if diags.has_errors() {
         return Err("the result has other tokens".to_string());
     }

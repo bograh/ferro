@@ -7,5 +7,5 @@ mod span;
 
 pub use diagnostic::{Diagnostic, Diagnostics, Label, Severity};
 pub use render::{render, render_color};
-pub use source::SourceFile;
+pub use source::{FileId, SourceFile, SourceMap, SourceTooLarge};
 pub use span::Span;

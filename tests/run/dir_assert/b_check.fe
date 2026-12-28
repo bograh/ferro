@@ -1,0 +1,6 @@
+// expect-stderr: panic at b_check.fe:4:5: assertion failed: n * 2 < 5
+fn check(n: int) {
+    assert(n > 2)
+    assert(n * 2 <
+        5)
+}

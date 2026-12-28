@@ -16,8 +16,11 @@ use crate::fir::*;
 /// Checks every function in `m`. The error names the function and the
 /// first problem found.
 pub fn validate(m: &FirModule) -> Result<(), String> {
-    if m.main >= m.fns.len() {
-        return Err(format!("main index {} out of range", m.main));
+    if let Some(main) = m.main.filter(|&i| i >= m.fns.len()) {
+        return Err(format!("main index {main} out of range"));
+    }
+    if let Some(test) = m.tests.iter().find(|&&i| i >= m.fns.len()) {
+        return Err(format!("test index {test} out of range"));
     }
     let subst_tcx = m.has_generics().then(|| RefCell::new(m.tcx.clone()));
     for f in &m.fns {
@@ -1003,11 +1006,14 @@ impl Validator<'_> {
                         self.expect_ty("call destination", dest_ty, Ty::STRING)?;
                         self.format_args(pieces, args)
                     }
-                    Callee::Panic { .. } => {
+                    Callee::Panic { message } => {
                         if target.is_some() {
                             return Err("panic call must not return".into());
                         }
-                        Ok(())
+                        match message {
+                            PanicMessage::Format(pieces) => self.format_args(pieces, args),
+                            PanicMessage::Assert(_) => self.format_args(&[], args),
+                        }
                     }
                     Callee::MemSwap | Callee::MemReplace => {
                         let swap = matches!(callee, Callee::MemSwap);
@@ -1118,7 +1124,8 @@ mod tests {
     fn module(f: FirFn) -> FirModule {
         FirModule {
             fns: vec![f],
-            main: 0,
+            main: Some(0),
+            tests: vec![],
             tcx: TyCtx::new(),
             ops: Default::default(),
             dyn_fns: Default::default(),

@@ -338,13 +338,13 @@ impl Checker<'_> {
         if !known(x) || !known(y) {
             return None;
         }
-        let (_, def) = tcx.traits().find(|&(t, _)| {
+        let t = self.own_traits().into_iter().find(|&t| {
             let b = Bound::User(t);
             tcx.satisfies(x, b) && tcx.satisfies(y, b) && self.dyn_problem(t).is_none()
         })?;
         Some(format!(
             "both have the trait `{0}`: say that `{of}[dyn {0}]` is wanted, e.g. `let x: Vec[{of}[dyn {0}]] = ...`",
-            def.name
+            tcx.trait_def(t).name
         ))
     }
 }

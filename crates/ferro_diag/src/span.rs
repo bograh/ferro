@@ -1,4 +1,5 @@
-/// A half-open byte range `[lo, hi)` into a single source file.
+/// A half-open byte range `[lo, hi)` in one source file. The positions count
+/// from the start of the `SourceMap`, which knows the file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Span {
     pub lo: u32,

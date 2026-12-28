@@ -142,8 +142,10 @@ fn file(path: &Path, target: &Path, args: &Args) -> Outcome {
 fn format(path: &Path, text: &str, args: &Args) -> Result<String, Outcome> {
     ferro_driver::format(text).map_err(|e| match e {
         FormatError::Syntax(diags) => {
-            let file = SourceFile::new(path.to_string_lossy(), text);
-            let _ = report_as("format", &diags, &file, args.color.enabled());
+            let name = path.to_string_lossy();
+            let sources = SourceFile::new(&*name, text).into();
+            let color = args.color.enabled(&std::io::stderr());
+            let _ = report_as("format", &diags, &sources, &name, color);
             Outcome::Failed
         }
         FormatError::Internal(e) => {

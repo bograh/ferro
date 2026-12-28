@@ -8,5 +8,5 @@ pub mod symbol;
 pub mod token;
 
 pub use lexer::{lex, lex_into};
-pub use parser::{parse, parse_tokens};
+pub use parser::{parse, parse_into, parse_tokens};
 pub use symbol::{Interner, Symbol};

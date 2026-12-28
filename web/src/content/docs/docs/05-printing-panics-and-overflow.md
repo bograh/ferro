@@ -1,6 +1,6 @@
 ---
 title: Printing, panics and overflow
-description: "print, println, format, format strings, panic and the checks made at run time."
+description: "print, println, format, format strings, panic, assert and the checks made at run time."
 sidebar:
   label: 5. Printing, panics and overflow
 ---
@@ -62,13 +62,61 @@ The built-in formats match what Rust prints for the same values.
 
 ## `panic`
 
-`panic("message")` stops the program immediately:
+`panic("message")` stops the program immediately. It takes a format string and arguments by the rules of `println`:
+
+```ferro
+fn percent(part: int, whole: int) -> int {
+    if whole <= 0 {
+        panic("{} of {} is no percentage", part, whole)
+    }
+    part * 100 / whole
+}
+
+fn main() {
+    println("{}", percent(1, 0))
+}
+```
 
 ```
-panic at main.fe:3:9: message
+panic at main.fe:3:9: 1 of 0 is no percentage
 ```
 
-The message goes to stderr, anything already printed to stdout is flushed first, and the process exits with status **101** at once, without dropping the values that are still alive. `panic` takes exactly one string literal; to panic with a `String` you built, print it with `eprintln("{}", s)` first.
+The message goes to stderr, anything already printed to stdout is flushed first, and the process exits with status **101** at once, without dropping the values that are still alive. To panic with a `String` you have, use a placeholder: `panic("{}", s)`.
+
+- **The arguments are borrowed**, as for `println`. Every `to_string` of [your own types](20-traits.md#printing-your-own-types) runs before anything of the message is printed.
+- **Without arguments, the message is printed as it is written.** `panic("expected {")` is fine and `panic("{}")` prints `{}`. With arguments, a literal brace is `{{` or `}}`.
+
+## `assert` and `assert_eq`
+
+Both check something that must be true, and panic if it isn't. They work in every program and in every build, `--release` too.
+
+| Function | Panics if | The message shows |
+|---|---|---|
+| `assert(cond)` | the `bool` `cond` is false | the condition as you wrote it |
+| `assert_eq(a, b)` | `a == b` is false | both values, with `{:?}` |
+
+```ferro
+fn main() {
+    let v = vec[3, 1, 2]
+    assert(!v.is_empty())
+    assert_eq(v.len(), 3)
+    assert_eq(v, vec[1, 2, 3])
+}
+```
+
+```
+panic at main.fe:5:5: assertion failed: `a == b`
+  a: [3, 1, 2]
+  b: [1, 2, 3]
+```
+
+In this message, `a` is the first argument and `b` the second. That of `assert(v[0] < v[1])` would be ``assertion failed: v[0] < v[1]``. A condition over several lines is shown on one, without its comments.
+
+- **`assert_eq` compares like [`==`](03-expressions-and-operators.md).** Both arguments have the same type, which needs `Eq` (E0241), and your own `eq` is used if you wrote one. Two `NaN`s are not equal. Every type can be shown, so no other trait is needed.
+- **It borrows its arguments**, so you can use them afterwards, and each is evaluated once. Don't write a `&`. If you have a reference `r`, compare `*r`.
+- **The compiler doesn't learn anything from an `assert`.** After `assert(false)` the function still has to return a value; `panic` is the one that never returns.
+- [Tests](24-testing.md) are built on them.
+- A function or a variable of your own called `assert` or `assert_eq` takes the place of the built-in one.
 
 ## Runtime checks
 

@@ -9,6 +9,7 @@ use ferro_driver::Timings;
 /// The files that stay as they were written. `tests/fail` isn't formatted at
 /// all: each error there is expected on a certain line.
 const EXCEPTIONS: &[(&str, &str)] = &[
+    ("tests/run/assert_places.fe", MOVES),
     ("tests/run/closure_exits.fe", MOVES),
     ("tests/run/fn_recursive_types.fe", MOVES),
     ("tests/run/generic_mix.fe", MOVES),
@@ -28,11 +29,18 @@ fn root() -> PathBuf {
 /// The files that this is about, by their path in the repository.
 fn files() -> Vec<String> {
     let mut files = vec![];
-    for dir in ["examples", "tests/run", "web/src/snippets"] {
-        for entry in std::fs::read_dir(root().join(dir)).unwrap() {
-            let name = entry.unwrap().file_name().into_string().unwrap();
-            if name.ends_with(".fe") {
-                files.push(format!("{dir}/{name}"));
+    let mut dirs: Vec<String> = ["examples", "tests/run", "web/src/snippets"]
+        .map(String::from)
+        .into();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(root().join(&dir)).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            let path = format!("{dir}/{name}");
+            if entry.file_type().unwrap().is_dir() {
+                dirs.push(path);
+            } else if name.ends_with(".fe") {
+                files.push(path);
             }
         }
     }
@@ -77,7 +85,7 @@ fn everything_is_formatted() {
 fn c_without_positions(file: &str, text: &str) -> Option<String> {
     let name = Path::new(file).file_name().unwrap().to_str().unwrap();
     let source = SourceFile::new(name, text);
-    let c = ferro_driver::compile_to_c(&source, false, &mut Timings::default()).ok()?;
+    let c = ferro_driver::compile_to_c(&source.into(), false, &mut Timings::default()).ok()?;
     let mut lines = vec![];
     for line in c.c.lines().filter(|l| !l.starts_with("#line")) {
         // `a.fe:3:14` becomes `a.fe`.

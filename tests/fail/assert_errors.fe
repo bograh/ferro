@@ -1,0 +1,53 @@
+// The arguments of `assert_eq` are borrowed until it is done, and need the
+// same type, which has `Eq`. `assert` takes one `bool`.
+type Plain struct { n: int }
+type Boxed[T] struct { v: T }
+
+fn change(v: &mut Vec[int]) -> int { v.push(1); v.len() }
+
+fn generic[T](a: T, b: T) {
+    assert_eq(a, b)                          // error: E0241 @ 9:15
+}
+
+fn changes(s: String, m: &mut int) {
+    assert_eq(s, { let u = s; u })           // error: E0303 @ 13:28
+    var n = 1
+    assert_eq(n, { n = 2; 1 })               // error: E0303 @ 15:20
+    assert_eq(*m, { *m = 1; 1 })             // error: E0303 @ 16:21
+    var v = vec[1]
+    assert_eq(v, vec[change(&mut v)])        // error: E0303 @ 18:29
+    assert_eq(v[0], change(&mut v))          // error: E0303 @ 19:28
+    // Neither borrows `v` for longer than the inner call.
+    assert_eq(change(&mut v), change(&mut v))
+    assert_eq(v.len(), change(&mut v))
+}
+
+// What `assert` is about isn't known to the code after it.
+fn no_value() -> int {
+    assert(false)                            // error: E0202 @ 27:5
+}
+
+fn types(b: bool, s: &String, t: &String) {
+    assert(1)                                // error: E0202 @ 31:12
+    assert(&b)                               // error: E0202 @ 32:12
+    assert()                                 // error: E0203 @ 33:5
+    assert(b, "message")                     // error: E0203 @ 34:5
+    assert_eq(1)                             // error: E0203 @ 35:5
+    assert_eq(1, 1, "message")               // error: E0203 @ 36:5
+    assert_eq(1, 2.0)                        // error: E0202 @ 37:18
+    assert_eq(s, t)                          // error: E0241 @ 38:15
+    assert_eq(&b, &b)                        // error: E0241 @ 39:15
+    assert_eq(*s, t)                         // error: E0202 @ 40:19
+    assert_eq(*s, *t)
+    assert_eq(Plain { n: 1 }, Plain { n: 1 })  // error: E0241 @ 42:15
+    assert_eq(Boxed { v: 1 }, Boxed { v: 1 })  // error: E0241 @ 43:15
+    assert_eq(None, None)                    // error: E0237 @ 44:15
+    // error: E0237 @ 44:21
+    assert_eq(b, missing)                    // error: E0201 @ 46:18
+}
+
+fn main() {
+    let f = assert                           // error: E0207 @ 50:13
+    let g = assert_eq                        // error: E0207 @ 51:13
+    asert(true)                              // error: E0201 @ 52:5
+}

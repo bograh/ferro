@@ -72,8 +72,9 @@ const { machine, versions, builds } = data;
         <tr><th scope="row">Ferro</th><td>{versions.ferro}, using {versions.cc}</td></tr>
         <tr><th scope="row">Go</th><td>{versions.go}</td></tr>
         <tr><th scope="row">Rust</th><td>{versions.rust}</td></tr>
+        <tr><th scope="row">C and C++</th><td>{versions.cc}, {versions.cxx}</td></tr>
         <tr><th scope="row">Runs</th><td>{data.runs} of each program, {data.build_runs} of each build</td></tr>
-        <tr><th scope="row">Build-test size</th><td>{builds.lines.ferro.toLocaleString('en')} lines of Ferro, {builds.lines.go.toLocaleString('en')} of Go, {builds.lines.rust.toLocaleString('en')} of Rust</td></tr>
+        <tr><th scope="row">Build-test size</th><td>{builds.lines.ferro.toLocaleString('en')} lines of Ferro, {builds.lines.go.toLocaleString('en')} of Go, {builds.lines.rust.toLocaleString('en')} of Rust, {builds.lines.c.toLocaleString('en')} of C, {builds.lines.cpp.toLocaleString('en')} of C++</td></tr>
       </tbody>
     </table>
   )
@@ -91,7 +92,7 @@ const { machine, versions, builds } = data;
     font-variant-numeric: tabular-nums;
   }
   @media (max-width: 30rem) {
-    /* All three languages have to fit across a phone. */
+    /* Fits more of the five languages on a phone; the table scrolls for the rest. */
     table {
       font-size: 0.9375rem;
     }

@@ -655,10 +655,10 @@ impl Checker<'_> {
         if ty == Ty::NEVER {
             return Err(d);
         }
-        let mut traits = self.t.tcx.traits();
-        let user = traits.find(|(t, _)| self.trait_fn_named(*t, sym).is_some());
+        let mut traits = self.own_traits().into_iter();
+        let user = traits.find(|t| self.trait_fn_named(*t, sym).is_some());
         let bound = match user {
-            Some((t, _)) => Bound::User(t),
+            Some(t) => Bound::User(t),
             None if self.name(sym) == Op::Display.method() => Bound::Display,
             None => {
                 let name = self.name(sym);

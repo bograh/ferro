@@ -1,0 +1,25 @@
+// The `eq` and `to_string` that `assert_eq` and `panic` run count for the
+// check that a program needs only so many types.
+type W[T] struct { x: T }
+impl[T: Eq + Clone] Eq for W[T] {
+    fn eq(&self, o: &Self) -> bool {
+        assert_eq(W { x: vec[self.x.clone()] }, W { x: vec[o.x.clone()] }) // error: E0242 @ 6
+        true
+    }
+}
+type V[T] struct { x: Vec[T] }
+impl[T: Display + Clone] Display for V[T] {
+    fn to_string(&self) -> String {
+        if self.x.is_empty() { return "" }
+        panic("{}", V { x: vec[Box.new(self.x[0].clone())] }) // error: E0242 @ 14
+    }
+}
+// `{:?}` runs nothing of the program.
+type U[T] struct { x: Vec[T] }
+impl[T: Display + Clone] Display for U[T] {
+    fn to_string(&self) -> String {
+        if self.x.is_empty() { return "" }
+        panic("{:?}", U { x: vec[Box.new(self.x[0].clone())] })
+    }
+}
+fn main() {}

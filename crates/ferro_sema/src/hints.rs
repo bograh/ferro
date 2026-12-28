@@ -19,12 +19,14 @@ const BUILTIN_TYPES: [&str; 19] = [
 ];
 
 /// The functions every program can call.
-const BUILTIN_FNS: [&str; 7] = [
+const BUILTIN_FNS: [&str; 9] = [
     "print",
     "println",
     "eprintln",
     "format",
     "panic",
+    "assert",
+    "assert_eq",
     "read_line",
     "read_file",
 ];
@@ -91,14 +93,14 @@ impl Checker<'_> {
 
     /// The names of the functions a call can name.
     pub(crate) fn fn_names(&self) -> Vec<&str> {
-        let user = self.fn_by_name.keys().map(|&s| self.name(s));
+        let user = self.names().fns.keys().map(|&s| self.name(s));
         user.chain(BUILTIN_FNS).collect()
     }
 
     /// The names of the types a program can write.
     pub(crate) fn type_names(&self) -> Vec<&str> {
         let params = self.type_params.iter().map(|(s, _)| s);
-        let user = self.type_by_name.keys().chain(params);
+        let user = self.names().types.keys().chain(params);
         user.map(|&s| self.name(s)).chain(BUILTIN_TYPES).collect()
     }
 

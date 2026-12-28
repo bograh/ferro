@@ -16,6 +16,17 @@ void ferro_panic(const char *msg, const char *loc) {
     _Exit(101);
 }
 
+void ferro_panic_start(const char *loc) {
+    fflush(stdout);
+    fprintf(stderr, "panic at %s: ", loc);
+}
+
+void ferro_panic_end(void) {
+    fputc('\n', stderr);
+    fflush(stderr);
+    _Exit(101);
+}
+
 static _Noreturn void out_of_memory(void) {
     fflush(stdout);
     fputs("panic: out of memory\n", stderr);

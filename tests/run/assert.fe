@@ -1,0 +1,118 @@
+// `assert` and `assert_eq` that hold. Conditions and values are evaluated
+// once, temporaries are dropped, and variables are only borrowed.
+type Noisy struct {
+    n: int
+}
+
+impl Eq for Noisy {
+    fn eq(&self, other: &Self) -> bool {
+        println("eq {} {}", self.n, other.n)
+        self.n % 10 == other.n % 10
+    }
+}
+
+impl Drop for Noisy {
+    fn drop(&mut self) { println("drop {}", self.n) }
+}
+
+type Flag enum {
+    On
+    Off(why: String)
+}
+
+impl Eq for Flag {}
+
+fn noisy(n: int) -> Noisy {
+    println("make {}", n)
+    Noisy { n: n }
+}
+
+fn same[T: Eq + Clone](a: T, b: T) -> T {
+    assert_eq(a, b)
+    assert(a == b)
+    assert_eq(vec[a.clone()], vec[b.clone()])
+    b
+}
+
+fn is_five(n: &int) -> bool {
+    assert_eq(*n, 5)
+    assert_eq(5, *n)
+    true
+}
+
+fn early(stop: bool) -> int {
+    assert_eq(if stop { return 1 } else { 2 }, 2)
+    assert(if stop { return 3 } else { true })
+    4
+}
+
+fn never(n: int) -> int {
+    if n == 0 { assert(return 10) }
+    if n == 1 { assert_eq(return 11, 1) }
+    if n == 2 { assert_eq("a", return 12) }
+    assert_eq(return 13, return 14)
+    15
+}
+
+fn main() {
+    assert(noisy(1).n == 1)
+    assert_eq(noisy(2), noisy(12))
+    let a = noisy(3)
+    let b = noisy(13)
+    assert_eq(a, b)
+    assert_eq(Rc.new(noisy(4)), Rc.new(noisy(14)))
+    assert_eq(a.n, 3)
+
+    let s = "text"
+    assert_eq(s, "te" + "xt")
+    assert_eq(s, s)
+    let t = same(s.clone(), s.clone())
+    assert_eq(same(1.5, 1.5), 1.5)
+    assert_eq(same(Some(Box.new('x')), Some(Box.new('x'))), Some(Box.new('x')))
+    println("{}", t)
+
+    let x = 5
+    assert(is_five(&x))
+    assert_eq((), ())
+    var v = vec[1, 2, 3]
+    assert_eq(v[1], 2)
+    assert_eq(v.pop(), Some(3))
+    assert_eq(v.pop(), v.pop().map(fn(x: int) => x + 1))
+    assert_eq(v, Vec.new())
+    assert_eq(Flag.Off("a"), Flag.Off("a"))
+    let half: f32 = 0.5
+    assert_eq(0.5, half)
+    let r: Result[Flag, String] = Err("e")
+    assert_eq(r, Err("e"))
+    let u = s.clone()
+    let check = fn() { assert_eq(u, "text") }
+    check()
+    check()
+    println("{} {} {}", s, early(true), early(false))
+    for i in 0..4 { println("{}", never(i)) }
+}
+
+// expect:
+// make 1
+// drop 1
+// make 2
+// make 12
+// eq 2 12
+// drop 12
+// drop 2
+// make 3
+// make 13
+// eq 3 13
+// make 4
+// make 14
+// eq 4 14
+// drop 14
+// drop 4
+// text
+// text 1 4
+// 10
+// 11
+// 12
+// 13
+// drop 13
+// drop 3

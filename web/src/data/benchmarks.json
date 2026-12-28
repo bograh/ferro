@@ -1,139 +1,248 @@
 {
-  "date": "2026-12-24",
-  "commit": "81d2f77",
+  "date": "2026-12-28",
+  "commit": "ecc77ee",
   "machine": {
-    "cpu": "Intel(R) Core(TM) i7-10510U CPU @ 1.80GHz",
-    "threads": 8,
-    "system": "Linux x86_64, under WSL2"
+    "cpu": "AMD EPYC",
+    "threads": 4,
+    "system": "Linux x86_64"
   },
   "versions": {
-    "ferro": "0.1",
-    "cc": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
+    "ferro": "0.2",
+    "cc": "cc (Debian 14.2.0-19) 14.2.0",
+    "cxx": "c++ (Debian 14.2.0-19) 14.2.0",
     "tcc": false,
-    "go": "1.27.1",
-    "rust": "1.100.1"
+    "go": "1.27.5",
+    "rust": "1.99.0"
   },
-  "runs": 20,
-  "build_runs": 5,
+  "runs": 40,
+  "build_runs": 10,
   "programs": [
     {
       "name": "mandelbrot",
       "ferro": {
-        "median_ms": 171.7,
-        "min_ms": 151.2,
-        "max_ms": 194.6,
-        "peak_mb": 1.4,
-        "binary_kb": 30
+        "median_ms": 106.5,
+        "min_ms": 105.2,
+        "max_ms": 110.6,
+        "peak_mb": 1.5,
+        "binary_kb": 31
       },
       "go": {
-        "median_ms": 186.3,
-        "min_ms": 164.1,
-        "max_ms": 209.8,
-        "peak_mb": 1.8,
-        "binary_kb": 2296
+        "median_ms": 110.0,
+        "min_ms": 108.9,
+        "max_ms": 128.8,
+        "peak_mb": 1.7,
+        "binary_kb": 2288
       },
       "rust": {
-        "median_ms": 172.4,
-        "min_ms": 154.6,
-        "max_ms": 221.6,
+        "median_ms": 108.3,
+        "min_ms": 107.0,
+        "max_ms": 115.4,
         "peak_mb": 1.9,
-        "binary_kb": 4388
+        "binary_kb": 4431
+      },
+      "c": {
+        "median_ms": 107.2,
+        "min_ms": 105.5,
+        "max_ms": 114.0,
+        "peak_mb": 1.4,
+        "binary_kb": 16
+      },
+      "cpp": {
+        "median_ms": 107.8,
+        "min_ms": 106.7,
+        "max_ms": 111.7,
+        "peak_mb": 3.2,
+        "binary_kb": 16
       }
     },
     {
       "name": "matmul",
       "ferro": {
-        "median_ms": 151.5,
-        "min_ms": 141.7,
-        "max_ms": 299.7,
-        "peak_mb": 6.9,
-        "binary_kb": 30
+        "median_ms": 63.5,
+        "min_ms": 62.0,
+        "max_ms": 70.2,
+        "peak_mb": 6.8,
+        "binary_kb": 31
       },
       "go": {
-        "median_ms": 230.7,
-        "min_ms": 212.3,
-        "max_ms": 344.3,
-        "peak_mb": 9.1,
-        "binary_kb": 2302
+        "median_ms": 180.0,
+        "min_ms": 170.7,
+        "max_ms": 194.0,
+        "peak_mb": 8.9,
+        "binary_kb": 2294
       },
       "rust": {
-        "median_ms": 220.1,
-        "min_ms": 192.0,
-        "max_ms": 279.0,
-        "peak_mb": 7.2,
-        "binary_kb": 4392
+        "median_ms": 243.2,
+        "min_ms": 238.7,
+        "max_ms": 265.0,
+        "peak_mb": 7.0,
+        "binary_kb": 4435
+      },
+      "c": {
+        "median_ms": 44.6,
+        "min_ms": 41.5,
+        "max_ms": 51.8,
+        "peak_mb": 6.2,
+        "binary_kb": 16
+      },
+      "cpp": {
+        "median_ms": 46.7,
+        "min_ms": 45.5,
+        "max_ms": 52.9,
+        "peak_mb": 8.8,
+        "binary_kb": 17
       }
     },
     {
       "name": "fannkuch",
       "ferro": {
-        "median_ms": 254.6,
-        "min_ms": 225.6,
-        "max_ms": 419.1,
-        "peak_mb": 1.5,
-        "binary_kb": 30
+        "median_ms": 178.6,
+        "min_ms": 176.6,
+        "max_ms": 184.7,
+        "peak_mb": 1.4,
+        "binary_kb": 31
       },
       "go": {
-        "median_ms": 200.7,
-        "min_ms": 174.5,
-        "max_ms": 246.3,
-        "peak_mb": 1.8,
-        "binary_kb": 2301
+        "median_ms": 174.9,
+        "min_ms": 170.7,
+        "max_ms": 187.7,
+        "peak_mb": 1.7,
+        "binary_kb": 2293
       },
       "rust": {
-        "median_ms": 178.4,
-        "min_ms": 156.3,
-        "max_ms": 234.8,
-        "peak_mb": 2.1,
-        "binary_kb": 4392
+        "median_ms": 174.3,
+        "min_ms": 170.7,
+        "max_ms": 187.6,
+        "peak_mb": 1.9,
+        "binary_kb": 4435
+      },
+      "c": {
+        "median_ms": 175.1,
+        "min_ms": 172.7,
+        "max_ms": 182.0,
+        "peak_mb": 1.4,
+        "binary_kb": 16
+      },
+      "cpp": {
+        "median_ms": 173.9,
+        "min_ms": 171.5,
+        "max_ms": 194.5,
+        "peak_mb": 3.4,
+        "binary_kb": 17
       }
     },
     {
       "name": "trees",
       "ferro": {
-        "median_ms": 147.5,
-        "min_ms": 131.3,
-        "max_ms": 186.6,
+        "median_ms": 88.9,
+        "min_ms": 85.8,
+        "max_ms": 97.0,
         "peak_mb": 25.6,
-        "binary_kb": 34
+        "binary_kb": 35
       },
       "go": {
-        "median_ms": 116.8,
-        "min_ms": 105.6,
-        "max_ms": 148.5,
-        "peak_mb": 20.8,
-        "binary_kb": 2300
+        "median_ms": 70.9,
+        "min_ms": 60.6,
+        "max_ms": 98.3,
+        "peak_mb": 23.9,
+        "binary_kb": 2292
       },
       "rust": {
-        "median_ms": 118.3,
-        "min_ms": 107.9,
-        "max_ms": 130.4,
+        "median_ms": 58.5,
+        "min_ms": 56.5,
+        "max_ms": 66.6,
         "peak_mb": 18.0,
-        "binary_kb": 4389
+        "binary_kb": 4432
+      },
+      "c": {
+        "median_ms": 46.6,
+        "min_ms": 45.5,
+        "max_ms": 55.0,
+        "peak_mb": 17.6,
+        "binary_kb": 24
+      },
+      "cpp": {
+        "median_ms": 53.7,
+        "min_ms": 51.2,
+        "max_ms": 59.7,
+        "peak_mb": 19.5,
+        "binary_kb": 21
       }
     },
     {
       "name": "text",
       "ferro": {
-        "median_ms": 334.4,
-        "min_ms": 307.8,
-        "max_ms": 379.1,
-        "peak_mb": 1.5,
-        "binary_kb": 30
+        "median_ms": 129.6,
+        "min_ms": 125.7,
+        "max_ms": 134.5,
+        "peak_mb": 1.4,
+        "binary_kb": 31
       },
       "go": {
-        "median_ms": 121.2,
-        "min_ms": 110.4,
-        "max_ms": 161.0,
-        "peak_mb": 7.5,
-        "binary_kb": 2312
+        "median_ms": 73.4,
+        "min_ms": 64.9,
+        "max_ms": 113.6,
+        "peak_mb": 7.2,
+        "binary_kb": 2304
       },
       "rust": {
-        "median_ms": 53.7,
-        "min_ms": 47.7,
-        "max_ms": 64.2,
+        "median_ms": 20.3,
+        "min_ms": 18.9,
+        "max_ms": 25.1,
         "peak_mb": 1.9,
-        "binary_kb": 4389
+        "binary_kb": 4432
+      },
+      "c": {
+        "median_ms": 39.3,
+        "min_ms": 36.5,
+        "max_ms": 46.9,
+        "peak_mb": 1.5,
+        "binary_kb": 16
+      },
+      "cpp": {
+        "median_ms": 26.3,
+        "min_ms": 25.5,
+        "max_ms": 31.2,
+        "peak_mb": 3.3,
+        "binary_kb": 17
+      }
+    },
+    {
+      "name": "sort",
+      "ferro": {
+        "median_ms": 47.2,
+        "min_ms": 45.8,
+        "max_ms": 60.1,
+        "peak_mb": 16.4,
+        "binary_kb": 35
+      },
+      "go": {
+        "median_ms": 133.3,
+        "min_ms": 119.6,
+        "max_ms": 153.2,
+        "peak_mb": 26.7,
+        "binary_kb": 2314
+      },
+      "rust": {
+        "median_ms": 17.9,
+        "min_ms": 17.1,
+        "max_ms": 21.8,
+        "peak_mb": 17.2,
+        "binary_kb": 4447
+      },
+      "c": {
+        "median_ms": 93.6,
+        "min_ms": 86.0,
+        "max_ms": 104.6,
+        "peak_mb": 16.4,
+        "binary_kb": 16
+      },
+      "cpp": {
+        "median_ms": 48.2,
+        "min_ms": 46.7,
+        "max_ms": 55.4,
+        "peak_mb": 15.3,
+        "binary_kb": 27
       }
     }
   ],
@@ -142,51 +251,83 @@
     "lines": {
       "ferro": 5104,
       "go": 6711,
-      "rust": 5104
+      "rust": 5104,
+      "c": 8818,
+      "cpp": 6011
     },
     "check": {
       "ferro": {
-        "median_ms": 22.7,
-        "min_ms": 20.2,
-        "max_ms": 29.9
+        "median_ms": 13.8,
+        "min_ms": 12.8,
+        "max_ms": 16.6
       },
       "rust": {
-        "median_ms": 250.7,
-        "min_ms": 234.2,
-        "max_ms": 306.0
+        "median_ms": 141.2,
+        "min_ms": 130.4,
+        "max_ms": 154.0
+      },
+      "c": {
+        "median_ms": 23.5,
+        "min_ms": 21.7,
+        "max_ms": 28.9
+      },
+      "cpp": {
+        "median_ms": 3361.8,
+        "min_ms": 3040.3,
+        "max_ms": 3478.1
       }
     },
     "debug": {
       "ferro": {
-        "median_ms": 2714.3,
-        "min_ms": 2669.5,
-        "max_ms": 2830.0,
-        "cc_ms": 2575.7
+        "median_ms": 1339.0,
+        "min_ms": 1318.8,
+        "max_ms": 1432.7,
+        "cc_ms": 1316.4
       },
       "rust": {
-        "median_ms": 831.0,
-        "min_ms": 812.0,
-        "max_ms": 967.2
+        "median_ms": 364.7,
+        "min_ms": 346.7,
+        "max_ms": 485.9
+      },
+      "c": {
+        "median_ms": 381.5,
+        "min_ms": 364.9,
+        "max_ms": 435.2
+      },
+      "cpp": {
+        "median_ms": 12604.5,
+        "min_ms": 11822.6,
+        "max_ms": 14256.6
       }
     },
     "optimized": {
       "ferro": {
-        "median_ms": 3461.6,
-        "min_ms": 3393.4,
-        "max_ms": 3569.8,
-        "cc_ms": 3424.9
+        "median_ms": 2233.4,
+        "min_ms": 2159.1,
+        "max_ms": 2353.6,
+        "cc_ms": 2210.0
       },
       "rust": {
-        "median_ms": 3573.7,
-        "min_ms": 3545.5,
-        "max_ms": 3917.4
+        "median_ms": 2317.4,
+        "min_ms": 2103.5,
+        "max_ms": 2509.8
+      },
+      "c": {
+        "median_ms": 1279.2,
+        "min_ms": 1221.4,
+        "max_ms": 1460.5
+      },
+      "cpp": {
+        "median_ms": 11348.4,
+        "min_ms": 10751.7,
+        "max_ms": 12275.8
       }
     },
     "build": {
       "go": {
-        "median_ms": 613.4,
-        "min_ms": 598.6,
-        "max_ms": 682.4
+        "median_ms": 350.6,
+        "min_ms": 308.7,
+        "max_ms": 450.0
       }
     }
   }

@@ -433,9 +433,29 @@ impl Checker<'_> {
         ty
     }
 
-    /// Checks the two operands of a binary operator that must have the same
-    /// type. A number literal on the left takes its type from the right
-    /// (`2 + x`). Returns the operand type, or `None` after an error.
+    /// E0241 for the argument `a` of `assert_eq`, whose type `ty` has no
+    /// `Eq`.
+    fn not_comparable(&mut self, a: ExprId, ty: Ty) {
+        let msg = format!("`{}` doesn't implement `Eq`", self.ty_name(ty));
+        let d = Diagnostic::error("E0241", msg)
+            .primary(self.span(a), "`assert_eq` compares its arguments with `==`");
+        let d = match (&self.m.expr(a).kind, self.t.tcx.pointee(ty)) {
+            (ExprKind::Ref(..), Some(_)) => {
+                d.hint("leave out the `&`: `assert_eq` only borrows its arguments")
+            }
+            (_, Some(_)) => {
+                let text = self.place_text(a);
+                d.hint(format!("compare what the reference points to: `*{text}`"))
+            }
+            _ => self.without_op(d, ty, Bound::Eq),
+        };
+        self.err(d);
+    }
+
+    /// Checks the two operands of a binary operator, or the arguments of
+    /// `assert_eq` (then `e` is the call), that must have the same type. A
+    /// number literal on the left takes its type from the right (`2 + x`).
+    /// Returns the operand type, or `None` after an error.
     fn same_type_operands(
         &mut self,
         e: ExprId,
@@ -467,8 +487,12 @@ impl Checker<'_> {
                 let span = self.span(first);
                 self.coerce(ty, lit_ty, span);
             } else {
-                let span = self.span(e);
-                self.op_error(span, op.as_str(), ty);
+                if let ExprKind::Call(..) = self.m.expr(e).kind {
+                    self.not_comparable(first, ty);
+                } else {
+                    let span = self.span(e);
+                    self.op_error(span, op.as_str(), ty);
+                }
                 if !swapped {
                     // With the left type as a hint, `o == None` reports
                     // only the operator.
@@ -818,7 +842,7 @@ impl Checker<'_> {
         // A struct is found even if a variable has its name.
         let found = match self.m.expr(name).kind {
             ExprKind::Name(_) if self.name(sym) == "Self" => self.self_ty.map(TypeRef::Ty),
-            ExprKind::Name(_) => self.type_by_name.get(&sym).copied(),
+            ExprKind::Name(_) => self.names().types.get(&sym).copied(),
             _ => self.type_ref(name),
         };
         self.t.expr_ty[name.0 as usize] = Ty::UNIT;
@@ -993,7 +1017,7 @@ impl Checker<'_> {
                 return Some(Res::Local(l));
             }
         }
-        if let Some(&f) = self.fn_by_name.get(&sym) {
+        if let Some(&f) = self.names().fns.get(&sym) {
             return Some(Res::Fn(f));
         }
         Some(Res::Builtin(match self.name(sym) {
@@ -1002,6 +1026,8 @@ impl Checker<'_> {
             "eprintln" => Builtin::Eprintln,
             "format" => Builtin::Format,
             "panic" => Builtin::Panic,
+            "assert" => Builtin::Assert,
+            "assert_eq" => Builtin::AssertEq,
             "read_line" => Builtin::ReadLine,
             "read_file" => Builtin::ReadFile,
             _ => return None,
@@ -1032,7 +1058,7 @@ impl Checker<'_> {
                 self.builtin_as_value(sym, span);
                 Ty::ERROR
             }
-            None if self.trait_by_name.contains_key(&sym) => {
+            None if self.names().traits.contains_key(&sym) => {
                 let msg = format!(
                     "`{}` is a trait and cannot be used as a value",
                     self.name(sym)
@@ -1318,7 +1344,7 @@ impl Checker<'_> {
                 );
                 return Some(Ty::ERROR);
             }
-            None if types && self.type_by_name.contains_key(&name.sym) => return None,
+            None if types && self.names().types.contains_key(&name.sym) => return None,
             None if types => {
                 self.check_args_only(args);
                 if BuiltinEnum::of_variant(name.sym).is_some() {
@@ -1408,7 +1434,7 @@ impl Checker<'_> {
             self.builtin_as_value(name.sym, span);
             return Ty::ERROR;
         }
-        let d = if self.type_by_name.contains_key(&name.sym)
+        let d = if self.names().types.contains_key(&name.sym)
             || crate::check::is_builtin_type_name(&text)
         {
             let msg = format!("`{text}` is a type and cannot be used as a value");
@@ -1659,24 +1685,30 @@ impl Checker<'_> {
         }
     }
 
-    /// `E.V`, if the program declares an enum `E` with a variant `V` called
+    /// `E.V`, if the package declares an enum `E` with a variant `V` called
     /// `sym`.
     pub(crate) fn find_variant(&self, sym: Symbol) -> Option<String> {
-        let tcx = &self.t.tcx;
-        // `Ordering` isn't the program's: `Less` stays a name for anything.
-        let own = tcx.adts().iter().filter(|d| !tcx.is_ordering_def(d));
-        let plain = own.map(|d| (d.builtin, &d.name, &d.kind));
-        let generic = tcx.templates().iter();
-        let generic = generic.map(|t| (t.builtin, &t.name, &t.kind));
-        plain
-            .chain(generic)
-            .find_map(|(builtin, name, kind)| match kind {
-                AdtKind::Enum(variants) if builtin.is_none() => {
-                    let v = variants.iter().find(|v| v.sym == sym)?;
-                    Some(format!("{name}.{}", v.name))
+        let enums = &self.names().enums;
+        let path = |&decl: &TypeRef| {
+            let (name, kind) = match decl {
+                TypeRef::Ty(ty) => {
+                    let (_, def) = self.t.tcx.adt_of(ty)?;
+                    (&def.name, &def.kind)
                 }
-                AdtKind::Enum(_) | AdtKind::Struct(_) => None,
-            })
+                TypeRef::Template(t) => {
+                    let def = self.t.tcx.template(t);
+                    (&def.name, &def.kind)
+                }
+            };
+            let AdtKind::Enum(variants) = kind else {
+                return None;
+            };
+            let v = variants.iter().find(|v| v.sym == sym)?;
+            Some(format!("{name}.{}", v.name))
+        };
+        let is_plain = |decl: &&TypeRef| matches!(decl, TypeRef::Ty(_));
+        let plain = enums.iter().filter(is_plain).find_map(path);
+        plain.or_else(|| enums.iter().filter(|e| !is_plain(e)).find_map(path))
     }
 
     fn is_enum(&self, ty: Ty) -> bool {
@@ -1818,14 +1850,19 @@ impl Checker<'_> {
     }
 
     fn builtin_call(&mut self, call: ExprId, b: Builtin, sym: Symbol, args: &[ExprId]) -> Ty {
-        if matches!(b, Builtin::ReadLine | Builtin::ReadFile) {
-            return self.io_call(call, b, args);
-        }
         let ret = match b {
             Builtin::Print | Builtin::Println | Builtin::Eprintln => Ty::UNIT,
             Builtin::Format => Ty::STRING,
             Builtin::Panic => Ty::NEVER,
-            Builtin::ReadLine | Builtin::ReadFile => unreachable!("checked above"),
+            Builtin::ReadLine | Builtin::ReadFile => return self.io_call(call, b, args),
+            Builtin::Assert => {
+                self.check_call_args(call, "function `assert`", &[Ty::BOOL], args);
+                return Ty::UNIT;
+            }
+            Builtin::AssertEq => {
+                self.assert_eq_call(call, args);
+                return Ty::UNIT;
+            }
         };
         let call_span = self.span(call);
         let fname = self.name(sym).to_string();
@@ -1842,7 +1879,7 @@ impl Checker<'_> {
             .primary(call_span, "");
             let d = match args.first() {
                 Some(a) if self.t.ty(*a) == Ty::STRING && b == Builtin::Panic => d.hint(
-                    "the message is written in place; to show a `String`, print it with `eprintln(\"{}\", s)` first",
+                    "the message is written in place; a `String` goes in through a placeholder: `panic(\"{}\", s)`",
                 ),
                 Some(a) if self.t.ty(*a) == Ty::STRING && b == Builtin::Format => d.hint(
                     "the format string is written in place; a `String` goes in through a placeholder: `format(\"{}\", s)`",
@@ -1857,14 +1894,9 @@ impl Checker<'_> {
         };
         self.t.expr_ty[args[0].0 as usize] = Ty::UNIT;
         let fmt_span = self.span(args[0]);
-        if b == Builtin::Panic {
-            self.check_args_only(&args[1..]);
-            if args.len() != 1 {
-                self.err(
-                    Diagnostic::error("E0217", "`panic` takes exactly one string literal")
-                        .primary(call_span, ""),
-                );
-            }
+        if b == Builtin::Panic && args.len() == 1 {
+            // Not a format string: `panic("bad {")` was always allowed.
+            self.t.fmt.insert(call, vec![FmtPiece::Lit(lit)]);
             return ret;
         }
         let pieces = match parse_format(&lit) {
@@ -1923,6 +1955,18 @@ impl Checker<'_> {
         }
         self.t.fmt.insert(call, pieces);
         ret
+    }
+
+    /// `assert_eq(a, b)`: two values that `a == b` could compare.
+    fn assert_eq_call(&mut self, call: ExprId, args: &[ExprId]) {
+        let &[a, b] = args else {
+            // The number is wrong; there are no types to compare with.
+            self.check_arg_count(call, "function `assert_eq`", &[Ty::ERROR; 2], args);
+            self.check_args_only(args);
+            return;
+        };
+        let ty = self.same_type_operands(call, BinOp::Eq, a, b, None);
+        self.intern_operand_ref(ty);
     }
 
     /// `read_line()` or `read_file(path)`, which are called like

@@ -1,51 +1,90 @@
 //! `ferro` command-line interface.
 
 mod fmt;
+mod test;
 
 use std::ffi::OsStr;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use ferro_diag::{Diagnostic, Severity, SourceFile};
-use ferro_driver::{BuildError, BuildOptions, Timings};
+use ferro_diag::{Diagnostic, Severity, SourceMap};
+use ferro_driver::{BuildError, BuildOptions, Program, Timings, interrupt};
 
 const USAGE: &str = "\
-usage: ferro <command> <file.fe> [options]
+usage: ferro <command> [path] [options]
        ferro fmt [--check] [<file.fe> | <directory> | -]...
+
+The path is a `.fe` file, or a directory whose `.fe` files are one program.
+Without one, it is the current directory.
 
 commands:
   run      compile and run the program
   build    compile to an executable
   check    report errors without compiling
+  test     run the tests in the `_test.fe` files of a directory
   fmt      rewrite source files in the Ferro style: the given ones, or all
            in the current directory and below; `-` formats stdin to stdout
 
 options:
-  --release      optimize (-O2) and wrap on integer overflow
-  --emit=c       also write the generated C to <name>.c
   --timings      print time spent in each compiler stage
-  --cc=<path>    C compiler to use (default: $CC, tcc, cc)
-  --check        with `fmt`: only list the files that would change
   --color=<when> colour diagnostics: auto, always or never (default: auto)
-  -o <path>      output path for `build` (default: <name>)
+
+options for `run`, `build` and `test`:
+  --release      optimize (-O2) and wrap on integer overflow
+  --cc=<path>    C compiler to use (default: $CC, tcc, cc)
+
+options for `run` and `build`:
+  --emit=c       also write the generated C to <name>.c
+  -o <path>      output path, only for `build` (default: <name>)
+
+options for `test`:
+  --filter <text>  only run tests with <text> in their names
+  --jobs <n>       run at most <n> tests at once (default: one per core)
+
+option for `fmt`, which only takes `--color` besides it:
+  --check        change nothing, and list the files that would change
+
+ferro --help     print this help
+ferro --version  print the version
 ";
+
+/// What the command line asks for.
+enum Request {
+    Help,
+    Version,
+    Compile(Args),
+}
 
 struct Args {
     command: String,
-    file: PathBuf,
+    path: PathBuf,
     release: bool,
     emit_c: bool,
     timings: bool,
     cc: Option<String>,
     out: Option<PathBuf>,
     color: ColorChoice,
+    /// Only run tests whose names contain this.
+    filter: Option<String>,
+    /// How many tests may run at once.
+    jobs: Option<usize>,
+}
+
+impl Args {
+    fn build_options(&self) -> BuildOptions {
+        BuildOptions {
+            release: self.release,
+            sanitize: false,
+            cc: self.cc.clone(),
+        }
+    }
 }
 
 /// When to colour diagnostics, from `--color`.
 #[derive(Clone, Copy)]
 enum ColorChoice {
-    /// Colour when stderr is a terminal and `NO_COLOR` is unset or empty.
+    /// Colour when the output is a terminal and `NO_COLOR` is unset or empty.
     Auto,
     Always,
     Never,
@@ -63,68 +102,123 @@ impl ColorChoice {
         }
     }
 
-    /// Whether to colour what we print to stderr.
-    fn enabled(self) -> bool {
+    /// Whether to colour what we print to `output`, stdout or stderr.
+    fn enabled(self, output: &impl IsTerminal) -> bool {
         match self {
             ColorChoice::Always => true,
             ColorChoice::Never => false,
             ColorChoice::Auto => auto_color(
-                std::io::stderr().is_terminal(),
+                output.is_terminal(),
                 std::env::var_os("NO_COLOR").as_deref(),
             ),
         }
     }
 }
 
-/// What `--color=auto` does, given whether stderr is a terminal and the
+/// What `--color=auto` does, given whether the output is a terminal and the
 /// value of `NO_COLOR`.
 fn auto_color(is_tty: bool, no_color: Option<&OsStr>) -> bool {
     is_tty && no_color.is_none_or(|v| v.is_empty())
 }
 
-fn parse_args() -> Result<Args, String> {
+fn parse_args() -> Result<Request, String> {
     let mut it = std::env::args().skip(1);
     let command = it.next().ok_or("missing command")?;
-    if !matches!(command.as_str(), "run" | "build" | "check") {
-        return Err(format!("unknown command `{command}`"));
+    match command.as_str() {
+        "run" | "build" | "check" | "test" => {}
+        "help" | "--help" | "-h" => return Ok(Request::Help),
+        "--version" | "-V" => return Ok(Request::Version),
+        _ => return Err(format!("unknown command `{command}`")),
     }
+    // An option that does nothing would leave the user looking for its effect.
+    let only_for = |option: &str, commands: &[&str]| match commands.contains(&&*command) {
+        true => Ok(()),
+        false => {
+            let commands: Vec<String> = commands.iter().map(|c| format!("`{c}`")).collect();
+            let commands = match commands.split_last() {
+                Some((last, rest)) if !rest.is_empty() => {
+                    format!("{} and {last}", rest.join(", "))
+                }
+                _ => commands.concat(),
+            };
+            Err(format!("`{option}` only applies to {commands}"))
+        }
+    };
+    let compiling = ["run", "build", "test"];
     let mut args = Args {
-        command,
-        file: PathBuf::new(),
+        command: command.clone(),
+        path: PathBuf::from("."),
         release: false,
         emit_c: false,
         timings: false,
         cc: None,
         out: None,
         color: ColorChoice::Auto,
+        filter: None,
+        jobs: None,
     };
-    let mut file = None;
+    let mut path = None;
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--release" => args.release = true,
-            "--emit=c" => args.emit_c = true,
+            "--help" | "-h" => return Ok(Request::Help),
+            "--release" => {
+                only_for("--release", &compiling)?;
+                args.release = true;
+            }
+            "--emit=c" => {
+                only_for("--emit=c", &["run", "build"])?;
+                args.emit_c = true;
+            }
             "--timings" => args.timings = true,
             "-o" => {
+                only_for("-o", &["build"])?;
                 let path = it.next().filter(|p| !p.is_empty());
                 args.out = Some(path.ok_or("`-o` needs a path")?.into());
             }
-            _ if a.starts_with("--cc=") => args.cc = Some(a["--cc=".len()..].to_string()),
+            "--filter" => {
+                only_for("--filter", &["test"])?;
+                args.filter = Some(it.next().ok_or("`--filter` needs a text")?);
+            }
+            "--jobs" => {
+                only_for("--jobs", &["test"])?;
+                let jobs = it.next().and_then(|n| n.parse().ok());
+                let jobs = jobs.filter(|&n| n > 0);
+                args.jobs = Some(jobs.ok_or("`--jobs` needs a number, 1 or more")?);
+            }
+            _ if a.starts_with("--cc=") => {
+                only_for("--cc", &compiling)?;
+                args.cc = Some(a["--cc=".len()..].to_string());
+            }
             _ if a.starts_with("--color=") => {
                 args.color = ColorChoice::parse(&a["--color=".len()..])?;
             }
             _ if a.starts_with('-') => return Err(format!("unknown option `{a}`")),
-            _ if file.is_none() => file = Some(PathBuf::from(a)),
+            _ if path.is_none() => path = Some(PathBuf::from(a)),
             _ => return Err(format!("unexpected argument `{a}`")),
         }
     }
-    args.file = file.ok_or("missing input file")?;
-    if args.file.extension().is_none_or(|e| e != "fe") {
-        return Err(format!(
-            "`{}` is not a Ferro source file (expected a `.fe` extension)",
-            args.file.display()
-        ));
+    if let Some(path) = path {
+        if command == "test" && path.is_file() {
+            return Err(format!(
+                "`{}` is a file (`test` takes the directory of a package)",
+                path.display()
+            ));
+        }
+        if path.exists() && !path.is_dir() && path.extension().is_none_or(|e| e != "fe") {
+            return Err(format!(
+                "`{}` is not a Ferro source file (expected a `.fe` extension)",
+                path.display()
+            ));
+        }
+        args.path = path;
     }
-    Ok(args)
+    Ok(Request::Compile(args))
+}
+
+/// Prints `text` to stdout. If nobody reads it, as in `ferro --help | true`,
+/// that is no error.
+fn print(text: &str) {
+    let _ = std::io::stdout().write_all(text.as_bytes());
 }
 
 fn install_ice_hook() {
@@ -148,104 +242,105 @@ fn main() -> ExitCode {
         return fmt::run(std::env::args_os().skip(2)).unwrap_or_else(usage_error);
     }
     let args = match parse_args() {
-        Ok(a) => a,
+        Ok(Request::Compile(a)) => a,
+        Ok(Request::Help) => {
+            print(USAGE);
+            return ExitCode::SUCCESS;
+        }
+        Ok(Request::Version) => {
+            print(concat!("ferro ", env!("CARGO_PKG_VERSION"), "\n"));
+            return ExitCode::SUCCESS;
+        }
         Err(e) => return usage_error(e),
     };
-    let text = match std::fs::read_to_string(&args.file) {
-        Ok(t) => t,
+    if args.command == "test" {
+        return test::test(&args);
+    }
+    let program = match Program::load(&args.path) {
+        Ok(program) => program,
         Err(e) => {
-            eprintln!("error: cannot read `{}`: {e}", args.file.display());
+            eprintln!("error: {e}");
             return ExitCode::from(1);
         }
     };
-    let name = args
-        .file
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let mut file = SourceFile::new(name, text);
-    // The generated C's `#line` directives name the absolute path, so a
-    // debugger finds the source from any directory.
-    file.path = std::fs::canonicalize(&args.file)
-        .ok()
-        .map(|p| p.to_string_lossy().into_owned());
-    let stem = args
-        .file
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or("out".into());
     let mut timings = Timings::default();
-    let code = run(&args, &file, &stem, &mut timings);
+    let code = run(&args, &program, &mut timings);
     if args.timings {
         eprint!("{}", timings.report());
     }
     code
 }
 
-fn run(args: &Args, file: &SourceFile, stem: &str, timings: &mut Timings) -> ExitCode {
-    let color = args.color.enabled();
+fn run(args: &Args, program: &Program, timings: &mut Timings) -> ExitCode {
+    let color = args.color.enabled(&std::io::stderr());
     if args.command == "check" {
-        return match ferro_driver::check(file, timings) {
+        return match ferro_driver::check(program, timings) {
             Ok(fe) => {
-                warn(&fe.warnings, file, color);
+                warn(&fe.warnings, program, color);
                 ExitCode::SUCCESS
             }
-            Err(diags) => report(&diags, file, color),
+            Err(diags) => report(&diags, program, color),
         };
     }
-    if args.emit_c {
-        match ferro_driver::compile_to_c(file, args.release, &mut Timings::default()) {
-            // Warnings are reported by the build below.
-            Ok(compiled) => {
-                if let Err(e) = std::fs::write(format!("{stem}.c"), compiled.c) {
-                    eprintln!("error: cannot write `{stem}.c`: {e}");
-                    return ExitCode::from(1);
-                }
-            }
-            Err(diags) => return report(&diags, file, color),
-        }
-    }
-    let opts = BuildOptions {
-        release: args.release,
-        sanitize: false,
-        cc: args.cc.clone(),
-    };
-    let (out, temp) = match (&args.command[..], &args.out) {
-        ("build", Some(o)) if is_same_file(o, &args.file) => {
-            eprintln!("error: the output path `{}` is the input file", o.display());
+    let (out, temp) = if args.command == "build" {
+        let out = match &args.out {
+            Some(out) => out.clone(),
+            None => PathBuf::from(&program.output),
+        };
+        let mut inputs = program.sources.files().iter();
+        if inputs.any(|f| is_same_file(&out, Path::new(f.path.as_deref().unwrap_or(&f.name)))) {
+            let out = out.display();
+            eprintln!("error: the output path `{out}` is the input file");
             return ExitCode::from(1);
         }
-        ("build", Some(o)) => (o.clone(), None),
-        ("build", None) => (PathBuf::from(stem), None),
-        _ => match ferro_driver::temp_dir("ferro-run") {
-            Ok(dir) => (dir.join(stem), Some(dir)),
+        if args.out.is_none() && out.is_dir() {
+            let out = out.display();
+            eprintln!("error: cannot write `{out}`: it is a directory");
+            eprintln!("note: `-o <path>` gives the executable another name");
+            return ExitCode::from(1);
+        }
+        (out, None)
+    } else {
+        match ferro_driver::temp_dir("ferro-run") {
+            Ok(dir) => (dir.join(&program.output), Some(dir)),
             Err(e) => {
                 eprintln!("error: cannot create temporary directory: {e}");
                 return ExitCode::from(1);
             }
-        },
+        }
     };
-    let code = match ferro_driver::build_executable(file, &out, &opts, timings) {
+    let code = match build(args, program, &out, timings) {
         Ok(warnings) => {
-            warn(&warnings, file, color);
+            warn(&warnings, program, color);
             if args.command == "run" {
                 execute(&out)
             } else {
                 ExitCode::SUCCESS
             }
         }
-        Err(BuildError::Compile(diags)) => report(&diags, file, color),
-        Err(BuildError::Io(e)) => {
+        Err(e) => build_failed(e, program, color),
+    };
+    if let Some(dir) = temp {
+        interrupt::remove_dir(&dir);
+    }
+    code
+}
+
+/// Prints why `program` couldn't be built to stderr.
+fn build_failed(error: BuildError, program: &Program, color: bool) -> ExitCode {
+    match error {
+        BuildError::Compile(diags) => report(&diags, program, color),
+        BuildError::Io(e) => {
             eprintln!("error: {e}");
             ExitCode::from(1)
         }
-        Err(BuildError::CcFailed { cc, stderr }) => {
-            let stderr = match stderr.trim() {
+        BuildError::CcFailed { cc, output } => {
+            let output = match output.trim() {
                 "" => "(the C compiler printed nothing)",
                 text => text,
             };
             eprintln!(
-                "internal compiler error in cc: the generated C failed to compile with `{cc}`\n{stderr}"
+                "internal compiler error in cc: the generated C failed to compile with `{cc}`\n{output}"
             );
             eprintln!(
                 "note: if `--cc` or `$CC` names an unusual C compiler, that may be the cause; \
@@ -253,19 +348,34 @@ fn run(args: &Args, file: &SourceFile, stem: &str, timings: &mut Timings) -> Exi
             );
             ExitCode::from(101)
         }
-    };
-    if let Some(dir) = temp {
-        let _ = std::fs::remove_dir_all(dir);
     }
-    code
+}
+
+/// Compiles `program` to the executable `out`, and to C if `--emit=c` asks
+/// for it. Returns the warnings.
+fn build(
+    args: &Args,
+    program: &Program,
+    out: &Path,
+    timings: &mut Timings,
+) -> Result<Vec<Diagnostic>, BuildError> {
+    let compiled = ferro_driver::compile_to_c(program, args.release, timings);
+    let compiled = compiled.map_err(BuildError::Compile)?;
+    if args.emit_c {
+        let path = format!("{}.c", program.output);
+        std::fs::write(&path, &compiled.c)
+            .map_err(|e| BuildError::Io(format!("cannot write `{path}`: {e}")))?;
+    }
+    ferro_driver::build_c(&compiled.c, out, &args.build_options(), timings)?;
+    Ok(compiled.warnings)
 }
 
 /// Renders diagnostics for stderr, coloured if `color`.
-fn render(diags: &[Diagnostic], file: &SourceFile, color: bool) -> String {
+fn render(diags: &[Diagnostic], sources: &SourceMap, color: bool) -> String {
     if color {
-        ferro_driver::render_diagnostics_color(diags, file)
+        ferro_driver::render_diagnostics_color(diags, sources)
     } else {
-        ferro_driver::render_diagnostics(diags, file)
+        ferro_driver::render_diagnostics(diags, sources)
     }
 }
 
@@ -286,26 +396,32 @@ fn is_same_file(out: &Path, input: &Path) -> bool {
 }
 
 /// Prints warnings from a successful compile to stderr.
-fn warn(warnings: &[Diagnostic], file: &SourceFile, color: bool) {
+fn warn(warnings: &[Diagnostic], program: &Program, color: bool) {
     if warnings.is_empty() {
         return;
     }
-    eprint!("{}", render(warnings, file, color));
+    eprint!("{}", render(warnings, &program.sources, color));
     eprintln!(
         "\nwarning: `{}` generated {} warning(s)",
-        file.name,
+        program.name,
         warnings.len()
     );
 }
 
 /// Prints a failed compile's diagnostics and summary line to stderr.
-fn report(diags: &[Diagnostic], file: &SourceFile, color: bool) -> ExitCode {
-    report_as("compile", diags, file, color)
+fn report(diags: &[Diagnostic], program: &Program, color: bool) -> ExitCode {
+    report_as("compile", diags, &program.sources, &program.name, color)
 }
 
 /// The same for something else that failed: `could not <what>`.
-fn report_as(what: &str, diags: &[Diagnostic], file: &SourceFile, color: bool) -> ExitCode {
-    eprint!("{}", render(diags, file, color));
+fn report_as(
+    what: &str,
+    diags: &[Diagnostic],
+    sources: &SourceMap,
+    name: &str,
+    color: bool,
+) -> ExitCode {
+    eprint!("{}", render(diags, sources, color));
     let n = diags
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -315,10 +431,7 @@ fn report_as(what: &str, diags: &[Diagnostic], file: &SourceFile, color: bool) -
     } else {
         "error"
     };
-    eprintln!(
-        "\n{error}: could not {what} `{}` due to {n} previous error(s)",
-        file.name
-    );
+    eprintln!("\n{error}: could not {what} `{name}` due to {n} previous error(s)");
     ExitCode::from(1)
 }
 

@@ -1,0 +1,25 @@
+// The message of `assert` has the condition as written, on one line.
+type P struct {
+    x: int
+}
+
+fn main() {
+    let ps = vec[P { x: 1 }, P { x: 2 }]
+    println("before")
+    assert(ps[0].x + 1 == ps[1].x && {
+        println("evaluated once")
+        true
+    })
+    assert(
+        (ps[0].x * 2 == 2) &&  // this holds
+            ps
+            .len() == "a)\n\"%d??/".len(),  // and this doesn't
+    )
+    println("never")
+}
+
+// expect:
+// before
+// evaluated once
+// expect-exit: 101
+// expect-stderr: panic at assert_fails.fe:13:5: assertion failed: (ps[0].x * 2 == 2) && ps.len() == "a)\n\"%d??/".len()

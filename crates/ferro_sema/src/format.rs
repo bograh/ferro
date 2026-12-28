@@ -1,7 +1,7 @@
-//! Parsing of the format strings of `println` and `format`: `{}` and
-//! `{:?}` are placeholders, `{{` and `}}` are literal braces.
+//! Parsing of the format strings of `println`, `format` and `panic`: `{}`
+//! and `{:?}` are placeholders, `{{` and `}}` are literal braces.
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FmtPiece {
     Lit(String),
     /// A placeholder: `{}` (`debug: false`) or `{:?}` (`debug: true`).

@@ -62,7 +62,7 @@ fn sanitizer_reports_name_fe_lines() {
         sanitize: true,
         ..BuildOptions::default()
     };
-    ferro_driver::build_executable(&file, &exe, &opts, &mut Timings::default()).unwrap();
+    ferro_driver::build_executable(&file.into(), &exe, &opts, &mut Timings::default()).unwrap();
     let output = Command::new(&exe).output().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     let stderr = String::from_utf8_lossy(&output.stderr);

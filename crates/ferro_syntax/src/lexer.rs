@@ -11,20 +11,23 @@ use crate::Interner;
 use crate::token::{Token, TokenKind};
 
 pub fn lex(src: &str, interner: &mut Interner, diags: &mut Diagnostics) -> Vec<Token> {
-    lex_into(vec![], src, interner, diags)
+    lex_into(vec![], src, 0, interner, diags)
 }
 
-/// `lex`, but the result takes the place of `tokens`: a caller that reads
-/// the same amount of text again saves the memory.
+/// `lex` for a file whose first byte has the position `base` (see
+/// `SourceMap`), where the result takes the place of `tokens`: a caller that
+/// reads the same amount of text again saves the memory.
 pub fn lex_into(
     mut tokens: Vec<Token>,
     src: &str,
+    base: u32,
     interner: &mut Interner,
     diags: &mut Diagnostics,
 ) -> Vec<Token> {
     tokens.clear();
     let mut lexer = Lexer {
         src,
+        base,
         bytes: src.as_bytes(),
         pos: 0,
         tokens,
@@ -37,6 +40,8 @@ pub fn lex_into(
 
 struct Lexer<'a> {
     src: &'a str,
+    /// Added to every offset in `src` to make a position.
+    base: u32,
     bytes: &'a [u8],
     pos: usize,
     tokens: Vec<Token>,
@@ -73,10 +78,9 @@ impl Lexer<'_> {
                 }
             }
         }
-        let end = self.src.len() as u32;
         self.tokens.push(Token {
             kind: TokenKind::Eof,
-            span: Span::new(end, end),
+            span: self.span(self.src.len(), self.src.len()),
         });
     }
 
@@ -89,7 +93,11 @@ impl Lexer<'_> {
     }
 
     fn span_from(&self, start: usize) -> Span {
-        Span::new(start as u32, self.pos as u32)
+        self.span(start, self.pos)
+    }
+
+    fn span(&self, start: usize, end: usize) -> Span {
+        Span::new(self.base + start as u32, self.base + end as u32)
     }
 
     fn push(&mut self, kind: TokenKind, start: usize) {
@@ -113,7 +121,7 @@ impl Lexer<'_> {
         }
         self.tokens.push(Token {
             kind: TokenKind::Newline,
-            span: Span::new(start as u32, start as u32 + 1),
+            span: self.span(start, start + 1),
         });
     }
 
@@ -295,10 +303,8 @@ impl Lexer<'_> {
                 Some(c) => value.push(c),
                 None => {
                     self.error(
-                        Diagnostic::error("E0002", "unterminated string literal").primary(
-                            Span::new(start as u32, start as u32 + 1),
-                            "string starts here",
-                        ),
+                        Diagnostic::error("E0002", "unterminated string literal")
+                            .primary(self.span(start, start + 1), "string starts here"),
                     );
                     break;
                 }

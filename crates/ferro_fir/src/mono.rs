@@ -55,9 +55,13 @@ pub fn specialize(m: FirModule) -> Result<FirModule, Box<Diagnostic>> {
             }
         })
         .collect();
-    let Source::Ordinary(main) = sources[m.main] else {
-        panic!("`main` has type parameters");
+    // Where the program can start: `main` and the tests.
+    let start = |f: usize| match sources[f] {
+        Source::Ordinary(i) => i,
+        Source::Generic(_) => panic!("`main` or a test has type parameters"),
     };
+    let main = m.main.map(start);
+    let tests = m.tests.into_iter().map(start).collect();
     let mut s = Specializer {
         tcx: m.tcx,
         copies: vec![0; sources.len()],
@@ -84,6 +88,7 @@ pub fn specialize(m: FirModule) -> Result<FirModule, Box<Diagnostic>> {
     Ok(FirModule {
         fns,
         main,
+        tests,
         tcx: s.tcx,
         ops: s.ops,
         dyn_fns: s.dyn_fns,
@@ -446,7 +451,8 @@ pub(crate) mod tests {
             Program {
                 m: FirModule {
                     fns: vec![],
-                    main: 0,
+                    main: Some(0),
+                    tests: vec![],
                     tcx: TyCtx::new(),
                     ops: HashMap::new(),
                     dyn_fns: HashMap::new(),
@@ -563,11 +569,11 @@ pub(crate) mod tests {
             ],
         );
         p.func("lone", &[], &[], &[(0, &[Ty::STRING])]);
-        p.m.main = 3;
+        p.m.main = Some(3);
         crate::validate(&p.m).unwrap();
         let m = specialize(p.m.clone()).unwrap();
         crate::validate(&m).unwrap();
-        assert_eq!(m.fns[m.main].name, "main");
+        assert_eq!(m.fns[m.main.unwrap()].name, "main");
         assert_eq!(
             summary(&m),
             [
@@ -676,7 +682,7 @@ pub(crate) mod tests {
             &[],
             &[(0, &[Ty::I64]), (0, &[Ty::STRING]), (0, &[Ty::UNIT])],
         );
-        p.m.main = 1;
+        p.m.main = Some(1);
         let whole = |l| Place::local(Local(l));
         let places = [
             whole(1),

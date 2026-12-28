@@ -114,7 +114,11 @@ fn dyn_ops(tcx: &TyCtx, f: &FirFn, value: &Operand, ty: Ty) -> Vec<(Op, Ty)> {
 fn callee_ops(tcx: &TyCtx, f: &FirFn, callee: &Callee, args: &[Operand]) -> Vec<(Op, Ty)> {
     match callee {
         Callee::Op(op, ty) => vec![(*op, *ty)],
-        Callee::Print { pieces, .. } | Callee::Format { pieces } => {
+        Callee::Print { pieces, .. }
+        | Callee::Format { pieces }
+        | Callee::Panic {
+            message: PanicMessage::Format(pieces),
+        } => {
             let placeholders = pieces.iter().filter_map(|p| match p {
                 FmtPiece::Lit(_) => None,
                 FmtPiece::Arg { debug } => Some(*debug),
@@ -160,7 +164,9 @@ fn callee_ops(tcx: &TyCtx, f: &FirFn, callee: &Callee, args: &[Operand]) -> Vec<
         Callee::Fn(..)
         | Callee::Dyn(..)
         | Callee::Value(_)
-        | Callee::Panic { .. }
+        | Callee::Panic {
+            message: PanicMessage::Assert(_),
+        }
         | Callee::MemSwap
         | Callee::MemReplace
         | Callee::MemTake

@@ -1,0 +1,45 @@
+// `unwrap()` on an `Err` shows the error with `{:?}` inside a generic
+// function too. The error needs no trait for that, and its own `to_string`
+// isn't used.
+type Problem struct {
+    code: int
+    retry: fn(int) -> int
+    cause: Box[dyn Display]
+}
+
+impl Display for Problem {
+    fn to_string(&self) -> String { panic("not for this") }
+}
+
+impl Drop for Problem {
+    fn drop(&mut self) { println("drop {}", self.code) }
+}
+
+type Error[E] enum {
+    One(error: E)
+    Many(errors: Vec[E])
+}
+
+fn take[T, E](r: Result[T, E]) -> T { r.unwrap() }
+
+fn problem(n: int) -> Problem {
+    Problem { code: n, retry: fn(x: int) => x + n, cause: Box.new("why") }
+}
+
+fn main() {
+    let fine: Result[int, Error[Problem]] = Ok(1)
+    println("{}", take(fine))
+    let failed: Result[int, Problem] = Err(problem(1))
+    println("{}", failed.unwrap_or(2))
+    let one: Result[(), Error[Problem]] = Ok(())
+    one.unwrap()
+    let many: Result[String, Error[Problem]] = Err(Error.Many(vec[problem(2), problem(3)]))
+    println("{}", take(many))
+}
+
+// expect:
+// 1
+// drop 1
+// 2
+// expect-exit: 101
+// expect-stderr: panic at unwrap_err_generic.fe:23:41: called `unwrap()` on an `Err` value: Many([Problem { code: 2, retry: <fn>, cause: "why" }, Problem { code: 3, retry: <fn>, cause: "why" }])

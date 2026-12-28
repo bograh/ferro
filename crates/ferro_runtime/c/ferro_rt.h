@@ -24,6 +24,17 @@ typedef uint8_t ferro_unit;
  * handlers (_Exit), so leak checkers don't report the values a panic
  * abandons. */
 _Noreturn void ferro_panic(const char *msg, const char *loc);
+/* The same for a message in several parts: they are written to stderr
+ * between these two. */
+void ferro_panic_start(const char *loc);
+_Noreturn void ferro_panic_end(void);
+/* Marks the functions that write such a message. They stay out of the
+ * functions that panic, which may be small and called often. */
+#if defined(__GNUC__) && !defined(__TINYC__)
+#define FERRO_COLD __attribute__((cold, noinline))
+#else
+#define FERRO_COLD
+#endif
 /* Memory for boxes. ferro_alloc panics when memory runs out. */
 void *ferro_alloc(size_t size);
 void ferro_free(void *p);

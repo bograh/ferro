@@ -1,0 +1,17 @@
+// A program of several files. They see each other's declarations, whichever
+// comes first. `leftover_test.fe` isn't part of it, and neither is what is
+// in `other`.
+
+fn main() {
+    var store = Store.new()
+    store.add(Item { name: "bolt", price: 3 })
+    store.add(Item { name: "nut", price: 2 })
+    println("{} items, {} in all", store.items.len(), store.total())
+    println("{}", describe(&store.items[1]))
+    println("{}", largest(vec[4, 9, 2]).unwrap())
+}
+
+// expect:
+// 2 items, 5 in all
+// nut for 2
+// 9

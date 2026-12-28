@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use ferro_codegen_c::CodegenOptions;
 use ferro_diag::{Diagnostics, SourceFile, Span};
-use ferro_driver::{BuildOptions, Timings};
+use ferro_driver::{BuildOptions, Program, Timings};
 use ferro_fir::*;
 use ferro_sema::{
     AdtDef, AdtKind, AdtTemplate, Bound, CallRes, MethodRes, ParamDef, Tables, TemplateId,
@@ -137,7 +137,7 @@ fn check(src: &str) -> (Module, Tables, Interner) {
     let mut diags = Diagnostics::new();
     let m = ferro_syntax::parse(&file, &mut interner, &mut diags);
     let t = ferro_sema::check(&m, &interner, &mut diags);
-    let shown = ferro_driver::render_diagnostics(&diags.into_vec(), &file);
+    let shown = ferro_driver::render_diagnostics(&diags.into_vec(), &file.into());
     assert!(!shown.contains("error["), "{shown}");
     (m, t, interner)
 }
@@ -369,7 +369,7 @@ fn write_main(m: &mut FirModule, count: usize) {
         stmts: vec![],
         term: Terminator::Return,
     });
-    let main = m.main;
+    let main = m.main.unwrap();
     m.fns[main].locals = locals;
     m.fns[main].blocks = blocks;
 }
@@ -410,7 +410,11 @@ fn generic_c(body: &str, stand_in: &str, bounds: &[Bound], args: &[Arg]) -> Stri
     assert!(!fir.has_generics());
     validate(&fir).unwrap();
     let file = SourceFile::new("t.fe", src);
-    ferro_codegen_c::generate(&fir, &file, &CodegenOptions { checked: true })
+    let opts = CodegenOptions {
+        checked: true,
+        c_file: "t.c".to_string(),
+    };
+    ferro_codegen_c::generate(&fir, &file.into(), &opts)
 }
 
 /// Builds `c`, runs it and returns what it prints.
@@ -436,9 +440,10 @@ fn run_c(c: &str, name: &str, sanitize: bool) -> String {
 fn expected(body: &str, a: &Arg, name: &str) -> String {
     let main = "fn main() { run(make0()) }\n";
     let src = format!("{}{DECLS}{}{main}", with_type(body, a.ty), maker(0, a));
-    let file = SourceFile::new("t.fe", src);
-    let compiled = ferro_driver::compile_to_c(&file, false, &mut Timings::default());
-    let c = compiled.unwrap_or_else(|d| panic!("{}", ferro_driver::render_diagnostics(&d, &file)));
+    let program = Program::from(SourceFile::new("t.fe", src));
+    let compiled = ferro_driver::compile_to_c(&program, false, &mut Timings::default());
+    let c = compiled
+        .unwrap_or_else(|d| panic!("{}", ferro_driver::render_diagnostics(&d, &program.sources)));
     run_c(&c.c, name, false)
 }
 

@@ -19,7 +19,7 @@ fn greet(times: int) {          // no `->`: returns ()
 
 - Parameter types and the return type are always written out; types are inferred only inside function bodies.
 - The body's final expression is the return value. `return expr` returns early.
-- Functions may be declared in any order and may call each other recursively.
+- Functions may be declared in any order, in [any file of the program](16-the-ferro-tool.md#files-and-directories), and may call each other recursively.
 - A function can take type parameters, as in `fn last[T](v: Vec[T]) -> Option[T]`: see [Generics](19-generics.md).
 - Every program needs `fn main()`, with no parameters and no return type.
 - A function is a value: it can be passed to another one, `apply(add, 1, 2)`, or stored, `let f = add`, and called from there, `f(1, 2)`. Its type is written `fn(int, int) -> int`. A function can also be written in place, `fn(x) => x + 1`: see [Functions as values and closures](21-closures.md).

@@ -1,0 +1,14 @@
+// `NaN` isn't equal to itself, and `()` is.
+fn main() {
+    let nan = 0.0 / 0.0
+    assert_eq((), ())
+    assert_eq((0.0, 1), (-0.0, 1))
+    let small: f32 = 0.1
+    assert_eq(small, small)
+    assert_eq(nan, nan)
+}
+
+// expect-exit: 101
+// expect-stderr: panic at assert_eq_nan.fe:8:5: assertion failed: `a == b`
+// expect-stderr:   a: NaN
+// expect-stderr:   b: NaN

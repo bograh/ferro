@@ -58,15 +58,15 @@ The test harness runs `gen.py --lines 3000`, with and without `--generics`, and 
 
 The results are tracked over time to spot regressions. They don't fail CI, because timings depend on the machine ([spec §5.5](../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md)). Only the 50 ms check on the examples gives the script a failing exit status.
 
-## Comparing with Go and Rust
+## Comparing with Go, Rust, C and C++
 
-`compare/` holds six programs written the same way in Ferro, Go and Rust, and a generator for one large program in each language. This needs `go` and `rustc` on `PATH`, and takes about two minutes:
+`compare/` holds six programs written the same way in Ferro, Go, Rust, C and C++, and a generator for one large program in each language. This needs `go`, `rustc` and a C and a C++23 compiler (`$CC` and `$CXX`, or `cc` and `c++`) on `PATH`, and takes about five minutes:
 
 ```console
 $ python3 bench/compare/run.py
 ```
 
-It checks that the three versions of each program print the same thing, times them, times debug and optimized builds of the large program, and writes the medians to `web/src/data/benchmarks.json`. The [benchmarks page](../web/src/content/docs/docs/benchmarks.mdx) shows those numbers and explains the method. Leave the machine idle while it runs.
+It checks that all versions of each program print the same thing, times them, times debug and optimized builds of the large program, and writes the medians to `web/src/data/benchmarks.json`. The [benchmarks page](../web/src/content/docs/docs/benchmarks.mdx) shows those numbers and explains the method. Leave the machine idle while it runs.
 
 | Option | Meaning |
 |---|---|

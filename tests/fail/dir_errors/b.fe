@@ -1,0 +1,13 @@
+// A directory can be checked without a `main`.
+
+fn area(s: &Shape) -> int { missing(s) } // error: E0212 @ 3:4
+// error: E0201 @ 3
+
+type Shape enum { Round } // error: E0212 @ 6:6
+
+fn big(s: Shape) -> int {
+    match 1 {
+        _ => 2
+        1 => 3 // warning: W0402 @ 11
+    }
+}

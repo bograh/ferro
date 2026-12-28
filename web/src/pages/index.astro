@@ -209,10 +209,11 @@ const roadmap = [
 
           <div class="speed">
             <div class="intro">
-              <h2 id="speed">Level with Go and Rust on floats, behind on text and builds</h2>
+              <h2 id="speed">Level with Go and Rust on number crunching, behind on text and debug builds</h2>
               <p>
-                The same programs, written the same way in each language and timed on one laptop,
-                with Ferro {data.versions.ferro}. Shorter bars are better. <a href="/docs/benchmarks/">How this was measured</a>
+                The same programs, written the same way in each language and timed on one machine,
+                with Ferro {data.versions.ferro}. C and C++ don’t check
+                indexes; the others do. Shorter bars are better. <a href="/docs/benchmarks/">How this was measured</a>
               </p>
             </div>
             <section aria-labelledby="running">
@@ -260,8 +261,8 @@ const roadmap = [
         <div class="prose">
           <h2 id="roadmap">Not ready for production</h2>
           <p>
-            Ferro is at v0.2, which added generics, traits, closures and <code>Rc</code>. It compiles
-            single-file programs, and the parts in the
+            Ferro is at v0.2, which added generics, traits, closures and <code>Rc</code>. It has no
+            packages yet, and the parts in the
             <a href="/docs/">language guide</a> work today. The syntax and the library will still
             change. This is what comes next.
           </p>

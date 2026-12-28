@@ -36,6 +36,13 @@
 //! Run programs must compile without warnings, and each example must have
 //! an `// expect:` block.
 //!
+//! A directory in one of these places is one test too: a program of all the
+//! `.fe` files in it, as `ferro run` and `ferro check` see it. The
+//! annotations of a run program can stand in any of its files. An `error` or
+//! `warning` annotation is about the file it stands in. A directory in
+//! `tests/fail` with `_test.fe` files is a package under `ferro test`, which
+//! includes them.
+//!
 //! `bench_program_checks` and `bench_generic_program_checks` generate a
 //! small version of the benchmark program with `bench/gen.py` and check,
 //! build and run it; they are skipped when `python3` is not on `PATH`, like
@@ -46,7 +53,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use ferro_diag::SourceFile;
-use ferro_driver::{BuildError, BuildOptions, Timings};
+use ferro_driver::{BuildError, BuildOptions, Program, Timings};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -55,22 +62,23 @@ fn root() -> PathBuf {
         .unwrap()
 }
 
-fn fe_files(dir: &str) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(root().join(dir))
+/// The programs in `dir`: the `.fe` files, and the directories.
+fn programs(dir: &str) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(root().join(dir))
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "fe"))
+        .filter(|p| p.is_dir() || p.extension().is_some_and(|e| e == "fe"))
         .collect();
-    files.sort();
-    assert!(!files.is_empty(), "no .fe files in {dir}");
-    files
+    paths.sort();
+    assert!(!paths.is_empty(), "no .fe files in {dir}");
+    paths
 }
 
 /// The programs the run passes compile and execute: `tests/run` and the
 /// examples.
 fn run_files() -> Vec<PathBuf> {
-    let mut files = fe_files("tests/run");
-    files.extend(fe_files("examples"));
+    let mut files = programs("tests/run");
+    files.extend(programs("examples"));
     assert_unique_stems(&files);
     files
 }
@@ -106,9 +114,26 @@ fn run_programs_must_not_share_a_stem() {
     assert_unique_stems(&["tests/run/a.fe".into(), "examples/a.fe".into()]);
 }
 
-fn load(path: &Path) -> SourceFile {
-    let name = path.file_name().unwrap().to_string_lossy().into_owned();
-    SourceFile::new(name, std::fs::read_to_string(path).unwrap())
+fn load(path: &Path) -> Program {
+    Program::load(path).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The program in `path` for a fail test, with its tests if there are any.
+fn load_with_tests(path: &Path) -> Program {
+    let is_test = |e: std::fs::DirEntry| e.file_name().to_string_lossy().ends_with("_test.fe");
+    let mut files = std::fs::read_dir(path).into_iter().flatten().flatten();
+    if !files.any(is_test) {
+        return load(path);
+    }
+    Program::load_tests(path).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The text of all files of `program`. The empty line between two
+/// files ends an `// expect:` block.
+fn all_text(program: &Program) -> String {
+    let files = program.sources.files().iter();
+    let texts: Vec<&str> = files.map(|f| f.text.as_str()).collect();
+    texts.join("\n\n")
 }
 
 struct Expect {
@@ -133,7 +158,8 @@ fn parse_expect(src: &str) -> Expect {
         } else if line == "// mode: release" {
             release = true;
         } else if let Some(text) = line.strip_prefix("// expect-stderr:") {
-            stderr.push(text.trim().to_string());
+            // The second line of a message can start with spaces.
+            stderr.push(text.strip_prefix(' ').unwrap_or(text).to_string());
         } else if let Some(text) = line.strip_prefix("// stdin:") {
             stdin.push_str(text.strip_prefix(' ').unwrap_or(text));
             stdin.push('\n');
@@ -159,18 +185,19 @@ fn parse_expect(src: &str) -> Expect {
 }
 
 /// A diagnostic, or an annotation that expects one: its code, and where
-/// its primary label starts. An annotation without a column matches any
-/// column on its line.
+/// its primary label starts (line 0 of the first file if it has none). An
+/// annotation without a column matches any column on its line.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Reported {
     code: String,
+    file: String,
     line: usize,
     col: Option<usize>,
 }
 
 impl std::fmt::Display for Reported {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{} @ {}", self.code, self.line)?;
+        write!(f, "{} @ {}:{}", self.code, self.file, self.line)?;
         match self.col {
             Some(col) => write!(f, ":{col}"),
             None => Ok(()),
@@ -183,9 +210,10 @@ fn list(reported: &[Reported]) -> String {
     format!("[{}]", items.join(", "))
 }
 
-/// The `// error:` and `// warning:` annotations.
-fn parse_errors(src: &str) -> Vec<Reported> {
-    let mut errors: Vec<Reported> = src
+/// The `// error:` and `// warning:` annotations of `file`.
+fn parse_errors(file: &SourceFile) -> Vec<Reported> {
+    let errors = file
+        .text
         .lines()
         .filter_map(|l| {
             l.split_once("// error:")
@@ -202,13 +230,12 @@ fn parse_errors(src: &str) -> Vec<Reported> {
             };
             Reported {
                 code: code.trim().to_string(),
+                file: file.name.clone(),
                 line: line.parse().expect("bad line number"),
                 col,
             }
-        })
-        .collect();
-    errors.sort();
-    errors
+        });
+    errors.collect()
 }
 
 /// Whether the diagnostics `got` (all with columns) are exactly the
@@ -220,7 +247,8 @@ fn matches_annotations(expected: &[Reported], got: &[Reported]) -> bool {
         expected.iter().partition(|e| e.col.is_some());
     for e in pinned.into_iter().chain(loose) {
         let hit = left.iter().position(|g| {
-            g.code == e.code && g.line == e.line && (e.col.is_none() || g.col == e.col)
+            let at = (&g.code, &g.file, g.line) == (&e.code, &e.file, e.line);
+            at && (e.col.is_none() || g.col == e.col)
         });
         match hit {
             Some(i) => {
@@ -234,13 +262,14 @@ fn matches_annotations(expected: &[Reported], got: &[Reported]) -> bool {
 
 /// Builds and runs one run program; `Err` describes the failure.
 fn run_one(path: &Path, out_dir: &Path, sanitize: bool, cc: &Option<String>) -> Result<(), String> {
-    let file = load(path);
-    let mut expect = parse_expect(&file.text);
+    let program = load(path);
+    let text = all_text(&program);
+    let mut expect = parse_expect(&text);
     let example = path.parent().is_some_and(|d| d.ends_with("examples"));
-    if example && !has_expect_block(&file.text) {
+    if example && !has_expect_block(&text) {
         return Err(format!(
             "{}: an example needs an `// expect:` block",
-            file.name
+            program.name
         ));
     }
     let exe = out_dir.join(path.file_stem().unwrap());
@@ -249,23 +278,23 @@ fn run_one(path: &Path, out_dir: &Path, sanitize: bool, cc: &Option<String>) -> 
         release: expect.release,
         cc: cc.clone(),
     };
-    match ferro_driver::build_executable(&file, &exe, &opts, &mut Timings::default()) {
+    match ferro_driver::build_executable(&program, &exe, &opts, &mut Timings::default()) {
         Ok(w) if w.is_empty() => {}
         Ok(w) => {
             return Err(format!(
                 "{}: unexpected warnings:\n{}",
-                file.name,
-                ferro_driver::render_diagnostics(&w, &file)
+                program.name,
+                ferro_driver::render_diagnostics(&w, &program.sources)
             ));
         }
         Err(BuildError::Compile(d)) => {
             return Err(format!(
                 "{}: failed to compile:\n{}",
-                file.name,
-                ferro_driver::render_diagnostics(&d, &file)
+                program.name,
+                ferro_driver::render_diagnostics(&d, &program.sources)
             ));
         }
-        Err(e) => return Err(format!("{}: build error: {e:?}", file.name)),
+        Err(e) => return Err(format!("{}: build error: {e:?}", program.name)),
     }
     let mut child = Command::new(&exe)
         .current_dir(root())
@@ -295,7 +324,7 @@ fn run_one(path: &Path, out_dir: &Path, sanitize: bool, cc: &Option<String>) -> 
     if stdout != expect.stdout || code != expect.exit || !stderr_ok {
         return Err(format!(
             "{}: expected exit {} and stdout:\n{}\nand stderr lines {:?}\ngot exit {code} and stdout:\n{stdout}\nstderr:\n{stderr}",
-            file.name, expect.exit, expect.stdout, expect.stderr
+            program.name, expect.exit, expect.stdout, expect.stderr
         ));
     }
     Ok(())
@@ -351,7 +380,7 @@ fn read_line_raw_bytes() {
     println("{:?}", read_line())
 }
 "#;
-    let file = SourceFile::new("raw_bytes.fe".to_string(), src.to_string());
+    let program = Program::from(SourceFile::new("raw_bytes.fe", src));
     let dir = ferro_driver::temp_dir("ferro-raw").unwrap();
     let exe = dir.join("raw_bytes");
     let opts = BuildOptions {
@@ -359,7 +388,7 @@ fn read_line_raw_bytes() {
         release: false,
         cc: None,
     };
-    if let Err(e) = ferro_driver::build_executable(&file, &exe, &opts, &mut Timings::default()) {
+    if let Err(e) = ferro_driver::build_executable(&program, &exe, &opts, &mut Timings::default()) {
         panic!("raw_bytes.fe failed to build: {e:?}");
     }
     let mut child = Command::new(&exe)
@@ -425,8 +454,8 @@ fn generated_c_is_iso_c11() {
     let mut failures = vec![];
     let mut sources = vec![dir.join(ferro_runtime::SOURCE_NAME)];
     for path in run_files() {
-        let file = load(&path);
-        let c = match ferro_driver::compile_to_c(&file, false, &mut Timings::default()) {
+        let program = load(&path);
+        let c = match ferro_driver::compile_to_c(&program, false, &mut Timings::default()) {
             Ok(compiled) => compiled.c,
             Err(_) => continue, // reported by run_tests
         };
@@ -461,32 +490,41 @@ fn generated_c_is_iso_c11() {
 #[test]
 fn fail_tests() {
     let mut failures = vec![];
-    for path in fe_files("tests/fail") {
-        let file = load(&path);
-        let expected = parse_errors(&file.text);
+    for path in programs("tests/fail") {
+        let program = load_with_tests(&path);
+        let files = program.sources.files();
+        let mut expected: Vec<Reported> = files.iter().flat_map(parse_errors).collect();
+        expected.sort();
         assert!(
             !expected.is_empty(),
             "{}: no `// error:` or `// warning:` annotations",
-            file.name
+            program.name
         );
         // An internal compiler error panics; report it as this file's
         // failure instead of hiding the results for the other files.
         let checked = std::panic::catch_unwind(|| {
-            match ferro_driver::check(&file, &mut Timings::default()) {
+            match ferro_driver::check(&program, &mut Timings::default()) {
                 Ok(fe) => fe.warnings,
                 Err(d) => d,
             }
         });
         let Ok(diags) = checked else {
-            failures.push(format!("{}: the compiler panicked", file.name));
+            failures.push(format!("{}: the compiler panicked", program.name));
             continue;
         };
         let mut got: Vec<Reported> = diags
             .iter()
             .map(|d| {
-                let (line, col) = d.primary_span().map_or((0, 0), |s| file.line_col(s.lo));
+                let (file, (line, col)) = match d.primary_span() {
+                    Some(s) => {
+                        let file = program.sources.file_at(s.lo);
+                        (file, file.line_col(s.lo))
+                    }
+                    None => (&files[0], (0, 0)),
+                };
                 Reported {
                     code: d.code.to_string(),
+                    file: file.name.clone(),
                     line,
                     col: Some(col),
                 }
@@ -496,10 +534,10 @@ fn fail_tests() {
         if !matches_annotations(&expected, &got) {
             failures.push(format!(
                 "{}: expected {}, got {}\n{}",
-                file.name,
+                program.name,
                 list(&expected),
                 list(&got),
-                ferro_driver::render_diagnostics(&diags, &file)
+                ferro_driver::render_diagnostics(&diags, &program.sources)
             ));
         }
     }
@@ -545,16 +583,16 @@ fn check_bench_program(flags: &[&str]) {
         .status()
         .unwrap();
     assert!(status.success(), "bench/gen.py failed");
-    let file = load(&path);
-    match ferro_driver::check(&file, &mut Timings::default()) {
+    let program = load(&path);
+    match ferro_driver::check(&program, &mut Timings::default()) {
         Ok(fe) => assert!(
             fe.warnings.is_empty(),
             "unexpected warnings:\n{}",
-            ferro_driver::render_diagnostics(&fe.warnings, &file)
+            ferro_driver::render_diagnostics(&fe.warnings, &program.sources)
         ),
         Err(d) => panic!(
             "failed to check:\n{}",
-            ferro_driver::render_diagnostics(&d, &file)
+            ferro_driver::render_diagnostics(&d, &program.sources)
         ),
     }
     let exe = dir.join("bench");
@@ -563,7 +601,7 @@ fn check_bench_program(flags: &[&str]) {
         release: false,
         cc: None,
     };
-    if let Err(e) = ferro_driver::build_executable(&file, &exe, &opts, &mut Timings::default()) {
+    if let Err(e) = ferro_driver::build_executable(&program, &exe, &opts, &mut Timings::default()) {
         panic!("bench.fe failed to build: {e:?}");
     }
     let output = Command::new(&exe).output().unwrap();

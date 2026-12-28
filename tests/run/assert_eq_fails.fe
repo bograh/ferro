@@ -1,0 +1,44 @@
+// `assert_eq` in a generic function shows both values with `{:?}`, whatever
+// the type's own `eq` and `to_string` do.
+type Id struct {
+    n: int
+    note: String
+}
+
+impl Eq for Id {
+    fn eq(&self, other: &Self) -> bool {
+        println("eq")
+        self.n == other.n
+    }
+}
+
+impl Display for Id {
+    fn to_string(&self) -> String { panic("not for this") }
+}
+
+impl Drop for Id {
+    fn drop(&mut self) { println("drop {}", self.n) }
+}
+
+fn check[T: Eq](a: T, b: T) {
+    assert_eq(Some(Rc.new(a)), Some(Rc.new(b)))
+}
+
+fn id(n: int, note: String) -> Id { Id { n: n, note: note } }
+
+fn main() {
+    check(1.5, 1.5)
+    check(id(1, "x"), id(1, "y"))
+    check(vec[id(1, "x"), id(2, "a \"b\"\n")], vec[id(1, "x"), id(3, "")])
+}
+
+// expect:
+// eq
+// drop 1
+// drop 1
+// eq
+// eq
+// expect-exit: 101
+// expect-stderr: panic at assert_eq_fails.fe:24:5: assertion failed: `a == b`
+// expect-stderr:   a: Some([Id { n: 1, note: "x" }, Id { n: 2, note: "a \"b\"\n" }])
+// expect-stderr:   b: Some([Id { n: 1, note: "x" }, Id { n: 3, note: "" }])

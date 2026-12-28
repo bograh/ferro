@@ -1,0 +1,33 @@
+// `assert`, `assert_eq` and `panic` read their arguments, and leave them
+// where they are.
+fn eat(s: String) -> bool { s.is_empty() }
+
+fn moved(s: String) {
+    assert(eat(s))
+    assert_eq(s, "a")               // error: E0301 @ 7:15
+}
+
+fn moved_second(s: String) {
+    assert_eq("a", { let t = s; t })
+    assert(s.is_empty())            // error: E0301 @ 12:12
+}
+
+fn moved_before_panic(s: String) -> int {
+    if eat(s) {
+        panic("bad {}", s)          // error: E0301 @ 17:25
+    }
+    0
+}
+
+fn never_set(b: bool) {
+    let s = "x"
+    if b {
+        let t = s
+        panic("{}", t)
+    }
+    // The branch that moved `s` never gets here.
+    assert_eq(s, "x")
+    assert_eq(s, "x")
+}
+
+fn main() {}

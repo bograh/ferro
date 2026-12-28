@@ -1,0 +1,20 @@
+type Item struct {
+    name: String
+    price: int
+}
+
+type Store struct {
+    items: Vec[Item]
+}
+
+impl Store {
+    fn new() -> Store { Store { items: vec[] } }
+
+    fn add(&mut self, item: Item) { self.items.push(item) }
+
+    fn total(&self) -> int {
+        var sum = 0
+        for item in &self.items { sum += item.price() }
+        sum
+    }
+}

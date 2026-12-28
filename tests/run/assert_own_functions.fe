@@ -1,0 +1,40 @@
+// A program's own `assert`, `assert_eq` and `panic` come before the built-in
+// ones, and so do variables with these names.
+fn assert(what: &String, n: int) -> int {
+    println("my assert: {} {}", what, n)
+    n + 1
+}
+
+fn assert_eq[T](a: T) -> T {
+    let assert = fn(x: int) => x * 2
+    println("{}", assert(4))
+    a
+}
+
+fn panic(n: int) { println("don't: {}", n) }
+
+type Check struct {
+    assert: fn(int) -> bool
+}
+
+impl Check {
+    fn assert_eq(&self, n: int) -> bool { (self.assert)(n) }
+}
+
+fn main() {
+    let f = assert
+    println("{}", f(&"value", assert(&"call", 1)))
+    println("{}", assert_eq("one"))
+    panic(3)
+    let c = Check { assert: fn(n: int) => n > 2 }
+    println("{} {}", c.assert(3), c.assert_eq(1))
+}
+
+// expect:
+// my assert: call 1
+// my assert: value 2
+// 3
+// 8
+// one
+// don't: 3
+// true false

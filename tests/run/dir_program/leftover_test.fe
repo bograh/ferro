@@ -1,0 +1,2 @@
+// Left out by `ferro run`: this would be a second `main`.
+fn main() { nothing() }

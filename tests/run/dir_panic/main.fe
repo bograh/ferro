@@ -1,0 +1,5 @@
+// A panic names the file it is in.
+fn main() { println("start"); check(7) }
+// expect:
+// start
+// expect-exit: 101

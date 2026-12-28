@@ -8,11 +8,16 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use ferro_codegen_c::CodegenOptions;
-use ferro_diag::{Diagnostic, Diagnostics, SourceFile};
+use ferro_diag::{Diagnostic, Diagnostics, SourceMap};
 use ferro_fir::FirModule;
 use ferro_sema::Tables;
 use ferro_syntax::Interner;
-use ferro_syntax::ast::Module;
+use ferro_syntax::ast::{Module, PackageId};
+
+pub mod interrupt;
+mod program;
+
+pub use program::Program;
 
 thread_local! {
     static STAGE: Cell<&'static str> = const { Cell::new("startup") };
@@ -95,21 +100,38 @@ pub struct Frontend {
 /// but for one. Generic functions are checked once, as they are written, so
 /// only `compile_to_c` finds out if they need too many copies. Returns all
 /// diagnostics, warnings included, if any error was reported.
-pub fn check(file: &SourceFile, timings: &mut Timings) -> Result<Frontend, Vec<Diagnostic>> {
-    on_compiler_stack(|| check_here(file, timings))
+pub fn check(program: &Program, timings: &mut Timings) -> Result<Frontend, Vec<Diagnostic>> {
+    on_compiler_stack(|| check_here(program, program.needs_main, timings))
 }
 
 /// `check`, on the current thread.
-fn check_here(file: &SourceFile, timings: &mut Timings) -> Result<Frontend, Vec<Diagnostic>> {
+fn check_here(
+    program: &Program,
+    needs_main: bool,
+    timings: &mut Timings,
+) -> Result<Frontend, Vec<Diagnostic>> {
     let mut diags = Diagnostics::new();
     let mut interner = Interner::new();
     let module = stage("parse", timings, || {
-        ferro_syntax::parse(file, &mut interner, &mut diags)
+        let mut module = Module::default();
+        for (i, files) in program.packages.iter().enumerate() {
+            let package = PackageId(i as u32);
+            for &file in files {
+                let file = program.sources.file(file);
+                ferro_syntax::parse_into(&mut module, package, file, &mut interner, &mut diags);
+            }
+        }
+        module
     });
     // A parse error may have dropped `main`; don't pile "no `main`" on top.
-    let require_main = !diags.has_errors();
+    let require_main = needs_main && !diags.has_errors();
     let tables = stage("typecheck", timings, || {
-        ferro_sema::check_with(&module, &interner, &mut diags, require_main)
+        let mut tables = ferro_sema::check_with(&module, &interner, &mut diags, require_main);
+        if program.testing {
+            let is_test_file = |f| program::is_test_file(&program.sources.file(f).name);
+            ferro_sema::find_tests(&module, &interner, is_test_file, &mut tables, &mut diags);
+        }
+        tables
     });
     if diags.has_errors() {
         return Err(diags.into_vec());
@@ -145,15 +167,23 @@ fn check_here(file: &SourceFile, timings: &mut Timings) -> Result<Frontend, Vec<
 pub struct Compiled {
     pub c: String,
     pub warnings: Vec<Diagnostic>,
+    /// The names of the tests, for a program that is `testing`. The
+    /// executable runs the one whose index is its argument.
+    pub tests: Vec<String>,
 }
 
 /// Run the whole pipeline up to C source.
 pub fn compile_to_c(
-    file: &SourceFile,
+    program: &Program,
     release: bool,
     timings: &mut Timings,
 ) -> Result<Compiled, Vec<Diagnostic>> {
-    let fe = check(file, timings)?;
+    let fe = on_compiler_stack(|| check_here(program, !program.testing, timings))?;
+    let tests = fe.tables.tests.iter().map(|&test| {
+        let name = fe.tables.fn_info(test).name;
+        fe.interner.get(name).to_string()
+    });
+    let tests = tests.collect();
     let generic = fe.fir.has_generics();
     validate(&fe.fir, timings);
     let fir = stage("specialize", timings, || {
@@ -171,11 +201,16 @@ pub fn compile_to_c(
         validate(&fir, timings);
     }
     let c = stage("codegen", timings, || {
-        ferro_codegen_c::generate(&fir, file, &CodegenOptions { checked: !release })
+        let opts = CodegenOptions {
+            checked: !release,
+            c_file: format!("{}.c", program.output),
+        };
+        ferro_codegen_c::generate(&fir, &program.sources, &opts)
     });
     Ok(Compiled {
         c,
         warnings: fe.warnings,
+        tests,
     })
 }
 
@@ -204,24 +239,24 @@ pub fn format(text: &str) -> Result<String, FormatError> {
 }
 
 /// Render diagnostics as plain text, separated by blank lines.
-pub fn render_diagnostics(diags: &[Diagnostic], file: &SourceFile) -> String {
-    render_all(diags, file, ferro_diag::render)
+pub fn render_diagnostics(diags: &[Diagnostic], sources: &SourceMap) -> String {
+    render_all(diags, sources, ferro_diag::render)
 }
 
 /// Render diagnostics like [`render_diagnostics`], with ANSI colours for a
 /// terminal.
-pub fn render_diagnostics_color(diags: &[Diagnostic], file: &SourceFile) -> String {
-    render_all(diags, file, ferro_diag::render_color)
+pub fn render_diagnostics_color(diags: &[Diagnostic], sources: &SourceMap) -> String {
+    render_all(diags, sources, ferro_diag::render_color)
 }
 
 fn render_all(
     diags: &[Diagnostic],
-    file: &SourceFile,
-    render: fn(&Diagnostic, &SourceFile) -> String,
+    sources: &SourceMap,
+    render: fn(&Diagnostic, &SourceMap) -> String,
 ) -> String {
     diags
         .iter()
-        .map(|d| render(d, file))
+        .map(|d| render(d, sources))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -242,9 +277,9 @@ pub enum BuildError {
     /// The output can't be written, the C compiler could not be started
     /// or the build directory failed: a problem with the environment.
     Io(String),
-    /// The C compiler `cc` rejected our output, printing `stderr`: a
+    /// The C compiler `cc` rejected our output, printing `output`: a
     /// compiler bug, unless `cc` is an unusual compiler.
-    CcFailed { cc: String, stderr: String },
+    CcFailed { cc: String, output: String },
 }
 
 fn on_path(program: &str) -> bool {
@@ -274,7 +309,7 @@ pub fn temp_dir(prefix: &str) -> std::io::Result<PathBuf> {
     if dir.exists() {
         std::fs::remove_dir_all(&dir)?;
     }
-    std::fs::create_dir_all(&dir)?;
+    interrupt::create_dir(&dir)?;
     Ok(dir)
 }
 
@@ -354,15 +389,15 @@ fn check_output_path(out: &Path) -> Result<(), BuildError> {
     Ok(())
 }
 
-/// Compile `file` to a native executable at `out`. Returns the warnings.
+/// Compile `program` to a native executable at `out`. Returns the warnings.
 pub fn build_executable(
-    file: &SourceFile,
+    program: &Program,
     out: &Path,
     opts: &BuildOptions,
     timings: &mut Timings,
 ) -> Result<Vec<Diagnostic>, BuildError> {
-    let Compiled { c, warnings } =
-        compile_to_c(file, opts.release, timings).map_err(BuildError::Compile)?;
+    let Compiled { c, warnings, .. } =
+        compile_to_c(program, opts.release, timings).map_err(BuildError::Compile)?;
     build_c(&c, out, opts, timings)?;
     Ok(warnings)
 }
@@ -406,15 +441,17 @@ pub fn build_c(
         .arg(absolute_out)
         .arg("main.c")
         .arg(ferro_runtime::SOURCE_NAME)
-        .arg("-lm");
-    let result = stage("cc", timings, || cmd.output());
-    let _ = std::fs::remove_dir_all(&dir);
-    let output =
+        .arg("-lm")
+        // For its own temporary files, which it leaves behind when killed.
+        .env("TMPDIR", std::path::absolute(&dir).map_err(io)?);
+    let result = stage("cc", timings, || interrupt::run(cmd));
+    interrupt::remove_dir(&dir);
+    let (status, output) =
         result.map_err(|e| BuildError::Io(format!("could not run the C compiler `{cc}`: {e}")))?;
-    if !output.status.success() {
+    if !status.success() {
         return Err(BuildError::CcFailed {
             cc,
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            output: String::from_utf8_lossy(&output).into_owned(),
         });
     }
     Ok(())

@@ -1,0 +1,8 @@
+// expect-stderr: panic at a_check.fe:6:9: 7 is too much
+
+fn check(n: int) {
+    // Longer than main.fe, so that a wrong file would give another line.
+    if n > 6 {
+        panic("7 is too much")
+    }
+}

@@ -1,0 +1,21 @@
+// `panic` with arguments follows the rules of `println`.
+type P struct { n: int }
+
+fn eat(s: String) -> int { s.len() }
+
+fn main() {
+    let s = "text"
+    var n = 1
+    panic("{} {}", s)                    // error: E0217 @ 9:5
+    panic("text", 1)                     // error: E0217 @ 10:5
+    panic("{", 1)                        // error: E0216 @ 11:11
+    panic("{x}", 1)                      // error: E0216 @ 12:11
+    panic("{}", P { n: 1 })              // error: E0218 @ 13:17
+    panic("{}", vec[1])                  // error: E0218 @ 14:17
+    panic(s)                             // error: E0215 @ 15:5
+    panic(s, 1)                          // error: E0215 @ 16:5
+    panic()                              // error: E0215 @ 17:5
+    panic("{} {}", s, eat(s))            // error: E0303 @ 18:27
+    panic("{} {}", n, { n = 2; n })      // error: E0303 @ 19:25
+    panic("{}", missing)                 // error: E0201 @ 20:17
+}

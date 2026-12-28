@@ -1,0 +1,9 @@
+// The condition in the message comes from the file of the `assert`, also
+// when that isn't the first file.
+fn main() {
+    println("é, before")
+    check(3)
+}
+// expect:
+// é, before
+// expect-exit: 101

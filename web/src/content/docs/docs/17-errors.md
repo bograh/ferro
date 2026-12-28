@@ -17,6 +17,21 @@ error[E0201]: cannot find value `x` in this scope
 
 The `^^^` label points at the problem itself: for a value used after a move, the variable or field where it is used (`c.name` inside `println("{}", c.name)`), not the whole call. Other labels, marked `---`, give context, such as where the value moved.
 
+In a program of [several files](16-the-ferro-tool.md#files-and-directories), a label can be in another file than the problem. Its file follows a `:::`:
+
+```
+error[E0212]: the function `area` is defined multiple times
+ --> shapes.fe:1:4
+  |
+1 | fn area(side: int) -> int { side * side }
+  |    ^^^^ redefined here
+  |
+ ::: main.fe:3:4
+  |
+3 | fn area(w: int, h: int) -> int { w * h }
+  |    ---- first defined here
+```
+
 When there is a mechanical fix, a `hint` line says what to write:
 
 | Problem | Hint |
@@ -31,7 +46,7 @@ On a terminal, the output is coloured the way rustc colours it: errors are red a
 
 The compiler reports as many independent errors as it can in one run.
 
-Warnings (codes starting with `W`) print the same way, but with `warning[...]`. They don't stop the program from compiling. `ferro run`, `build` and `check` print them to stderr.
+Warnings (codes starting with `W`) print the same way, but with `warning[...]`. They don't stop the program from compiling. `ferro run`, `build`, `check` and `test` print them to stderr.
 
 ## Lexing (E00xx)
 
@@ -66,13 +81,13 @@ Warnings (codes starting with `W`) print the same way, but with `warning[...]`. 
 | E0208 | Assignment to a `let` variable; declare it with `var` to make it mutable. Parameters and `self` can't be `var`: copy them into one first (`var s = self`) |
 | E0209 | `break` or `continue` outside a loop. Also inside a closure, for a loop around it: a closure can only end its own call, with `return` |
 | E0210 | `break` with a value inside `while`, `while let` or `for` (only `loop` can produce a value) |
-| E0211 | No `fn main()`, or `main` has parameters, type parameters or a return type |
-| E0212 | Two functions, or two types, with the same name, or a type named after a built-in type (`type int struct`, `type Box struct`, `type Option enum`, `type String struct`, `type Vec struct`). Also two methods of one type with the same name, even in `impl` blocks with different bounds; and a type parameter that is declared twice (`fn f[T, T]()`) or is named like a type or a trait (`fn f[int](x: int)`). Also a trait with the name of a type or of another trait, built-in ones included (`trait Eq { .. }`), two functions of one trait with the same name, and a function that an `impl` of a trait defines twice. Also a method with the name of a field of the same type that holds a function: `b.go(1)` could be either |
+| E0211 | No `fn main()` in a program (`ferro check` of a directory and `ferro test` don't ask for one), or `main` has parameters, type parameters or a return type |
+| E0212 | Two functions, or two types, with the same name, in one file or in two files of a directory, or a type named after a built-in type (`type int struct`, `type Box struct`, `type Option enum`, `type String struct`, `type Vec struct`). Also two methods of one type with the same name, even in `impl` blocks with different bounds; and a type parameter that is declared twice (`fn f[T, T]()`) or is named like a type or a trait (`fn f[int](x: int)`). Also a trait with the name of a type or of another trait, built-in ones included (`trait Eq { .. }`), two functions of one trait with the same name, and a function that an `impl` of a trait defines twice. Also a method with the name of a field of the same type that holds a function: `b.go(1)` could be either |
 | E0213 | The left side of `=` is not a variable, or a field or vector element of one |
 | E0214 | Calling something that isn't a function, such as a number. Also type arguments after a method name (`s.label[int](1)`): a method's type arguments always follow from the call |
 | E0215 | `print`/`println`/`eprintln`/`format`/`panic` whose first argument isn't a string literal, including a `String` variable (`println(s)`; write `println("{}", s)`) |
 | E0216 | A malformed format string (an unclosed `{`, or a stray `}`) |
-| E0217 | The number of placeholders doesn't match the number of arguments, or `panic` got more than one argument |
+| E0217 | The number of placeholders doesn't match the number of arguments. A `panic` without arguments has no placeholders: its text is printed as it is |
 | E0218 | Printing a type with `{}` that only supports `{:?}`, such as `()`, a tuple, an `Option` or a `Vec`. Numbers, `bool`, `char` and `String` support `{}`. A struct or an enum does if it [implements `Display`](20-traits.md#printing-your-own-types), and a type parameter if it has the bound `Display` |
 | E0219 | An operator applied to a type that doesn't support it, e.g. `true + true`, `-x` with `x: u8`, `*x` where `x` isn't a reference, a box or an `Rc`, or an arithmetic operator other than `+` and `+=` on a `String` (`s -= t`). Also comparing values of a type that doesn't implement [`Eq` or `Ord`](20-traits.md#comparing-and-hashing), or that has a part which doesn't: add `impl Eq for Point {}`. Also indexing something that isn't a vector (`s[0]` on a `String`), and `contains` on a vector whose elements have no `==`. On a type parameter, `==`, `!=` and `contains` need the bound `Eq`, and `<`, `<=`, `>` and `>=` need `Ord`; no bound allows the other operators |
 | E0221 | A struct literal, or a struct pattern without `..`, that leaves out some fields |
@@ -93,7 +108,7 @@ Warnings (codes starting with `W`) print the same way, but with `warning[...]`. 
 | E0238 | Misusing `?`: on a value that isn't an `Option` or a `Result` (including a reference or a box to one); `?` on an `Option` in a function that doesn't return an `Option`; `?` on a `Result` in a function that doesn't return a `Result`; or a `Result` whose error type isn't exactly the function's error type (`?` never converts errors). In a closure, the closure's own result type counts |
 | E0239 | A `for` loop over something it can't iterate over. A vector by value (`for x in v` with `v: Vec[int]`): iterate over `&v` or `&mut v`, which make the loop variable a reference to each element. A range whose bounds aren't integers (`0.0..1.0`). Anything else, such as an `int` or a `String` (`for c in &s` with `s: String`; write `for c in &s.chars()`). A `for` loop iterates over an integer range `a..b`, or over a vector through a reference |
 | E0240 | `std.mem.take` on a type that has no empty value to leave behind. It works on `String` (leaving `""`), `Option` (leaving `None`) and `Vec` (leaving an empty vector); for any other type, including a type parameter, use `std.mem.replace(&mut place, new_value)` |
-| E0241 | A type argument that doesn't have what a [bound](19-generics.md#bounds) asks for: `twice("a")` with `fn twice[T: Copy](x: T)`, a method from an `impl` block whose bounds the type doesn't meet, or `Sorted[String]` with `type Sorted[T: Ord] struct`. In a generic function, the argument may be its own type parameter: add the bound there too. Also cloning a value with an impl of [`Drop`](20-traits.md#your-own-drop) and none of `Clone`, or one that contains such a value. Also an empty `impl Eq for Point {}`, or one of `Ord` or `Hash`, if a field has no `Eq`: give the field's type one, or write the method. Also a `Box`, an `Rc` or a reference that would become a [`dyn` type](20-traits.md#making-one) of a trait that the value doesn't have, and `.clone()` on a `Box[dyn Shape]`. Also a call of a trait's function for a type that doesn't implement the trait, such as `Shape.area(&p)`, or that doesn't because of a part of it: `v.area()` with `impl[T: Shape] Shape for Vec[T]` and a `Vec[int]`. A note names the part. Also `.clone()` on a [function](21-closures.md), or on something that contains one |
+| E0241 | A type argument that doesn't have what a [bound](19-generics.md#bounds) asks for: `twice("a")` with `fn twice[T: Copy](x: T)`, an argument of [`assert_eq`](05-printing-panics-and-overflow.md#assert-and-assert_eq) whose type has no `Eq`, a method from an `impl` block whose bounds the type doesn't meet, or `Sorted[String]` with `type Sorted[T: Ord] struct`. In a generic function, the argument may be its own type parameter: add the bound there too. Also cloning a value with an impl of [`Drop`](20-traits.md#your-own-drop) and none of `Clone`, or one that contains such a value. Also an empty `impl Eq for Point {}`, or one of `Ord` or `Hash`, if a field has no `Eq`: give the field's type one, or write the method. Also a `Box`, an `Rc` or a reference that would become a [`dyn` type](20-traits.md#making-one) of a trait that the value doesn't have, and `.clone()` on a `Box[dyn Shape]`. Also a call of a trait's function for a type that doesn't implement the trait, such as `Shape.area(&p)`, or that doesn't because of a part of it: `v.area()` with `impl[T: Shape] Shape for Vec[T]` and a `Vec[int]`. A note names the part. Also `.clone()` on a [function](21-closures.md), or on something that contains one |
 | E0242 | A generic function or type that would need [endlessly many copies](19-generics.md#endless-types), because it uses itself with ever larger type arguments: `fn f[T](x: T) { f(vec[x]) }`, `type D[T] struct { x: Option[Box[D[Vec[T]]]] }`. It can also go through several functions or types, and is an error even if nothing uses them. Also a program that would end, but [needs far too many copies](19-generics.md#endless-types): more than 10,000 types from one declaration, 10,000 copies of one function, 100,000 copies of all functions together or 200,000 types |
 | E0243 | The header of an `impl` block for a generic type that doesn't name the type's own parameters, each once and in order: `impl Stack[int]`, `impl Stack`, `impl[T] Stack[Vec[T]]`, `impl[A, B] Pair[B, A]`. Write `impl[T] Stack[T]`. Also a type parameter that isn't part of the type in an `impl` of a trait: `impl[T, U] Show for Vec[T]` |
 | E0260 | A trait where a type belongs, or the other way round: `fn f(s: Shape)` (write `fn f[T: Shape](s: T)` or `fn f(s: &dyn Shape)`), `impl Shape { .. }` without a type (write `impl Shape for Circle`), `impl Point for Circle`, `fn f[T: Point](x: T)` |
@@ -137,6 +152,12 @@ E0301 is reported by the borrow checker, which runs after type checking: it only
 | E0405 | A variant pattern with the wrong number of fields, e.g. `Circle(a, b)` |
 | E0406 | A pattern that binds the same name twice, e.g. `(x, x)` |
 | E0407 | An empty range pattern (`10..=1`), or a range of `bool`s |
+
+## Tests (E05xx)
+
+| Code | Meaning |
+|---|---|
+| E0507 | A [test](24-testing.md#tests), a function in a `_test.fe` file whose name starts with `test_`, that has parameters, type parameters or a result. Nothing could give it values or look at what it returns. If it is a helper, give it another name. Only `ferro test` reports this |
 
 ## Warnings (Wxxxx)
 

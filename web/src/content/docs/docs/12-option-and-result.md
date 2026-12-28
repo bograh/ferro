@@ -164,10 +164,10 @@ fn main() {
 
 ```console
 panic at main.fe:16:21: called `unwrap()` on a `None` value
-panic at main.fe:13:10: called `unwrap()` on an `Err` value
+panic at main.fe:13:10: called `unwrap()` on an `Err` value: "notes.txt: No such file or directory (os error 2)"
 ```
 
-The `Err` message doesn't include the error value.
+For an `Err`, the message ends with the error, printed with `{:?}`. That works for every error type, also inside a generic function: it needs no trait.
 
 ## The `?` operator
 

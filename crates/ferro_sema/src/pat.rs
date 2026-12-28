@@ -231,7 +231,7 @@ impl Checker<'_> {
         let ty = if self.name(name.sym) == "Self" {
             self.self_ty.map(TypeRef::Ty)
         } else {
-            self.type_by_name.get(&name.sym).copied()
+            self.names().types.get(&name.sym).copied()
         };
         if ty.is_none() {
             let msg = format!("cannot find type `{}` in this scope", self.name(name.sym));

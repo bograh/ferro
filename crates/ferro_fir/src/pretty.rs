@@ -164,7 +164,13 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
                         format!("{kind}[{} pieces]", pieces.len())
                     }
                     Callee::Format { pieces } => format!("format[{} pieces]", pieces.len()),
-                    Callee::Panic { message } => format!("panic[{message:?}]"),
+                    Callee::Panic { message } => match message {
+                        PanicMessage::Format(pieces) => match pieces.as_slice() {
+                            [FmtPiece::Lit(text)] => format!("panic[{text:?}]"),
+                            _ => format!("panic[{} pieces]", pieces.len()),
+                        },
+                        PanicMessage::Assert(_) => "panic[assert]".to_string(),
+                    },
                     Callee::MemSwap => "std.mem.swap".to_string(),
                     Callee::MemReplace => "std.mem.replace".to_string(),
                     Callee::MemTake => "std.mem.take".to_string(),

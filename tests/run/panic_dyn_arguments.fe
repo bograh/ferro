@@ -1,0 +1,22 @@
+// `dyn` values, functions and boxes in the message of a panic.
+type Name struct {
+    text: String
+}
+
+impl Display for Name {
+    fn to_string(&self) -> String { "<" + self.text + ">" }
+}
+
+fn show(d: &dyn Display) {
+    let f = fn(x: int) => x
+    let shared: Rc[dyn Display] = Rc.new(2.5)
+    let boxed: Box[dyn Display] = Box.new(Name { text: "in a box" })
+    panic("{} {:?} {} {} {:?} {} {:?}", d, d, shared, *boxed, *boxed, Box.new("b"), f)
+}
+
+fn main() {
+    show(&Name { text: "n" })
+}
+
+// expect-exit: 101
+// expect-stderr: panic at panic_dyn_arguments.fe:14:5: <n> Name { text: "n" } 2.5 <in a box> Name { text: "in a box" } b <fn>

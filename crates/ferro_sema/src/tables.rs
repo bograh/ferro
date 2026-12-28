@@ -37,6 +37,15 @@ pub enum TraitItem {
 }
 
 impl FnSource {
+    /// The index in `Module::items` of the item that holds the declaration.
+    pub fn item(self) -> usize {
+        match self {
+            FnSource::Item(item) | FnSource::Method { item, .. } | FnSource::Trait { item, .. } => {
+                item
+            }
+        }
+    }
+
     pub fn decl(self, m: &Module) -> &FnDecl {
         match self {
             FnSource::Item(i) => match &m.items[i] {
@@ -63,7 +72,14 @@ pub enum Builtin {
     Eprintln,
     /// `format("..", args) -> String`: what `print` would print.
     Format,
+    /// `panic("..", args)` ends the program with what `print` would print
+    /// as the message. Without arguments, the literal is the message as it
+    /// is, braces and all.
     Panic,
+    /// `assert(cond)`: panics with the condition as written if it's false.
+    Assert,
+    /// `assert_eq(a, b)`: panics with both values if `a == b` is false.
+    AssertEq,
     /// `read_line() -> Option[String]`: the next line of standard input,
     /// without its line ending, or `None` at the end of the input.
     ReadLine,
@@ -75,12 +91,14 @@ pub enum Builtin {
 impl Builtin {
     pub fn args(self) -> ArgUse {
         match self {
-            Builtin::Print | Builtin::Println | Builtin::Eprintln | Builtin::Format => {
-                ArgUse::Borrowed
-            }
-            Builtin::Panic => ArgUse::Literal,
+            Builtin::Print
+            | Builtin::Println
+            | Builtin::Eprintln
+            | Builtin::Format
+            | Builtin::Panic
+            | Builtin::AssertEq => ArgUse::Borrowed,
             Builtin::ReadLine => ArgUse::None,
-            Builtin::ReadFile => ArgUse::Params,
+            Builtin::ReadFile | Builtin::Assert => ArgUse::Params,
         }
     }
 }
@@ -92,9 +110,6 @@ pub enum ArgUse {
     /// There are none. Any that are written are reported already
     /// (E0203).
     None,
-    /// One string literal. Anything else is reported already (E0215,
-    /// E0217).
-    Literal,
     /// Moved or copied in. The call keeps the value or returns it, so it
     /// can't be a reference.
     Owned,
@@ -110,7 +125,7 @@ impl ArgUse {
     pub fn allows_refs(self) -> bool {
         match self {
             ArgUse::Borrowed | ArgUse::Params => true,
-            ArgUse::None | ArgUse::Literal | ArgUse::Owned => false,
+            ArgUse::None | ArgUse::Owned => false,
         }
     }
 }
@@ -736,7 +751,8 @@ pub struct Tables {
     /// `Box[dyn T]` or `Rc[dyn T]`, with that type. `expr_ty` is the type
     /// before: that is what is moved. See `value_ty`.
     pub dyn_values: HashMap<ExprId, Ty>,
-    /// Parsed format string of each `print`/`println`/`eprintln` call, keyed by the call.
+    /// Parsed format string of each `print`/`println`/`eprintln`/`format`/
+    /// `panic` call, keyed by the call.
     pub fmt: HashMap<ExprId, Vec<FmtPiece>>,
     /// The type arguments of each call of a generic function or method,
     /// in the order of `FnInfo::generics`, by the `Call` or `MethodCall`.
@@ -749,6 +765,8 @@ pub struct Tables {
     /// What is known about each closure, by the literal.
     pub closures: HashMap<ExprId, ClosureInfo>,
     pub main_fn: Option<FnId>,
+    /// The tests, for `ferro test`: see `find_tests`.
+    pub tests: Vec<FnId>,
 }
 
 impl Tables {

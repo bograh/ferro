@@ -1,0 +1,23 @@
+// `ferro test` calls a test without arguments, and nobody looks at a result.
+type Stack struct { n: int }
+
+impl Stack {
+    // A method is no test.
+    fn test_method(&self, n: int) -> int { self.n + n }
+}
+
+fn testing(n: int) -> int { n }
+fn test_fine() { testing(Stack { n: 1 }.test_method(test_value(1))); () }
+fn test_unit() -> () {}
+
+fn test_parameter(n: int) {}
+fn test_generic[T]() {}
+fn test_result() -> Result[(), String] { Ok(()) }
+fn test_all[T](x: T) -> T { x }
+fn main(x: int) {}
+
+// error: E0507 @ 13:4
+// error: E0507 @ 14:4
+// error: E0507 @ 15:4
+// error: E0507 @ 16:4
+// error: E0211 @ 17

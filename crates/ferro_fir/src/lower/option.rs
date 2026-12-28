@@ -10,6 +10,7 @@ use ferro_diag::Span;
 use ferro_sema::BuiltinEnum;
 use ferro_syntax::ast::{ExprId, ExprKind};
 
+use super::panic::panic_call;
 use super::{FnLowerer, return_place};
 use crate::fir::*;
 
@@ -112,7 +113,8 @@ impl<'a> FnLowerer<'a> {
     }
 
     /// `recv.unwrap()` (the call `call`): what the `Some` or `Ok` holds, or
-    /// a panic located at the method name, as in Rust.
+    /// a panic located at the method name, as in Rust. For an `Err`, it shows
+    /// the error with `{:?}`, which every type has.
     pub(super) fn lower_unwrap(&mut self, dest: &Place, call: ExprId, recv: ExprId) {
         let ExprKind::MethodCall(_, name, _) = &self.m.expr(call).kind else {
             unreachable!("`unwrap` is a method call");
@@ -128,19 +130,18 @@ impl<'a> FnLowerer<'a> {
         let fail_bb = self.new_block();
         self.branch_on_variant(tmp.clone(), which.success(), ok_bb, fail_bb, span);
         self.switch_to(fail_bb);
-        let message = match which {
-            BuiltinEnum::Option => "called `unwrap()` on a `None` value",
-            BuiltinEnum::Result => "called `unwrap()` on an `Err` value",
+        let lit = |text: &str| FmtPiece::Lit(text.to_string());
+        let (pieces, args) = match which {
+            BuiltinEnum::Option => (vec![lit("called `unwrap()` on a `None` value")], vec![]),
+            BuiltinEnum::Result => (
+                vec![
+                    lit("called `unwrap()` on an `Err` value: "),
+                    FmtPiece::Arg { debug: true },
+                ],
+                vec![Operand::Copy(payload(&tmp, BuiltinEnum::ERR))],
+            ),
         };
-        self.terminate(Terminator::Call {
-            callee: Callee::Panic {
-                message: message.to_string(),
-            },
-            args: vec![],
-            dest: dest.clone(),
-            target: None,
-            span,
-        });
+        self.terminate(panic_call(dest, PanicMessage::Format(pieces), args, span));
         self.switch_to(ok_bb);
         self.take_payload(dest, &tmp, which.success(), span);
     }

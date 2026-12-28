@@ -1,0 +1,14 @@
+impl Priced for Item {
+    fn price(&self) -> int { self.price }
+}
+
+fn largest[T: Ord + Copy](v: Vec[T]) -> Option[T] {
+    var best: Option[T] = None
+    for x in &v {
+        best = match best {
+            Some(b) if b > *x => Some(b)
+            _ => Some(*x)
+        }
+    }
+    best
+}

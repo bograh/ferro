@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use crate::{Diagnostic, Label, Severity, SourceFile};
+use crate::{Diagnostic, Label, Severity, SourceMap};
 
 /// ANSI SGR styles for the parts of a rendered diagnostic. Every styled
 /// span is closed with `reset`; the plain palette's strings are all empty, so
@@ -41,17 +41,20 @@ const COLOR: Palette = Palette {
 /// 2 |     x
 ///   |     ^ not found
 /// ```
-pub fn render(d: &Diagnostic, file: &SourceFile) -> String {
-    render_with(d, file, &PLAIN)
+///
+/// The file of the primary label comes first, and the labels in each other
+/// file after a `::: other.fe:4:6`.
+pub fn render(d: &Diagnostic, sources: &SourceMap) -> String {
+    render_with(d, sources, &PLAIN)
 }
 
 /// Render a diagnostic like [`render`], with ANSI colour escapes for a
 /// terminal. Stripping the escapes gives exactly the output of `render`.
-pub fn render_color(d: &Diagnostic, file: &SourceFile) -> String {
-    render_with(d, file, &COLOR)
+pub fn render_color(d: &Diagnostic, sources: &SourceMap) -> String {
+    render_with(d, sources, &COLOR)
 }
 
-fn render_with(d: &Diagnostic, file: &SourceFile, p: &Palette) -> String {
+fn render_with(d: &Diagnostic, sources: &SourceMap, p: &Palette) -> String {
     let Palette {
         bold,
         accent,
@@ -69,47 +72,58 @@ fn render_with(d: &Diagnostic, file: &SourceFile, p: &Palette) -> String {
         d.code, d.message
     );
 
+    let main = d.labels.iter().find(|l| l.primary).or(d.labels.first());
+    let main_file = main.map(|l| sources.file_at(l.span.lo).id());
     let mut labels: Vec<&Label> = d.labels.iter().collect();
-    labels.sort_by_key(|l| (l.span.lo, !l.primary));
-    let max_line = labels
-        .iter()
-        .map(|l| file.line_col(l.span.lo).0)
-        .max()
-        .unwrap_or(1);
+    labels.sort_by_key(|l| {
+        let other_file = Some(sources.file_at(l.span.lo).id()) != main_file;
+        (other_file, l.span.lo, !l.primary)
+    });
+    let line_of = |l: &Label| sources.file_at(l.span.lo).line_col(l.span.lo).0;
+    let max_line = labels.iter().map(|l| line_of(l)).max().unwrap_or(1);
     let width = max_line.to_string().len();
     let pad = " ".repeat(width);
 
-    if let Some(main) = d.labels.iter().find(|l| l.primary).or(d.labels.first()) {
-        let (line, col) = file.line_col(main.span.lo);
-        let _ = writeln!(out, "{pad}{accent}-->{reset} {}:{line}:{col}", file.name);
+    if let Some(main) = main {
+        let at = sources.location(main.span.lo);
+        let _ = writeln!(out, "{pad}{accent}-->{reset} {at}");
         let _ = writeln!(out, "{pad} {accent}|{reset}");
-        for label in labels {
-            let (line, col) = file.line_col(label.span.lo);
-            let text = file.line_text(line);
-            let _ = writeln!(out, "{accent}{line:>width$} |{reset} {text}");
-            let (end_line, end_col) = file.line_col(label.span.hi);
-            let len = if end_line == line {
-                end_col.saturating_sub(col).max(1)
-            } else {
-                text.chars().count().saturating_sub(col - 1).max(1)
-            };
-            let (marker, style) = if label.primary {
-                ("^", sev)
-            } else {
-                ("-", *accent)
-            };
-            let marker = marker.repeat(len);
-            let message = if label.message.is_empty() {
-                String::new()
-            } else {
-                format!(" {}", label.message)
-            };
-            let _ = writeln!(
-                out,
-                "{pad} {accent}|{reset} {}{style}{marker}{message}{reset}",
-                " ".repeat(col - 1)
-            );
+    }
+    let mut last_file = main_file;
+    for label in labels {
+        let file = sources.file_at(label.span.lo);
+        if last_file != Some(file.id()) {
+            last_file = Some(file.id());
+            let at = file.location(label.span.lo);
+            let _ = writeln!(out, "{pad} {accent}|{reset}");
+            let _ = writeln!(out, "{pad}{accent}:::{reset} {at}");
+            let _ = writeln!(out, "{pad} {accent}|{reset}");
         }
+        let (line, col) = file.line_col(label.span.lo);
+        let text = file.line_text(line);
+        let _ = writeln!(out, "{accent}{line:>width$} |{reset} {text}");
+        let (end_line, end_col) = file.line_col(label.span.hi);
+        let len = if end_line == line {
+            end_col.saturating_sub(col).max(1)
+        } else {
+            text.chars().count().saturating_sub(col - 1).max(1)
+        };
+        let (marker, style) = if label.primary {
+            ("^", sev)
+        } else {
+            ("-", *accent)
+        };
+        let marker = marker.repeat(len);
+        let message = if label.message.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", label.message)
+        };
+        let _ = writeln!(
+            out,
+            "{pad} {accent}|{reset} {}{style}{marker}{message}{reset}",
+            " ".repeat(col - 1)
+        );
     }
     for note in &d.notes {
         let _ = writeln!(out, "{pad} {accent}={reset} {bold}note{reset}: {note}");
@@ -123,12 +137,12 @@ fn render_with(d: &Diagnostic, file: &SourceFile, p: &Palette) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Span;
+    use crate::{SourceFile, Span};
 
     #[test]
     fn renders_primary_and_secondary_labels() {
         let src = "fn main() {\n    let c = 1\n    let d = c\n    println(c)\n}\n";
-        let file = SourceFile::new("main.fe", src);
+        let file: SourceMap = SourceFile::new("main.fe", src).into();
         let moved = src.find("= c").unwrap() as u32 + 2;
         let used = src.find("println(c)").unwrap() as u32 + 8;
         let d = Diagnostic::error("E0301", "use of moved value `c`")
@@ -150,9 +164,9 @@ error[E0301]: use of moved value `c`
 
     /// The use-after-move example from `renders_primary_and_secondary_labels`,
     /// with a note added.
-    fn moved_value() -> (Diagnostic, SourceFile) {
+    fn moved_value() -> (Diagnostic, SourceMap) {
         let src = "fn main() {\n    let c = 1\n    let d = c\n    println(c)\n}\n";
-        let file = SourceFile::new("main.fe", src);
+        let file: SourceMap = SourceFile::new("main.fe", src).into();
         let moved = src.find("= c").unwrap() as u32 + 2;
         let used = src.find("println(c)").unwrap() as u32 + 8;
         let d = Diagnostic::error("E0301", "use of moved value `c`")
@@ -163,9 +177,9 @@ error[E0301]: use of moved value `c`
         (d, file)
     }
 
-    fn unreachable_arm() -> (Diagnostic, SourceFile) {
+    fn unreachable_arm() -> (Diagnostic, SourceMap) {
         let src = "fn f(n: int) {\n    match n {\n        _ => {}\n        1 => {}\n    }\n}\n";
-        let file = SourceFile::new("main.fe", src);
+        let file: SourceMap = SourceFile::new("main.fe", src).into();
         let one = src.find("1 =>").unwrap() as u32;
         let d = Diagnostic::warning("W0402", "unreachable pattern")
             .primary(Span::new(one, one + 1), "this arm can never run")
@@ -225,11 +239,11 @@ error[E0301]: use of moved value `c`
 
     #[test]
     fn color_without_escapes_is_plain() {
-        let empty = SourceFile::new("main.fe", "");
+        let empty: SourceMap = SourceFile::new("main.fe", "").into();
         let no_labels =
             Diagnostic::error("E0211", "no `main` function").note("every program needs one");
         let src = "fn f() {\n    1 +\n        2\n}\n";
-        let multi_line = SourceFile::new("multi.fe", src);
+        let multi_line: SourceMap = SourceFile::new("multi.fe", src).into();
         let lo = src.find('1').unwrap() as u32;
         let hi = src.find('2').unwrap() as u32 + 1;
         let spanning = Diagnostic::error("E0202", "mismatched types")
@@ -247,9 +261,55 @@ error[E0301]: use of moved value `c`
         }
     }
 
+    /// `A` in b.fe, declared for the second time on line 10, and before that
+    /// in a.fe, with a mention in each file that comes later.
+    fn labels_in_other_files() -> (Diagnostic, SourceMap) {
+        let mut sources = SourceMap::new();
+        let mut spans = vec![];
+        for (name, before) in [("a.fe", "\n"), ("b.fe", &"\n".repeat(9)), ("c.fe", "")] {
+            let file = SourceFile::new(name, format!("{before}type A enum {{ X }}\n"));
+            let id = sources.add(file).unwrap();
+            let lo = sources.file(id).start() + before.len() as u32 + 5;
+            spans.push(Span::new(lo, lo + 1));
+        }
+        let d = Diagnostic::error("E0212", "the type `A` is defined multiple times")
+            .primary(spans[1], "redefined here")
+            .secondary(spans[2], "")
+            .secondary(spans[0], "first defined here")
+            .hint("rename one");
+        (d, sources)
+    }
+
+    #[test]
+    fn renders_labels_in_other_files() {
+        let (d, sources) = labels_in_other_files();
+        let expected = "\
+error[E0212]: the type `A` is defined multiple times
+  --> b.fe:10:6
+   |
+10 | type A enum { X }
+   |      ^ redefined here
+   |
+  ::: a.fe:2:6
+   |
+ 2 | type A enum { X }
+   |      - first defined here
+   |
+  ::: c.fe:1:6
+   |
+ 1 | type A enum { X }
+   |      -
+   = hint: rename one
+";
+        assert_eq!(render(&d, &sources), expected);
+        let colored = render_color(&d, &sources);
+        assert!(colored.contains("\n  \x1b[1;34m:::\x1b[0m a.fe:2:6\n"));
+        assert_eq!(strip_escapes(&colored), expected);
+    }
+
     #[test]
     fn renders_without_labels() {
-        let file = SourceFile::new("main.fe", "");
+        let file: SourceMap = SourceFile::new("main.fe", "").into();
         let d = Diagnostic::error("E0211", "no `main` function").note("every program needs one");
         assert_eq!(
             render(&d, &file),

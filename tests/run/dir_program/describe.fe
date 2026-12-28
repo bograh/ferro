@@ -1,0 +1,7 @@
+trait Priced {
+    fn price(&self) -> int
+}
+
+fn describe(item: &Item) -> String {
+    format("{} for {}", item.name, item.price())
+}

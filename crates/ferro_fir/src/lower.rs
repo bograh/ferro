@@ -38,7 +38,7 @@ use std::collections::{HashMap, HashSet};
 
 use ferro_diag::Span;
 use ferro_sema::{Builtin, CallRes, Coercion, FnId, LocalId, MethodRes, Res, Tables, TraitItem};
-use ferro_syntax::ast::{self, ExprId, ExprKind, Module, ReceiverKind};
+use ferro_syntax::ast::{self, ExprId, ExprKind, Module, PackageId, ReceiverKind};
 use ferro_syntax::{Interner, Symbol};
 
 use crate::fir::*;
@@ -47,6 +47,7 @@ use closure::Closures;
 mod closure;
 mod for_loop;
 mod option;
+mod panic;
 mod pat;
 mod rc;
 mod string;
@@ -68,10 +69,11 @@ pub fn lower_module(m: &Module, t: &Tables, interner: &Interner) -> FirModule {
         fns.push(l.lower_closure_body(e, n));
         n += 1;
     }
-    let main = t.main_fn.expect("lowering requires a checked `main`").0 as usize;
+    let main = t.main_fn.map(|id| id.0 as usize);
     FirModule {
         fns,
         main,
+        tests: t.tests.iter().map(|id| id.0 as usize).collect(),
         tcx,
         ops: HashMap::new(),
         dyn_fns: HashMap::new(),
@@ -188,7 +190,11 @@ impl<'a> FnLowerer<'a> {
                 let (adt, _) = self.tcx.adt_of(owner).expect("a struct or enum");
                 (format!("m{}_{base}", adt.0), None)
             }
-            (None, None) => (format!("f_{base}"), None),
+            // Two packages can have a function with the same name.
+            (None, None) => match self.m.origins[info.source.item()].package {
+                PackageId::ROOT => (format!("f_{base}"), None),
+                PackageId(p) => (format!("f{p}_{base}"), None),
+            },
         };
         FirFn {
             name: self.fn_name(self.id),
@@ -671,8 +677,8 @@ impl<'a> FnLowerer<'a> {
     }
 
     /// Operands that are only borrowed, left to right: the arguments of
-    /// `print`/`println`/`eprintln`/`format` and the operands of `+` and of
-    /// comparisons that aren't Copy. Copy values are read as for
+    /// `print`/`println`/`eprintln`/`format`/`panic` and the operands of `+`
+    /// and of comparisons that aren't Copy. Copy values are read as for
     /// `operands`, and other values are read where they are, without
     /// moving. An element of a vector is borrowed right away, so that a bad
     /// index panics at the indexing expression, before the later operands
@@ -702,6 +708,18 @@ impl<'a> FnLowerer<'a> {
                 }
             })
             .collect()
+    }
+
+    /// The operands of a binary operator. Strings, and values of a type
+    /// parameter, are compared and joined where they are.
+    fn compared_operands(&mut self, a: ExprId, b: ExprId) -> [Operand; 2] {
+        let is_copy = |e| self.tcx.is_copy(self.t.value_ty(e));
+        let ops = if is_copy(a) && is_copy(b) {
+            self.operands(&[a, b])
+        } else {
+            self.borrowed_operands(&[a, b])
+        };
+        <[Operand; 2]>::try_from(ops).unwrap()
     }
 
     // ----- expressions ---------------------------------------------------
@@ -879,17 +897,7 @@ impl<'a> FnLowerer<'a> {
             ExprKind::Binary(ast::BinOp::And, a, b) => self.short_circuit(dest, *a, *b, true),
             ExprKind::Binary(ast::BinOp::Or, a, b) => self.short_circuit(dest, *a, *b, false),
             ExprKind::Binary(op, a, b) => {
-                // Strings, and values of a type parameter, are compared
-                // and joined where they are.
-                let ops = if [a, b]
-                    .iter()
-                    .all(|x| self.tcx.is_copy(self.t.value_ty(**x)))
-                {
-                    self.operands(&[*a, *b])
-                } else {
-                    self.borrowed_operands(&[*a, *b])
-                };
-                let [l, r] = <[Operand; 2]>::try_from(ops).unwrap();
+                let [l, r] = self.compared_operands(*a, *b);
                 self.assign(dest, Rvalue::Binary(*op, l, r), span);
             }
             ExprKind::Assign(Some(_), lhs, rhs) if self.t.value_ty(*lhs) == Ty::STRING => {
@@ -1214,19 +1222,18 @@ impl<'a> FnLowerer<'a> {
                 (callee, self.operands(args))
             }
             CallRes::Builtin(Builtin::Panic) => {
-                let ExprKind::Str(message) = &self.m.expr(args[0]).kind else {
-                    unreachable!("panic argument checked to be a string literal")
-                };
-                let callee = Callee::Panic {
-                    message: message.clone(),
-                };
-                self.diverge(Terminator::Call {
-                    callee,
-                    args: vec![],
-                    dest: dest.clone(),
-                    target: None,
-                    span,
-                });
+                let message = PanicMessage::Format(self.t.fmt[&call].clone());
+                let args = self.borrowed_operands(&args[1..]);
+                self.diverge(panic::panic_call(dest, message, args, span));
+                return;
+            }
+            CallRes::Builtin(Builtin::Assert) => {
+                let written = Span::new(self.m.expr(callee).span.hi, span.hi);
+                self.lower_assert(dest, args[0], written, span);
+                return;
+            }
+            CallRes::Builtin(Builtin::AssertEq) => {
+                self.lower_assert_eq(dest, args[0], args[1], span);
                 return;
             }
             CallRes::Builtin(Builtin::ReadLine) => (Callee::ReadLine, vec![]),

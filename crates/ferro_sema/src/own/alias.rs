@@ -983,7 +983,7 @@ impl<'c, 'a> Uses<'c, 'a> {
     fn arg(&mut self, a: ExprId, how: ArgUse) {
         match how {
             ArgUse::Borrowed => self.place(a, Access::Shared),
-            ArgUse::None | ArgUse::Literal | ArgUse::Owned | ArgUse::Params => self.value(a),
+            ArgUse::None | ArgUse::Owned | ArgUse::Params => self.value(a),
         }
     }
 }
@@ -1327,7 +1327,7 @@ impl AliasCheck<'_, '_> {
         match res.args() {
             // The receiver has nothing to conflict with.
             ArgUse::None => return,
-            ArgUse::Literal | ArgUse::Owned | ArgUse::Borrowed | ArgUse::Params => {}
+            ArgUse::Owned | ArgUse::Borrowed | ArgUse::Params => {}
         }
         let mut per_arg = vec![];
         // The receiver is the first argument, if there is one.

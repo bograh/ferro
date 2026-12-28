@@ -9,6 +9,8 @@ sidebar:
 
 Ferro source files use the `.fe` extension and must be UTF-8. Identifiers are ASCII: a letter or `_`, followed by letters, digits or `_`.
 
+A program is one file, or all `.fe` files in a directory: see [the `ferro` tool](16-the-ferro-tool.md#files-and-directories).
+
 ## Comments
 
 ```ferro
@@ -70,7 +72,7 @@ String and character escapes: `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\'` and `\u{X
 
 `vec[a, b]` is a vector literal; see [Vectors](14-vectors.md). `vec` is not a keyword, but `vec` followed by `[` always starts a literal, so a variable named `vec` can't be indexed.
 
-A string literal is a value of type `String`; see [Strings](13-strings.md). The format string of `print`/`println`/`eprintln`/`format` and the message of `panic` must be literals.
+A string literal is a value of type `String`; see [Strings](13-strings.md). The format string of `print`/`println`/`eprintln`/`format`/`panic` must be a literal.
 
 ## Keywords
 

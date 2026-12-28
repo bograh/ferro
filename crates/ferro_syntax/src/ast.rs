@@ -2,7 +2,7 @@
 //! `Module` and are referred to by `ExprId` / `PatId`, so later stages can
 //! attach information (types, resolutions) in side tables indexed by id.
 
-use ferro_diag::Span;
+use ferro_diag::{FileId, Span};
 
 use crate::Symbol;
 
@@ -12,9 +12,29 @@ pub struct ExprId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PatId(pub u32);
 
+/// Which package of the program: its index there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PackageId(pub u32);
+
+impl PackageId {
+    /// The package that the program starts in: the one with `main`.
+    pub const ROOT: PackageId = PackageId(0);
+}
+
+/// Where an item is declared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Origin {
+    pub package: PackageId,
+    pub file: FileId,
+}
+
+/// The syntax trees of all files of a program. The files share the arenas,
+/// so an id is unique in the program.
 #[derive(Debug, Default)]
 pub struct Module {
     pub items: Vec<Item>,
+    /// The origin of each item, by its index in `items`.
+    pub origins: Vec<Origin>,
     pub exprs: Vec<Expr>,
     pub pats: Vec<Pat>,
 }

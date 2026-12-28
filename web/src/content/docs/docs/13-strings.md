@@ -34,7 +34,7 @@ The escapes are the ones of [character literals](01-lexical-structure.md#literal
 
 Each time a literal is evaluated it makes a new string on the heap, so `var s = "a"` in a loop allocates on every iteration. Keeping literals in static memory until they change is an optimization for later.
 
-The format string of `print`, `println`, `eprintln` and `format`, and the message of `panic`, must still be literals written in place (E0215). To print a `String` you have, use a placeholder: `println("{}", s)`.
+The format string of `print`, `println`, `eprintln`, `format` and `panic` must still be a literal written in place (E0215). To print a `String` you have, use a placeholder: `println("{}", s)`.
 
 ## Printing
 

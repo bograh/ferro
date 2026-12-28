@@ -1,0 +1,58 @@
+// Assertions and `unwrap` on fields, elements, bindings of a pattern, values in
+// an `Rc` or behind a reference, in closures and in conditions.
+type S struct { n: int }
+impl Display for S { fn to_string(&self) -> String { format("S{}", self.n) } }
+impl Eq for S { fn eq(&self, o: &Self) -> bool { self.n == o.n } }
+trait Shape { fn area(&self) -> int }
+impl Shape for S { fn area(&self) -> int { self.n } }
+fn check[T: Eq + Display](a: &T, b: &T) {
+    assert_eq(*a, *b)
+    if *a != *b { panic("{}", *a) }
+}
+fn copied[T, E: Clone](r: &Result[T, E]) -> int {
+    match r {
+        Ok(_) => 1,
+        Err(e) => {
+            let again: Result[int, E] = Err(e.clone())
+            again.unwrap()
+        }
+    }
+}
+fn main() {
+    let v = vec[S { n: 1 }, S { n: 2 }]
+    let f = fn(i: int, j: int) => assert_eq(v[i], v[j])
+    f(0, 0)
+    let c = Rc.new(S { n: 1 })
+    assert_eq(*c, S { n: 1 })
+    assert_eq((*c).n, 1)
+    let sh: Vec[Box[dyn Shape]] = vec[Box.new(S { n: 3 })]
+    assert_eq(sh[0].area(), 3)
+    let o: Option[(S, S)] = Some((S { n: 1 }, S { n: 2 }))
+    if let Some((a, b)) = &o {
+        assert_eq(a.n, 1)
+        assert_eq(*b, S { n: 2 })
+    }
+    var it = 0
+    while { assert(it < 10); it < 3 } { it += 1 }
+    let r: Result[int, Vec[Box[dyn Shape]]] = Err(sh)
+    let k = match it { 3 => 1, _ => panic("{} {:?}", it, r) }
+    assert_eq(k, 1)
+    let t = if k == 1 { 2 } else { panic("no {}", k) }
+    let bb: Box[Box[S]] = Box.new(Box.new(S { n: 9 }))
+    println("{} {}", t, bb)
+    check(&*c, &S { n: 1 })
+    let x: i8 = -1
+    assert_eq(x, -1)
+    assert_eq(-1, x)
+    let y: Result[S, S] = Ok(S { n: 1 })
+    assert_eq(copied(&y), 1)
+    println("{}", r.is_err())
+    let n = r.unwrap()
+    println("never {}", n)
+}
+
+// expect:
+// 2 S9
+// true
+// expect-exit: 101
+// expect-stderr: panic at assert_places.fe:50:15: called `unwrap()` on an `Err` value: [S { n: 3 }]

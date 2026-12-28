@@ -56,6 +56,7 @@ impl Checker<'_> {
             let Item::Trait(t) = item else {
                 continue;
             };
+            self.enter(i);
             if self.trait_name_taken(t.name) {
                 continue;
             }
@@ -71,7 +72,7 @@ impl Checker<'_> {
                 self_param,
                 methods: vec![],
             });
-            self.trait_by_name.insert(t.name.sym, id);
+            self.names_mut().traits.insert(t.name.sym, id);
             self.trait_items.insert(i, id);
         }
     }
@@ -94,9 +95,9 @@ impl Checker<'_> {
             Diagnostic::error("E0212", format!("the name `{text}` is a built-in {what}"))
                 .primary(name.span, "can't be used as a trait name")
                 .hint("choose another name for this trait")
-        } else if let Some(&prev) = self.type_spans.get(&name.sym) {
+        } else if let Some(&prev) = self.names().type_spans.get(&name.sym) {
             redefined(prev)
-        } else if let Some(&prev) = self.trait_by_name.get(&name.sym) {
+        } else if let Some(&prev) = self.names().traits.get(&name.sym) {
             redefined(self.t.tcx.trait_def(prev).span)
         } else {
             return false;
@@ -107,7 +108,7 @@ impl Checker<'_> {
 
     /// The trait called `sym`: one of the program, or a built-in one.
     pub(crate) fn find_trait(&self, sym: Symbol) -> Option<Bound> {
-        match self.trait_by_name.get(&sym) {
+        match self.names().traits.get(&sym) {
             Some(&id) => Some(Bound::User(id)),
             None => Bound::builtin(self.name(sym)),
         }
@@ -135,7 +136,7 @@ impl Checker<'_> {
     pub(crate) fn type_not_trait(&self, name: Ident) -> Option<Diagnostic> {
         let text = self.name(name.sym);
         let is_type = is_builtin_type_name(text)
-            || self.type_spans.contains_key(&name.sym)
+            || self.names().type_spans.contains_key(&name.sym)
             || self.type_param(name.sym).is_some();
         is_type.then(|| {
             Diagnostic::error("E0260", format!("`{text}` is a type, not a trait"))
@@ -143,9 +144,16 @@ impl Checker<'_> {
         })
     }
 
+    /// The traits that the package declares, in order, for hints.
+    pub(crate) fn own_traits(&self) -> Vec<TraitId> {
+        let mut traits: Vec<TraitId> = self.names().traits.values().copied().collect();
+        traits.sort();
+        traits
+    }
+
     /// The names of all traits, for hints.
     pub(crate) fn trait_names(&self) -> Vec<&str> {
-        let user = self.trait_by_name.keys().map(|&s| self.name(s));
+        let user = self.names().traits.keys().map(|&s| self.name(s));
         user.chain(Bound::BUILTIN.map(|(name, _)| name)).collect()
     }
 
@@ -161,6 +169,7 @@ impl Checker<'_> {
             let Some(name) = imp.trait_name else {
                 continue;
             };
+            self.enter(i);
             let params = self.declare_type_params(&imp.generics);
             let bound = self.trait_named(name);
             let ty = self.impl_target(imp, bound, &params);
@@ -420,6 +429,7 @@ impl Checker<'_> {
         let mut impls: Vec<(usize, TraitImpl)> = self.trait_impls.drain().collect();
         impls.sort_by_key(|(item, _)| *item);
         for (item, imp) in impls {
+            self.enter(item);
             if let (Some(id), Item::Impl(decl)) = (imp.id, &self.m.items[item]) {
                 self.check_trait_impl(id, decl, &imp.fns);
             }

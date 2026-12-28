@@ -98,7 +98,7 @@
     },
     "calls": {
       "patterns": [
-        { "name": "support.function.builtin.ferro", "match": "\\b(?:print|println|eprintln|format|panic|read_line|read_file)\\b(?=\\s*\\()" },
+        { "name": "support.function.builtin.ferro", "match": "\\b(?:print|println|eprintln|format|panic|assert_eq|assert|read_line|read_file)\\b(?=\\s*\\()" },
         { "name": "support.function.builtin.ferro", "match": "\\bvec\\b(?=\\[)" },
         { "name": "entity.name.function.call.ferro", "match": "\\b[a-z_][A-Za-z0-9_]*\\b(?=\\(|(?<args>\\[(?:[^\\[\\]]|\\g<args>)*\\])\\()" }
       ]

@@ -172,12 +172,12 @@ impl Checker<'_> {
         let d = if is_reserved_type_name(&text) {
             Diagnostic::error("E0212", format!("the name `{text}` is a built-in type"))
                 .primary(name.span, "can't be used as a type parameter")
-        } else if let Some(&span) = self.type_spans.get(&name.sym) {
+        } else if let Some(&span) = self.names().type_spans.get(&name.sym) {
             let msg = format!("the name `{text}` is taken by a type");
             Diagnostic::error("E0212", msg)
                 .primary(name.span, "can't be used as a type parameter")
                 .secondary(span, "the type is defined here")
-        } else if let Some(&t) = self.trait_by_name.get(&name.sym) {
+        } else if let Some(&t) = self.names().traits.get(&name.sym) {
             let msg = format!("the name `{text}` is taken by a trait");
             Diagnostic::error("E0212", msg)
                 .primary(name.span, "can't be used as a type parameter")
@@ -209,7 +209,7 @@ impl Checker<'_> {
             self.err(Diagnostic::error("E0243", msg).primary(imp.ty.span, "not a type"));
             return Ty::ERROR;
         }
-        let template = match self.type_by_name.get(&name.sym) {
+        let template = match self.names().types.get(&name.sym) {
             Some(&TypeRef::Ty(ty)) => {
                 if args.is_empty() && params.is_empty() {
                     return ty;
@@ -239,7 +239,7 @@ impl Checker<'_> {
                 )));
                 return Ty::ERROR;
             }
-            None if self.trait_by_name.contains_key(&name.sym) => {
+            None if self.names().traits.contains_key(&name.sym) => {
                 let msg = format!("`{text}` is a trait, not a type");
                 self.err(
                     Diagnostic::error("E0260", msg)
@@ -573,7 +573,7 @@ impl Checker<'_> {
         text == "Self"
             || is_builtin_type_name(text)
             || self.type_param(sym).is_some()
-            || self.type_by_name.contains_key(&sym)
+            || self.names().types.contains_key(&sym)
     }
 
     /// Whether `e` can only be meant as a type: `int`, `&T`, `Vec[int]`,
@@ -671,7 +671,7 @@ impl Checker<'_> {
         }
         match self.type_param(sym) {
             Some(ty) => Some(TypeRef::Ty(ty)),
-            None => self.type_by_name.get(&sym).copied(),
+            None => self.names().types.get(&sym).copied(),
         }
     }
 }

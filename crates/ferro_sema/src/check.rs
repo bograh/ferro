@@ -22,14 +22,17 @@ pub fn check(module: &Module, interner: &Interner, diags: &mut Diagnostics) -> T
     check_with(module, interner, diags, true)
 }
 
-/// Like [`check`]; `require_main` controls the "no `main` function" check
-/// (skipped when parse errors may have dropped `main`).
+/// Like [`check`]; `require_main` controls whether it is an error that there
+/// is no `main` function: not in a package for others, or when parse errors
+/// may have dropped it.
 pub fn check_with(
     module: &Module,
     interner: &Interner,
     diags: &mut Diagnostics,
     require_main: bool,
 ) -> Tables {
+    let count = module.origins.iter().map(|o| o.package.0 + 1).max();
+    let packages = (0..count.unwrap_or(1)).map(|_| Names::default());
     let mut cx = Checker {
         m: module,
         interner,
@@ -39,11 +42,9 @@ pub fn check_with(
             pat_ty: vec![Ty::ERROR; module.pats.len()],
             ..Tables::default()
         },
-        fn_by_name: HashMap::new(),
-        type_by_name: HashMap::new(),
-        type_spans: HashMap::new(),
+        packages: packages.collect(),
+        package: PackageId::ROOT,
         methods: HashMap::new(),
-        trait_by_name: HashMap::new(),
         trait_items: HashMap::new(),
         trait_impls: HashMap::new(),
         lost_methods: HashSet::new(),
@@ -68,9 +69,7 @@ pub fn check_with(
     cx.collect_types();
     cx.collect_fns();
     cx.check_trait_impls();
-    if require_main {
-        cx.check_main();
-    }
+    cx.check_main(require_main);
     for i in 0..cx.t.fns.len() {
         cx.check_fn(FnId(i as u32));
     }
@@ -109,24 +108,35 @@ pub(crate) struct LoopCx {
     pub(crate) expected: Option<Ty>,
 }
 
+/// What the names at the top level of one package stand for.
+#[derive(Default)]
+pub(crate) struct Names {
+    pub(crate) fns: HashMap<Symbol, FnId>,
+    /// User-defined types.
+    pub(crate) types: HashMap<Symbol, TypeRef>,
+    /// Those that are enums, in order.
+    pub(crate) enums: Vec<TypeRef>,
+    /// The name of every user-defined type, where it is declared. Complete
+    /// before the first type parameter is declared.
+    pub(crate) type_spans: HashMap<Symbol, Span>,
+    pub(crate) traits: HashMap<Symbol, TraitId>,
+}
+
 pub(crate) struct Checker<'a> {
     pub(crate) m: &'a Module,
     pub(crate) interner: &'a Interner,
     pub(crate) diags: &'a mut Diagnostics,
     pub(crate) t: Tables,
-    pub(crate) fn_by_name: HashMap<Symbol, FnId>,
-    /// User-defined types by name.
-    pub(crate) type_by_name: HashMap<Symbol, TypeRef>,
-    /// The name of every user-defined type, where it is declared. Complete
-    /// before the first type parameter is declared.
-    pub(crate) type_spans: HashMap<Symbol, Span>,
+    /// The names of each package, by `PackageId`.
+    packages: Vec<Names>,
+    /// The package of the item that is being collected or checked. Its
+    /// names are the ones in scope; see `enter`.
+    package: PackageId,
     /// Methods and associated functions by (`impl` type, name). See
     /// `method_of`.
     pub(crate) methods: HashMap<(TypeRef, Symbol), FnId>,
-    /// The program's traits by name.
-    pub(crate) trait_by_name: HashMap<Symbol, TraitId>,
-    /// The same by the index of the item. Without those whose name was
-    /// taken.
+    /// The program's traits by the index of the item. Without those whose
+    /// name was taken.
     pub(crate) trait_items: HashMap<usize, TraitId>,
     /// The impls of traits by the index of the item, until they are
     /// checked.
@@ -194,6 +204,21 @@ impl Checker<'_> {
 
     pub(crate) fn ty_name(&self, ty: Ty) -> String {
         self.t.tcx.display(ty)
+    }
+
+    /// The names of the package that is being checked.
+    pub(crate) fn names(&self) -> &Names {
+        &self.packages[self.package.0 as usize]
+    }
+
+    pub(crate) fn names_mut(&mut self) -> &mut Names {
+        &mut self.packages[self.package.0 as usize]
+    }
+
+    /// Looks up names in the package of the item with the index `item` from
+    /// now on.
+    pub(crate) fn enter(&mut self, item: usize) {
+        self.package = self.m.origins[item].package;
     }
 
     // ----- items ---------------------------------------------------------
@@ -333,7 +358,7 @@ impl Checker<'_> {
         if let Some(g) = self.generic_named(sym) {
             return Some(TypeCtor::Builtin(g));
         }
-        match self.type_by_name.get(&sym) {
+        match self.names().types.get(&sym) {
             Some(&TypeRef::Template(t)) => Some(TypeCtor::Template(t)),
             Some(TypeRef::Ty(_)) | None => None,
         }
@@ -377,7 +402,7 @@ impl Checker<'_> {
     /// The type named `sym`, a user-defined type, a built-in scalar type
     /// or `String` (E0204 if there is none).
     fn resolve_type_name(&mut self, sym: Symbol, span: Span) -> Ty {
-        let user = match self.type_by_name.get(&sym) {
+        let user = match self.names().types.get(&sym) {
             Some(&TypeRef::Ty(ty)) => Some(ty),
             Some(TypeRef::Template(_)) | None => None,
         };
@@ -427,7 +452,8 @@ impl Checker<'_> {
     fn collect_types(&mut self) {
         self.t.tcx.begin_decls();
         let mut items = vec![];
-        for item in &self.m.items {
+        for (i, item) in self.m.items.iter().enumerate() {
+            self.enter(i);
             let name = match item {
                 Item::Struct(st) => st.name,
                 Item::Enum(en) => en.name,
@@ -442,7 +468,7 @@ impl Checker<'_> {
                 );
                 continue;
             }
-            if let Some(&prev_span) = self.type_spans.get(&name.sym) {
+            if let Some(&prev_span) = self.names().type_spans.get(&name.sym) {
                 let msg = format!(
                     "the type `{}` is defined multiple times",
                     self.name(name.sym)
@@ -454,14 +480,15 @@ impl Checker<'_> {
                 );
                 continue;
             }
-            self.type_spans.insert(name.sym, name.span);
-            items.push(item);
+            self.names_mut().type_spans.insert(name.sym, name.span);
+            items.push(i);
         }
         self.collect_trait_names();
         self.declare_ordering();
         let mut decls = vec![];
-        for item in items {
-            let (name, generics, kind) = match item {
+        for i in items {
+            self.enter(i);
+            let (name, generics, kind) = match &self.m.items[i] {
                 Item::Struct(st) => (st.name, &st.generics, AdtKind::Struct(vec![])),
                 Item::Enum(en) => (en.name, &en.generics, AdtKind::Enum(vec![])),
                 Item::Fn(_) | Item::Impl(_) | Item::Trait(_) => unreachable!(),
@@ -485,13 +512,17 @@ impl Checker<'_> {
                     builtin: None,
                 }))
             };
-            self.type_by_name.insert(name.sym, decl);
-            decls.push((decl, item, std::mem::take(&mut self.type_params)));
+            self.names_mut().types.insert(name.sym, decl);
+            if let Item::Enum(_) = &self.m.items[i] {
+                self.names_mut().enums.push(decl);
+            }
+            decls.push((decl, i, std::mem::take(&mut self.type_params)));
         }
         self.collect_impl_headers();
-        for (decl, item, type_params) in &mut decls {
+        for (decl, i, type_params) in &mut decls {
+            self.enter(*i);
             self.type_params = std::mem::take(type_params);
-            let kind = match item {
+            let kind = match &self.m.items[*i] {
                 Item::Struct(st) => AdtKind::Struct(self.resolve_fields(&st.fields)),
                 Item::Enum(en) => AdtKind::Enum(self.resolve_variants(&en.variants)),
                 Item::Fn(_) | Item::Impl(_) | Item::Trait(_) => unreachable!(),
@@ -507,11 +538,11 @@ impl Checker<'_> {
         self.type_params.clear();
         let bad = self.t.tcx.finish_decls();
         for f in bad.fields {
-            let (_, item, _) = decls
+            let &(_, i, _) = decls
                 .iter()
                 .find(|(decl, _, _)| *decl == TypeRef::Template(f.template))
                 .expect("only the program's templates can be endless");
-            self.endless_field(f, item);
+            self.endless_field(f, &self.m.items[i]);
         }
         for t in bad.large {
             self.large_type(t);
@@ -536,15 +567,17 @@ impl Checker<'_> {
         }
     }
 
-    /// Declares the built-in `Ordering`, if the program mentions it and has
-    /// nothing of its own with that name.
+    /// Declares the built-in `Ordering` in each package that has nothing of
+    /// its own with that name, if the program mentions it.
     fn declare_ordering(&mut self) {
         let Some(sym) = self.interner.find("Ordering") else {
             return;
         };
-        if !self.type_spans.contains_key(&sym) && !self.trait_by_name.contains_key(&sym) {
-            let ty = self.t.tcx.ordering();
-            self.type_by_name.insert(sym, TypeRef::Ty(ty));
+        for names in &mut self.packages {
+            if !names.type_spans.contains_key(&sym) && !names.traits.contains_key(&sym) {
+                let ty = self.t.tcx.ordering();
+                names.types.insert(sym, TypeRef::Ty(ty));
+            }
         }
     }
 
@@ -652,6 +685,7 @@ impl Checker<'_> {
 
     fn collect_fns(&mut self) {
         for (i, item) in self.m.items.iter().enumerate() {
+            self.enter(i);
             match item {
                 Item::Fn(f) => {
                     if let Some(r) = f.receiver {
@@ -681,7 +715,7 @@ impl Checker<'_> {
         for (index, f) in imp.fns.iter().enumerate() {
             let id = self.collect_fn(f, FnSource::Method { item, index }, Some(owner), &params);
             if owner == Ty::ERROR {
-                let decl = self.type_by_name.get(&impl_type(imp).0.sym);
+                let decl = self.names().types.get(&impl_type(imp).0.sym);
                 if let Some(&decl) = decl {
                     self.lost_methods.insert((decl, f.name.sym));
                 }
@@ -750,7 +784,7 @@ impl Checker<'_> {
     }
 
     fn register_free_fn(&mut self, f: &FnDecl, id: FnId) {
-        if let Some(&prev) = self.fn_by_name.get(&f.name.sym) {
+        if let Some(&prev) = self.names().fns.get(&f.name.sym) {
             let prev_span = self.t.fns[prev.0 as usize].span;
             let msg = format!(
                 "the function `{}` is defined multiple times",
@@ -762,7 +796,7 @@ impl Checker<'_> {
                     .secondary(prev_span, "first defined here"),
             );
         } else {
-            self.fn_by_name.insert(f.name.sym, id);
+            self.names_mut().fns.insert(f.name.sym, id);
         }
     }
 
@@ -837,17 +871,21 @@ impl Checker<'_> {
         id
     }
 
-    fn check_main(&mut self) {
+    fn check_main(&mut self, required: bool) {
+        self.package = PackageId::ROOT;
         let main = self
-            .fn_by_name
+            .names()
+            .fns
             .iter()
             .find(|(s, _)| self.interner.get(**s) == "main")
             .map(|(_, &id)| id);
         let Some(id) = main else {
-            self.err(
-                Diagnostic::error("E0211", "no `main` function found")
-                    .hint("add `fn main() { ... }`"),
-            );
+            if required {
+                self.err(
+                    Diagnostic::error("E0211", "no `main` function found")
+                        .hint("add `fn main() { ... }`"),
+                );
+            }
             return;
         };
         let info = &self.t.fns[id.0 as usize];
@@ -869,6 +907,7 @@ impl Checker<'_> {
 
     fn check_fn(&mut self, id: FnId) {
         let info = self.t.fns[id.0 as usize].clone();
+        self.enter(info.source.item());
         let f = info.source.decl(self.m);
         // A method that a trait only declares.
         let Some(body) = &f.body else {
@@ -2193,7 +2232,7 @@ fn main() { var s = String.new()\n let _ = std.mem.take(&mut s)\n var o = Some(s
         assert_eq!(codes("fn f(s: String[int]) {}\nfn main() {}"), ["E0236"]);
         let t = texts("fn main() { let s = \"a\"\n println(s)\n panic(s) }");
         assert!(t.contains("println(\"{}\", s)"), "{t}");
-        assert!(t.contains("eprintln(\"{}\", s)"), "{t}");
+        assert!(t.contains("panic(\"{}\", s)"), "{t}");
     }
 
     #[test]

@@ -1029,7 +1029,7 @@ impl MoveCheck<'_, '_> {
     fn args(&mut self, args: &[ExprId], how: ArgUse) {
         for &a in args {
             match how {
-                ArgUse::Borrowed | ArgUse::Literal => self.visit(a),
+                ArgUse::Borrowed => self.visit(a),
                 ArgUse::None | ArgUse::Owned | ArgUse::Params => self.consumed(a),
             }
         }

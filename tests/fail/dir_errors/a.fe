@@ -1,0 +1,5 @@
+type Shape struct { side: int }
+
+fn area(s: &Shape) -> int { s.side * s.side }
+
+fn unused() -> int { "text" } // error: E0202 @ 5
