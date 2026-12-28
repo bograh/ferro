@@ -243,7 +243,9 @@ impl Parser<'_> {
     /// Skip to the next item keyword (`fn`, `type`, `impl`, `trait`), with
     /// the `pub` before it, to an `import`, or to the end of file.
     fn recover_item(&mut self) {
-        self.bump();
+        if !self.at_pub_item() {
+            self.bump();
+        }
         while !self.at_fn_decl()
             && !self.at_pub_item()
             && !matches!(
@@ -455,6 +457,10 @@ impl Parser<'_> {
             path.push(self.expect_ident("the name of a package")?);
         }
         if self.eat(&TokenKind::Ident(self.as_sym)) {
+            if self.at(&TokenKind::Ident(self.underscore)) {
+                self.error_expected("a name for the package after `as`");
+                return None;
+            }
             *alias = Some(self.expect_ident("a name for the package after `as`")?);
         }
         if !matches!(self.peek(), TokenKind::Newline | TokenKind::Eof) {
@@ -3048,6 +3054,7 @@ v"
             "import a.",
             "import a.b c",
             "import a.b as",
+            "import a.b as _",
             "import a.b.*",
             "import \"a\"",
         ] {
@@ -3089,7 +3096,7 @@ v"
             assert_eq!(parse_str(bad).1, ["E0101"], "{bad}");
         }
         // The next item keeps its `pub`.
-        for bad in ["type S[T\npub fn g() {}", "impl S[\npub fn g() {}"] {
+        for bad in ["type S[T\npub fn g() {}", "fn f(a: int\npub fn g() {}"] {
             let (dump, codes) = parse_str(bad);
             assert_eq!(codes, ["E0101"], "{bad}");
             assert!(dump.ends_with("(pub fn g () (block))"), "{bad}: {dump}");
