@@ -34,6 +34,7 @@ dependencies = [
  "ferro_codegen_c",
  "ferro_diag",
  "ferro_fir",
+ "ferro_fmt",
  "ferro_runtime",
  "ferro_sema",
  "ferro_syntax",
@@ -45,6 +46,14 @@ version = "0.2.0"
 dependencies = [
  "ferro_diag",
  "ferro_sema",
+ "ferro_syntax",
+]
+
+[[package]]
+name = "ferro_fmt"
+version = "0.2.0"
+dependencies = [
+ "ferro_diag",
  "ferro_syntax",
 ]
 
@@ -73,5 +82,6 @@ version = "0.2.0"
 dependencies = [
  "ferro_diag",
  "ferro_driver",
+ "ferro_fmt",
  "ferro_runtime",
 ]
