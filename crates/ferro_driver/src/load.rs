@@ -106,7 +106,14 @@ pub(crate) fn parse(program: &Program) -> Parsed {
         program.packages.iter().enumerate().map(by_path).collect();
     for i in 0..parser.module.imports.len() {
         let path = import_path(&parser.module.imports[i], &parser.interner);
-        parser.module.imports[i].target = known.get(&path).copied();
+        let import = &mut parser.module.imports[i];
+        import.target = known.get(&path).copied();
+        // For a program that wasn't loaded from disk, nothing else reports
+        // this, and what follows relies on an error.
+        if import.target.is_none() && !import.incomplete && program.import_errors.is_empty() {
+            let error = Diagnostic::error("E0502", format!("there is no package `{path}`"));
+            parser.diags.push(error.primary(import.span, "not found"));
+        }
     }
     parser.finish(program)
 }

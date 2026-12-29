@@ -2,6 +2,7 @@
 //! style of `ferro fmt`.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ferro_diag::SourceFile;
 use ferro_driver::Timings;
@@ -104,21 +105,35 @@ fn c_without_positions(file: &str, text: &str) -> Option<String> {
 /// are formatted already, so their lines are first put in disorder.
 #[test]
 fn formatting_keeps_the_generated_c() {
-    let mut programs = 0;
-    for file in files() {
-        let text = read(&file);
-        let Some(c) = c_without_positions(&file, &text) else {
-            continue;
-        };
-        programs += 1;
-        // A string can have line breaks in it, but not in these files.
-        let untidy: Vec<&str> = text.lines().map(|l| l.trim()).collect();
-        let untidy = format!("\n\n{}", untidy.join(" \n"));
-        for text in [&text, &untidy] {
-            let formatted = format(&file, text);
-            let new = c_without_positions(&file, &formatted);
-            assert!(new.as_ref() == Some(&c), "{file}: the C is different");
+    let files = files();
+    let next = AtomicUsize::new(0);
+    let worker = || {
+        let mut programs = 0;
+        while let Some(file) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+            programs += usize::from(keeps_the_generated_c(file));
         }
-    }
+        programs
+    };
+    let programs: usize = std::thread::scope(|scope| {
+        let workers = [(); 4].map(|()| scope.spawn(worker));
+        workers.into_iter().map(|w| w.join().unwrap()).sum()
+    });
     assert!(programs > 150, "only {programs} programs");
+}
+
+/// `false`: the file has errors, or imports packages, so it isn't a program
+/// on its own.
+fn keeps_the_generated_c(file: &str) -> bool {
+    let text = read(file);
+    let Some(c) = c_without_positions(file, &text) else {
+        return false;
+    };
+    // A string can have line breaks in it, but not in these files.
+    let untidy: Vec<&str> = text.lines().map(|l| l.trim()).collect();
+    let untidy = format!("\n\n{}", untidy.join(" \n"));
+    for text in [&text, &untidy] {
+        let new = c_without_positions(file, &format(file, text));
+        assert!(new.as_ref() == Some(&c), "{file}: the C is different");
+    }
+    true
 }
