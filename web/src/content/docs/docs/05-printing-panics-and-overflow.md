@@ -22,8 +22,8 @@ The first argument must be a **string literal** containing a format string:
 - `{{` and `}}` print a literal `{` or `}`.
 
 ```ferro
-println("{} + {} = {}", 2, 3, 2 + 3)    // 2 + 3 = 5
-println("{{}} {}", true)                 // {} true
+println("{} + {} = {}", 2, 3, 2 + 3)  // 2 + 3 = 5
+println("{{}} {}", true)              // {} true
 ```
 
 The format string must be written in place: a `String` variable is E0215 (print it with `println("{}", s)`). The number of placeholders must match the number of arguments (E0217). `{:?}` accepts every type. `{}` accepts numbers, `bool`, `char` and `String`, and your own structs and enums once they [say how they print](20-traits.md#printing-your-own-types). Using `{}` on any other type, such as a tuple, a vector or an `Option`, is error E0218.
@@ -37,8 +37,8 @@ The arguments are borrowed, not moved, and evaluated from left to right before a
 ```ferro
 fn main() {
     let size = format("{}x{}", 640, 480)
-    println("{} has {} characters", size, size.len())    // 640x480 has 7 characters
-    println("{:?}", format("{:?}", vec['a', 'b']))       // "['a', 'b']"
+    println("{} has {} characters", size, size.len())  // 640x480 has 7 characters
+    println("{:?}", format("{:?}", vec['a', 'b']))     // "['a', 'b']"
 }
 ```
 

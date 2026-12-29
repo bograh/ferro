@@ -15,7 +15,7 @@ A `Box[T]` holds a `T` on the heap. The box owns its value: when the box goes aw
 fn main() {
     var b = Box.new(41)
     *b += 1
-    println("{} {:?}", *b, b)      // 42 42
+    println("{} {:?}", *b, b)  // 42 42
 }
 ```
 
@@ -48,9 +48,9 @@ impl Point {
 
 fn main() {
     var p = Box.new(Point { x: 3, y: 4 })
-    p.x = 10           // the same as (*p).x = 10
+    p.x = 10  // the same as (*p).x = 10
     p.shift(1)
-    println("{:?}", p) // Point { x: 11, y: 5 }
+    println("{:?}", p)  // Point { x: 11, y: 5 }
 }
 ```
 
@@ -72,14 +72,14 @@ type List enum {
 
 fn sum(l: &List) -> int {
     match l {
-        Cons(head, tail) => head + sum(tail)    // `tail` is a `&Box[List]`
+        Cons(head, tail) => head + sum(tail)  // `tail` is a `&Box[List]`
         Nil => 0
     }
 }
 
 fn main() {
     let l = List.Cons(1, Box.new(List.Cons(2, Box.new(List.Nil))))
-    println("{} {:?}", sum(&l), l)    // 3 Cons(1, Cons(2, Nil))
+    println("{} {:?}", sum(&l), l)  // 3 Cons(1, Cons(2, Nil))
 }
 ```
 
@@ -137,7 +137,7 @@ fn contains(t: &Tree, v: int) -> bool {
         Leaf => false
         Node(l, x, r) => {
             if v < x {
-                contains(l, v)      // `l` is a `&Box[Tree]`, passed as `&Tree`
+                contains(l, v)  // `l` is a `&Box[Tree]`, passed as `&Tree`
             } else if v > x {
                 contains(r, v)
             } else {
@@ -163,12 +163,12 @@ fn main() {
     t = insert(t, 5)
     t = insert(t, 2)
     insert_at(&mut t, 8)
-    let copy = t.clone()          // a deep copy: every node is new
+    let copy = t.clone()  // a deep copy: every node is new
     insert_at(&mut t, 1)
-    walk(&t)                      // 1 2 5 8
+    walk(&t)  // 1 2 5 8
     println("")
-    println("{} {}", contains(&t, 1), contains(&copy, 1))   // true false
-    println("{:?}", copy)         // Node(Node(Leaf, 2, Leaf), 5, Node(Leaf, 8, Leaf))
+    println("{} {}", contains(&t, 1), contains(&copy, 1))  // true false
+    println("{:?}", copy)                                  // Node(Node(Leaf, 2, Leaf), 5, Node(Leaf, 8, Leaf))
 }
 ```
 
@@ -191,7 +191,7 @@ Any other pattern on the box itself is E0202. That includes a bare name that is 
 
 ```ferro
 match b {
-    Empty => 0       // error[E0202]: expected `Box[Shape]`, found variant `Shape.Empty`
+    Empty => 0  // error[E0202]: expected `Box[Shape]`, found variant `Shape.Empty`
     _ => 1
 }
 ```
@@ -206,7 +206,7 @@ A pattern on `*b` that would move a struct or enum out of the box is E0306, like
 let a = Box.new(Box.new(7))
 var c = a.clone()
 **c = 8
-println("{} {}", a, c)         // 7 8
+println("{} {}", a, c)  // 7 8
 ```
 
 `.clone()` on a box clones the box. To clone just the value inside, write `(*b).clone()`. Both use the boxed type's impl of `Clone` if it has one (see [`.clone()`](10-ownership.md#clone)).

@@ -36,7 +36,7 @@ impl Shape for Rect {
 fn main() {
     var r = Rect { w: 2.0, h: 3.0 }
     r.scale(2.0)
-    println("{} {}", r.area(), Circle { r: 1.0 }.area())    // 24 3
+    println("{} {}", r.area(), Circle { r: 1.0 }.area())  // 24 3
 }
 ```
 
@@ -79,8 +79,8 @@ fn larger[T: Shape + Copy](a: T, b: T) -> T {
 }
 
 fn main() {
-    println("{}", total(&vec[Square { side: 1.0 }, Square { side: 2.0 }]))    // 5
-    println("{}", larger(1.5, 2.5))                                           // 1.5
+    println("{}", total(&vec[Square { side: 1.0 }, Square { side: 2.0 }]))  // 5
+    println("{}", larger(1.5, 2.5))                                         // 1.5
 }
 ```
 
@@ -112,8 +112,8 @@ impl Animal for Dog {
 }
 
 fn main() {
-    println("{}", Fish {}.speak())                  // The fish says ...
-    println("{}", Dog { name: "Rex" }.speak())      // Rex says woof
+    println("{}", Fish {}.speak())              // The fish says ...
+    println("{}", Dog { name: "Rex" }.speak())  // Rex says woof
 }
 ```
 
@@ -149,10 +149,10 @@ fn fold[T: Unit](items: Vec[T]) -> T {
 }
 
 fn main() {
-    println("{}", fold(vec[1, 2, 3]))           // 6
-    println("{}", fold(vec["a", "b", "c"]))     // abc
+    println("{}", fold(vec[1, 2, 3]))        // 6
+    println("{}", fold(vec["a", "b", "c"]))  // abc
     let zero: int = Unit.unit()
-    println("{} {}", int.unit(), zero)          // 0 0
+    println("{} {}", int.unit(), zero)  // 0 0
 }
 ```
 
@@ -186,7 +186,7 @@ impl[A: Size, B: Size] Size for (A, B) {
 }
 
 fn main() {
-    println("{}", vec[("ab", "c"), ("d", "")].size())    // 4
+    println("{}", vec[("ab", "c"), ("d", "")].size())  // 4
 }
 ```
 
@@ -215,9 +215,9 @@ fn meet[T: Greet](x: &T) -> String { x.greet() }
 
 fn main() {
     let c = Box.new(Cat {})
-    println("{}", c.greet())            // purr
-    println("{}", Greet.greet(&*c))     // hello from a cat
-    println("{}", meet(&*c))            // hello from a cat
+    println("{}", c.greet())         // purr
+    println("{}", Greet.greet(&*c))  // hello from a cat
+    println("{}", meet(&*c))         // hello from a cat
 }
 ```
 
@@ -238,8 +238,8 @@ impl Sailor for Ann { fn call(&self) -> String { "ahoy" } }
 
 fn main() {
     let ann = Ann {}
-    println("{} {}", Pilot.call(&ann), Sailor.call(&ann))    // mayday ahoy
-    println("{}", ann.call())                                // error[E0267]: `Ann` has more than one `call`
+    println("{} {}", Pilot.call(&ann), Sailor.call(&ann))  // mayday ahoy
+    println("{}", ann.call())                              // error[E0267]: `Ann` has more than one `call`
 }
 ```
 
@@ -290,10 +290,10 @@ impl Display for Path {
 
 fn main() {
     let a = Point { x: 1, y: 2 }
-    println("{} {:?}", a, a)                    // (1, 2) Point { x: 1, y: 2 }
+    println("{} {:?}", a, a)  // (1, 2) Point { x: 1, y: 2 }
     let path = Path { points: vec[a, Point { x: 3, y: 4 }] }
-    println("{}", path)                         // (1, 2) -> (3, 4)
-    println("{}", path.to_string().len())       // 16
+    println("{}", path)                    // (1, 2) -> (3, 4)
+    println("{}", path.to_string().len())  // 16
 }
 ```
 
@@ -318,8 +318,8 @@ fn boxed[T: Display](x: &T) -> String {
 }
 
 fn main() {
-    println("{}", boxed(&5))                                            // [5]
-    println("{}", boxed(&Labelled { label: "size", value: 2.5 }))       // [size: 2.5]
+    println("{}", boxed(&5))                                       // [5]
+    println("{}", boxed(&Labelled { label: "size", value: 2.5 }))  // [size: 2.5]
 }
 ```
 
@@ -348,8 +348,8 @@ impl Hash for Point {}
 
 fn main() {
     let (a, b) = (Point { x: 1, y: 5 }, Point { x: 2, y: 0 })
-    println("{} {} {}", a == b, a != b, a < b)          // false true true
-    println("{}", vec[a, b].contains(&Point { x: 2, y: 0 }))   // true
+    println("{} {} {}", a == b, a != b, a < b)                // false true true
+    println("{}", vec[a, b].contains(&Point { x: 2, y: 0 }))  // true
 }
 ```
 
@@ -409,8 +409,8 @@ impl Ord for Task {
 fn main() {
     let sleep = Task { name: "sleep", priority: 1 }
     let eat = Task { name: "eat", priority: 3 }
-    println("{} {:?}", eat < sleep, sleep.cmp(&eat))        // true Greater
-    println("{}", vec[eat] <= vec[sleep])                   // true
+    println("{} {:?}", eat < sleep, sleep.cmp(&eat))  // true Greater
+    println("{}", vec[eat] <= vec[sleep])             // true
 }
 ```
 
@@ -432,8 +432,8 @@ impl Hash for User { fn hash(&self) -> uint { self.id.hash() } }
 fn main() {
     let before = User { name: "Ada", id: 7, visits: 1 }
     let after = User { name: "Ada", id: 7, visits: 2 }
-    println("{} {}", before == after, before.hash() == after.hash())   // true true
-    println("{}", ("a", 1).hash() == ("a", 2).hash())                  // false
+    println("{} {}", before == after, before.hash() == after.hash())  // true true
+    println("{}", ("a", 1).hash() == ("a", 2).hash())                 // false
 }
 ```
 
@@ -451,8 +451,8 @@ fn main() {
 
 ```ferro
 let nan = 0.0 / 0.0
-println("{} {} {:?}", nan == nan, nan < 1.0, nan.cmp(&1.0))   // false false Less
-println("{} {}", vec[nan] == vec[nan], (nan, 1) < (1.0, 1))   // false true
+println("{} {} {:?}", nan == nan, nan < 1.0, nan.cmp(&1.0))  // false false Less
+println("{} {}", vec[nan] == vec[nan], (nan, 1) < (1.0, 1))  // false true
 ```
 
 ### In generic code
@@ -509,11 +509,11 @@ fn twice[T: Clone](x: &T) -> (T, T) {
 
 fn main() {
     let t = Ticket { seat: 7, copies: 0 }
-    println("{:?}", t.clone())              // Ticket { seat: 7, copies: 1 }
-    println("{:?}", Some(t.clone()).clone())    // Some(Ticket { seat: 7, copies: 2 })
+    println("{:?}", t.clone())                // Ticket { seat: 7, copies: 1 }
+    println("{:?}", Some(t.clone()).clone())  // Some(Ticket { seat: 7, copies: 2 })
     let order = Order { name: "Ann", tickets: vec[t] }
-    println("{:?}", order.clone())          // Order { name: "Ann", tickets: [Ticket { seat: 7, copies: 1 }] }
-    println("{:?}", twice(&order).1.tickets[0].copies)    // 1
+    println("{:?}", order.clone())                      // Order { name: "Ann", tickets: [Ticket { seat: 7, copies: 1 }] }
+    println("{:?}", twice(&order).1.tickets[0].copies)  // 1
 }
 ```
 
@@ -605,17 +605,17 @@ fn done[T](x: T) {}
 
 fn main() {
     let room = Room { name: "hall" }
-    done(room)                       // leaving the hall
-    println("outside")               // outside
+    done(room)          // leaving the hall
+    println("outside")  // outside
 }
 ```
 
 **A value with a `drop` stays whole.** A pattern can't move a part out of it (E0312), because `drop` may need all of it. Patterns that only copy a number, match on a reference, or take the whole value are fine:
 
 ```ferro
-let Room { name } = room            // error[E0312]
-match &room { Room { name } => println("{}", name) }    // fine: `name` is a reference
-let name = std.mem.take(&mut room.name)    // fine with `var room`: leaves "" behind
+let Room { name } = room                              // error[E0312]
+match &room { Room { name } => println("{}", name) }  // fine: `name` is a reference
+let name = std.mem.take(&mut room.name)               // fine with `var room`: leaves "" behind
 ```
 
 **It isn't cloned automatically.** If the compiler copied a value that closes a file, the file would be closed twice. So `room.clone()` is E0241, and so is cloning anything that contains a `Room` other than in an `Rc`. If copies make sense, say how with an impl of `Clone`. An empty one, `impl Clone for Room {}`, asks for the copy field by field.
@@ -642,6 +642,7 @@ impl Shape for Circle {
     fn area(&self) -> f64 { 3.0 * self.r * self.r }
     fn grow(&mut self, by: f64) { self.r += by }
 }
+
 impl Shape for Rect {
     fn area(&self) -> f64 { self.w * self.h }
     fn grow(&mut self, by: f64) { self.w += by }
@@ -659,8 +660,8 @@ fn main() {
     for s in &shapes { show(s) }
     // a shape of 12
     // a rectangle, 3 by 3
-    show(&Circle { r: 2.0 })       // a shape of 12
-    println("{:?}", shapes[0])     // Circle { r: 2.0 }
+    show(&Circle { r: 2.0 })    // a shape of 12
+    println("{:?}", shapes[0])  // Circle { r: 2.0 }
 }
 ```
 
@@ -680,11 +681,11 @@ Values of different types have different sizes, so a `dyn Shape` never stands al
 Anywhere else it is E0269: `x: dyn Shape`, `Vec[dyn Shape]`, a field of that type. A type parameter can't stand for it either, so with `fn look[T](x: &T)` and `s: &dyn Shape`, `look(s)` is E0269. For the same reason the value can't leave its place, and no other can be put there:
 
 ```ferro
-let s = *b                     // error[E0306], with b: Box[dyn Shape]
-let s = Box.into_inner(b)      // error[E0269]
-*b = Circle { r: 1.0 }         // error[E0269]
-std.mem.swap(x, y)             // error[E0269], with x, y: &mut dyn Shape
-b = Box.new(Circle { r: 1.0 }) // fine with `var b`: the whole box is replaced
+let s = *b                      // error[E0306], with b: Box[dyn Shape]
+let s = Box.into_inner(b)       // error[E0269]
+*b = Circle { r: 1.0 }          // error[E0269]
+std.mem.swap(x, y)              // error[E0269], with x, y: &mut dyn Shape
+b = Box.new(Circle { r: 1.0 })  // fine with `var b`: the whole box is replaced
 ```
 
 ### Making one
@@ -704,11 +705,11 @@ fn unit(round: bool) -> Option[Box[dyn Shape]] {
 
 fn main() {
     let c = Box.new(Circle { r: 2.0 })
-    let s: Box[dyn Shape] = c              // `c` has moved
+    let s: Box[dyn Shape] = c  // `c` has moved
     let shared: Rc[dyn Shape] = Rc.new(Circle { r: 3.0 })
-    let again = shared.clone()             // the same circle
-    println("{} {} {}", s.area(), again.area(), Rc.count(&shared))    // 12 27 2
-    println("{} {}", boxed(Circle { r: 1.0 }).area(), unit(false).is_none())    // 3 true
+    let again = shared.clone()                                                // the same circle
+    println("{} {} {}", s.area(), again.area(), Rc.count(&shared))            // 12 27 2
+    println("{} {}", boxed(Circle { r: 1.0 }).area(), unit(false).is_none())  // 3 true
 }
 ```
 
@@ -723,11 +724,11 @@ A reference becomes a `&dyn Shape` only as the argument of a call: `show(&circle
 A method is called without knowing what `Self` is. So each method of the trait must have `&self` or `&mut self`, and not mention `Self` anywhere else (E0268, which names the method):
 
 ```ferro
-trait Eat { fn eat(self) }                         // takes a value of unknown size
-trait Make { fn make() -> int }                    // no value to go by
+trait Eat { fn eat(self) }                           // takes a value of unknown size
+trait Make { fn make() -> int }                      // no value to go by
 trait Same { fn same(&self, other: &Self) -> bool }  // `other` could be of another type
 
-fn f(x: Box[dyn Eat]) {}       // error[E0268]
+fn f(x: Box[dyn Eat]) {}  // error[E0268]
 ```
 
 Of the built-in traits, `dyn Display` and `dyn Hash` work. `Clone`, `Eq` and `Ord` return or take another `Self`. What follows from that:

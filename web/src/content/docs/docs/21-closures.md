@@ -15,9 +15,9 @@ fn apply(f: fn(int) -> int, x: int) -> int {
 fn double(x: int) -> int { x * 2 }
 
 fn main() {
-    println("{}", apply(double, 4))              // 8
+    println("{}", apply(double, 4))  // 8
     let n = 10
-    println("{}", apply(fn(x) => x + n, 4))      // 14
+    println("{}", apply(fn(x) => x + n, 4))  // 14
 }
 ```
 
@@ -39,13 +39,13 @@ fn negate(x: int) -> int { -x }
 fn same[T](x: T) -> T { x }
 
 fn main() {
-    let f = Rect.area                              // fn(&Rect) -> int
-    let make = Rect.square                         // fn(int) -> Rect
-    println("{}", f(&make(3)))                     // 9
+    let f = Rect.area           // fn(&Rect) -> int
+    let make = Rect.square      // fn(int) -> Rect
+    println("{}", f(&make(3)))  // 9
     let steps = vec[negate, same[int], fn(x) => x + 1]
     var x = 5
     for step in &steps { x = step(x) }
-    println("{}", x)                               // -4
+    println("{}", x)  // -4
 }
 ```
 
@@ -64,7 +64,7 @@ type Button struct {
 fn main() {
     let name = "Ada"
     let b = Button { label: "hello", on_click: fn(n) => format("{} clicked {} times", name, n) }
-    println("{}: {}", b.label, b.on_click(3))       // hello: Ada clicked 3 times
+    println("{}: {}", b.label, b.on_click(3))  // hello: Ada clicked 3 times
 }
 ```
 
@@ -80,7 +80,7 @@ let describe = fn(n: int) -> String {
     if n < 0 { return "negative" }
     "not negative"
 }
-println("{} {}", add(1, 2), describe(-5))      // 3 negative
+println("{} {}", add(1, 2), describe(-5))  // 3 negative
 ```
 
 - **Parameter types** can be left out where the expected type says what they are: in an argument for a parameter with a function type, a field, or a `let` with an annotation. Otherwise they are E0237, "type annotations needed": `let f = fn(x) => x` doesn't say what `x` is.
@@ -98,22 +98,22 @@ A closure *captures* the outer variables that it uses. How depends on where the 
 
 ```ferro
 fn counter_text(label: String) -> fn(int) -> String {
-    fn(n) => format("{}: {}", label, n)            // takes `label`
+    fn(n) => format("{}: {}", label, n)  // takes `label`
 }
 
 fn main() {
     let show = counter_text("apples")
-    println("{}", show(3))                         // apples: 3
+    println("{}", show(3))  // apples: 3
 
     var n = 1
-    let old = fn() => n                            // a copy of `n`, which is 1
+    let old = fn() => n  // a copy of `n`, which is 1
     n = 2
-    println("{} {}", old(), n)                     // 1 2
+    println("{} {}", old(), n)  // 1 2
 
     let names = vec["ann", "bob"]
-    let count = fn() => names.len()                // takes `names`
-    println("{}", count())                         // 2
-    println("{:?}", names)                         // error[E0301]: `names` moved into the closure
+    let count = fn() => names.len()  // takes `names`
+    println("{}", count())           // 2
+    println("{:?}", names)           // error[E0301]: `names` moved into the closure
 }
 ```
 
@@ -129,7 +129,7 @@ fn repeat(times: int, f: &fn(int)) {
 fn main() {
     let names = vec["ann", "bob"]
     repeat(2, fn(i) { println("{}", names[i]) })
-    println("{}", names.len())                     // 2, since `names` is still here
+    println("{}", names.len())  // 2, since `names` is still here
 }
 ```
 
@@ -146,17 +146,17 @@ fn each(v: &Vec[int], f: &mut fn(int)) {
 
 fn ticker() -> mut fn() -> int {
     var n = 0
-    fn() { n += 1; n }                             // owns its `n`
+    fn() { n += 1; n }  // owns its `n`
 }
 
 fn main() {
     var sum = 0
-    each(&vec[1, 2, 3], fn(x) { sum += x })        // changes `sum` out here
-    println("{}", sum)                             // 6
+    each(&vec[1, 2, 3], fn(x) { sum += x })  // changes `sum` out here
+    println("{}", sum)                       // 6
 
     var tick = ticker()
     tick()
-    println("{}", tick())                          // 2
+    println("{}", tick())  // 2
 }
 ```
 
@@ -185,14 +185,14 @@ fn twice(f: &fn(int) -> int, x: int) -> int { f(f(x)) }
 fn double(x: int) -> int { x * 2 }
 
 fn four_times(f: &fn(int) -> int, x: int) -> int {
-    twice(f, twice(f, x))                          // passes the borrowed function on
+    twice(f, twice(f, x))  // passes the borrowed function on
 }
 
 fn main() {
     let add_one: fn(int) -> int = fn(x) => x + 1
-    println("{} {}", twice(double, 1), twice(&double, 1))      // 4 4
-    println("{} {}", twice(&add_one, 1), four_times(&add_one, 1))    // 3 5
-    println("{}", twice(fn(x) => x * x, 3))        // 81
+    println("{} {}", twice(double, 1), twice(&double, 1))          // 4 4
+    println("{} {}", twice(&add_one, 1), four_times(&add_one, 1))  // 3 5
+    println("{}", twice(fn(x) => x * x, 3))                        // 81
 }
 ```
 
@@ -207,7 +207,7 @@ fn each(v: &Vec[int], f: &mut fn(int)) {
 
 fn main() {
     var v = vec[1, 2, 3]
-    each(&v, fn(x) { v.push(x) })      // error[E0303]: `v` is borrowed by the call
+    each(&v, fn(x) { v.push(x) })  // error[E0303]: `v` is borrowed by the call
 }
 ```
 
@@ -217,7 +217,7 @@ fn main() {
 
 ```ferro
 fn counter(v: &Vec[String]) -> fn() -> int {
-    fn() => v.len()        // error[E0310]: a closure that is stored can't capture a reference
+    fn() => v.len()  // error[E0310]: a closure that is stored can't capture a reference
 }
 ```
 
@@ -227,8 +227,8 @@ Capture a copy of what is needed instead: `let n = v.len()`, then `fn() => n`.
 
 ```ferro
 let name = "Ada"
-let get = fn() => name                 // error[E0311]: moves `name` out of the closure
-let copy = fn() => name.clone()        // fine
+let get = fn() => name           // error[E0311]: moves `name` out of the closure
+let copy = fn() => name.clone()  // fine
 ```
 
 The exceptions are the methods that call a closure at most once, below.
@@ -250,14 +250,14 @@ fn main() {
         User { name: "Bob", age: 12 },
         User { name: "Cleo", age: 51 },
     ]
-    users.sort_by(fn(a, b) => a.age < b.age)       // is `a` before `b`?
-    println("{:?}", users.map(fn(u) => u.name.clone()))      // ["Bob", "Ada", "Cleo"]
+    users.sort_by(fn(a, b) => a.age < b.age)             // is `a` before `b`?
+    println("{:?}", users.map(fn(u) => u.name.clone()))  // ["Bob", "Ada", "Cleo"]
 
     let adults = users.filter(fn(u) => u.age >= 18)
-    println("{}", adults.len())                    // 2
+    println("{}", adults.len())  // 2
 
     let title = "Dr. "
-    println("{:?}", Some("Ada").map(fn(name) => title + name))   // Some("Dr. Ada")
+    println("{:?}", Some("Ada").map(fn(name) => title + name))  // Some("Dr. Ada")
 }
 ```
 
@@ -279,10 +279,10 @@ fn compose[A, B, C](f: fn(A) -> B, g: fn(B) -> C) -> fn(A) -> C {
 }
 
 fn main() {
-    println("{}", fold(&vec[1, 2, 3], 0, fn(sum, x) => sum + *x))              // 6
-    println("{}", fold(&vec["a", "b"], "", fn(all, s) => all + *s))            // ab
+    println("{}", fold(&vec[1, 2, 3], 0, fn(sum, x) => sum + *x))    // 6
+    println("{}", fold(&vec["a", "b"], "", fn(all, s) => all + *s))  // ab
     let shout = compose(fn(n: int) => format("{}", n), fn(s) => s + "!")
-    println("{}", shout(42))                                                   // 42!
+    println("{}", shout(42))  // 42!
 }
 ```
 

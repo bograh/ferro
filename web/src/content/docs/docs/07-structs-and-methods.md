@@ -84,8 +84,8 @@ A struct **moves** when it is assigned, passed or returned: after `let b = a`, `
 `{:?}` prints a struct like Rust's derived `Debug`:
 
 ```ferro
-println("{:?}", Point { x: 3, y: 4 })   // Point { x: 3, y: 4 }
-println("{:?}", Empty {})               // Empty
+println("{:?}", Point { x: 3, y: 4 })  // Point { x: 3, y: 4 }
+println("{:?}", Empty {})              // Empty
 ```
 
 `{}` works once the struct [says how it prints](20-traits.md#printing-your-own-types), and is E0218 until then.
@@ -101,7 +101,7 @@ impl Ord for Version {}
 
 fn main() {
     let (a, b) = (Version { major: 1, minor: 9 }, Version { major: 2, minor: 0 })
-    println("{} {}", a == b, a < b)    // false true
+    println("{} {}", a == b, a < b)  // false true
 }
 ```
 
@@ -118,19 +118,19 @@ type Counter struct {
 }
 
 impl Counter {
-    fn new(step: int) -> Self {        // associated function: no `self`
+    fn new(step: int) -> Self {  // associated function: no `self`
         Self { n: 0, step }
     }
 
-    fn get(&self) -> int {             // reads the counter
+    fn get(&self) -> int {  // reads the counter
         self.n
     }
 
-    fn bump(&mut self) {               // modifies the counter
+    fn bump(&mut self) {  // modifies the counter
         self.n += self.step
     }
 
-    fn into_parts(self) -> (int, int) { // takes the whole value
+    fn into_parts(self) -> (int, int) {  // takes the whole value
         (self.n, self.step)
     }
 }
@@ -143,9 +143,9 @@ Inside an `impl` block, `Self` is another name for the type, both as a type (`->
 A function whose first parameter is `self`, `&self` or `&mut self` is a **method**, called on a value with `.`. A function without one is an **associated function**, called on the type:
 
 ```ferro
-var c = Counter.new(5)     // associated function
-c.bump()                   // method
-println("{}", c.get())     // 5
+var c = Counter.new(5)  // associated function
+c.bump()                // method
+println("{}", c.get())  // 5
 ```
 
 The first parameter decides what the method receives:
@@ -174,7 +174,7 @@ fn times(n: int) -> String { format("{} times", n) }
 
 fn main() {
     let b = Button { label: "ok", on_click: times }
-    println("{}: {}", b.label, b.on_click(3))    // ok: 3 times
+    println("{}: {}", b.label, b.on_click(3))  // ok: 3 times
 }
 ```
 

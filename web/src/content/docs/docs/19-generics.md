@@ -21,9 +21,9 @@ fn last[T](v: Vec[T]) -> Option[T] {
 }
 
 fn main() {
-    println("{:?}", swapped((1, "one")))        // ("one", 1)
-    println("{:?}", last(vec[1, 2, 3]))         // Some(3)
-    println("{:?}", last(vec["a", "b"]))        // Some("b")
+    println("{:?}", swapped((1, "one")))  // ("one", 1)
+    println("{:?}", last(vec[1, 2, 3]))   // Some(3)
+    println("{:?}", last(vec["a", "b"]))  // Some("b")
 }
 ```
 
@@ -54,12 +54,12 @@ fn size[T](t: &Tree[T]) -> int {
 }
 
 fn main() {
-    let p = Pair { first: 1, second: "one" }    // a `Pair[int, String]`
-    println("{} {}", p.first, p.second)         // 1 one
-    println("{:?}", p)                          // Pair { first: 1, second: "one" }
+    let p = Pair { first: 1, second: "one" }  // a `Pair[int, String]`
+    println("{} {}", p.first, p.second)       // 1 one
+    println("{:?}", p)                        // Pair { first: 1, second: "one" }
 
-    let one = Tree.Node(Box.new(Leaf), 'x', Box.new(Leaf))    // a `Tree[char]`
-    println("{} {:?}", size(&one), one)         // 1 Node(Leaf, 'x', Leaf)
+    let one = Tree.Node(Box.new(Leaf), 'x', Box.new(Leaf))  // a `Tree[char]`
+    println("{} {:?}", size(&one), one)                     // 1 Node(Leaf, 'x', Leaf)
 }
 ```
 
@@ -99,8 +99,8 @@ fn main() {
     var s: Stack[int] = Stack.new()
     s.push(1)
     s.push(2)
-    println("{:?} {:?}", s.pop(), s)            // Some(2) Stack { items: [1] }
-    println("{:?}", s.label("numbers"))         // ("numbers", Stack { items: [1] })
+    println("{:?} {:?}", s.pop(), s)     // Some(2) Stack { items: [1] }
+    println("{:?}", s.label("numbers"))  // ("numbers", Stack { items: [1] })
 }
 ```
 
@@ -114,7 +114,7 @@ Ferro works out the type arguments of a call, a struct literal or an enum varian
 
 ```ferro
 fn main() {
-    var s = Stack.new()                         // error[E0237]: can't tell what `T` is
+    var s = Stack.new()  // error[E0237]: can't tell what `T` is
     s.push(1)
 }
 ```
@@ -144,7 +144,7 @@ Most generic code only moves values around. A type parameter can stand for any t
 
 ```ferro
 fn first[T](v: &Vec[T]) -> T {
-    v[0]                                        // error[E0306]: cannot move out of `v[0]`
+    v[0]  // error[E0306]: cannot move out of `v[0]`
 }
 ```
 
@@ -174,8 +174,8 @@ fn count[T: Eq](v: &Vec[T], wanted: &T) -> int {
 
 fn main() {
     let words = vec["to", "be", "or", "not", "to", "be"]
-    println("{} {}", first(&words), count(&words, &"be"))         // to 2
-    println("{:?} {:?}", largest(&vec[3, 9, 2]), largest(&vec[0.5]))    // Some(9) Some(0.5)
+    println("{} {}", first(&words), count(&words, &"be"))             // to 2
+    println("{:?} {:?}", largest(&vec[3, 9, 2]), largest(&vec[0.5]))  // Some(9) Some(0.5)
 }
 ```
 
@@ -220,8 +220,8 @@ A generic body is checked once, where it is written. Calling the function with a
 fn twice[T: Copy](x: T) -> (T, T) { (x, x) }
 
 fn main() {
-    println("{:?}", twice(1.5))                 // fine: (1.5, 1.5)
-    println("{:?}", twice("a"))                 // error[E0241]: `String` doesn't implement `Copy`
+    println("{:?}", twice(1.5))  // fine: (1.5, 1.5)
+    println("{:?}", twice("a"))  // error[E0241]: `String` doesn't implement `Copy`
 }
 ```
 
@@ -256,7 +256,7 @@ A type argument can't be a reference or contain one (E0310):
 fn id[T](x: T) -> T { x }
 
 fn bad(name: &String) {
-    println("{}", id(name))                     // error[E0310]: a type argument can't be or contain a reference
+    println("{}", id(name))  // error[E0310]: a type argument can't be or contain a reference
 }
 ```
 
@@ -272,7 +272,7 @@ fn greet(name: &String) {
 }
 
 fn main() {
-    greet(&"Ada")                               // <"Ada">
+    greet(&"Ada")  // <"Ada">
 }
 ```
 
@@ -283,14 +283,14 @@ A generic function may call itself, and a generic type may contain itself throug
 ```ferro
 fn nest[T](x: T, depth: int) {
     if depth > 0 {
-        nest(vec[x], depth - 1)                 // error[E0242]: `T`, `Vec[T]`, `Vec[Vec[T]]`, ...
+        nest(vec[x], depth - 1)  // error[E0242]: `T`, `Vec[T]`, `Vec[Vec[T]]`, ...
     }
 }
 ```
 
 ```ferro
 type Deep[T] struct {
-    inner: Option[Box[Deep[Vec[T]]]]            // error[E0242]: the same, in a type
+    inner: Option[Box[Deep[Vec[T]]]]  // error[E0242]: the same, in a type
 }
 ```
 

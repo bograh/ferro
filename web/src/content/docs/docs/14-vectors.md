@@ -20,7 +20,7 @@ fn main() {
     var v = vec[3, 1, 2]
     v.push(10)
     v[0] = 30
-    println("{:?} {}", v, total(&v))   // [30, 1, 2, 10] 43
+    println("{:?} {}", v, total(&v))  // [30, 1, 2, 10] 43
 }
 ```
 
@@ -37,10 +37,10 @@ The elements of a literal must have one type, joined like the arms of an `if`: `
 An empty vector needs its element type from the context, from a type annotation, a parameter or a field. Without one it is E0237:
 
 ```ferro
-let a: Vec[String] = vec[]     // fine
-let b: Vec[int] = Vec.new()    // fine
-fill(Vec.new())                // fine when `fill` takes a `Vec[...]`
-let c = vec[]                  // error[E0237]: type annotations needed
+let a: Vec[String] = vec[]   // fine
+let b: Vec[int] = Vec.new()  // fine
+fill(Vec.new())              // fine when `fill` takes a `Vec[...]`
+let c = vec[]                // error[E0237]: type annotations needed
 ```
 
 `vec[` always starts a literal: `vec` followed by `[` is never read as indexing a variable named `vec`. Give such a variable another name.
@@ -68,9 +68,9 @@ var stack: Vec[String] = Vec.new()
 stack.push("a")
 stack.push("b")
 stack.insert(0, "z")
-println("{:?} {}", stack, stack.contains(&"a"))   // ["z", "a", "b"] true
+println("{:?} {}", stack, stack.contains(&"a"))  // ["z", "a", "b"] true
 while let Some(top) = stack.pop() {
-    println("{}", top)                            // b, then a, then z
+    println("{}", top)  // b, then a, then z
 }
 ```
 
@@ -95,8 +95,8 @@ type City struct { name: String, people: int }
 
 fn main() {
     let nums = vec[5, 2, 8]
-    println("{:?}", nums.map(fn(n) => n * n))              // [25, 4, 64]
-    println("{:?}", nums.clone().filter(fn(n) => n > 4))   // [5, 8]
+    println("{:?}", nums.map(fn(n) => n * n))             // [25, 4, 64]
+    println("{:?}", nums.clone().filter(fn(n) => n > 4))  // [5, 8]
 
     var cities = vec[
         City { name: "Accra", people: 2 },
@@ -104,9 +104,9 @@ fn main() {
         City { name: "Lome", people: 2 },
     ]
     cities.sort_by(fn(a, b) => a.people > b.people)
-    println("{:?}", cities.map(fn(c) => c.name.clone()))   // ["Lagos", "Accra", "Lome"]
+    println("{:?}", cities.map(fn(c) => c.name.clone()))  // ["Lagos", "Accra", "Lome"]
     cities.retain(fn(c) => c.people > 2)
-    println("{}", cities.len())                            // 1
+    println("{}", cities.len())  // 1
 }
 ```
 
@@ -122,8 +122,8 @@ fn main() {
 Two vectors of the same type can be compared if their elements can. They are equal if they have the same length and equal elements. `<` and the others go by the first element that differs, and a vector that ends first is less:
 
 ```ferro
-println("{} {}", vec[1, 2] == vec[1, 2], vec[1, 2] < vec[1, 2, 0])    // true true
-println("{}", vec["b"] < vec["a", "z"])                                // false
+println("{} {}", vec[1, 2] == vec[1, 2], vec[1, 2] < vec[1, 2, 0])  // true true
+println("{}", vec["b"] < vec["a", "z"])                             // false
 ```
 
 See [chapter 20](20-traits.md#comparing-and-hashing).
@@ -144,7 +144,7 @@ See [chapter 20](20-traits.md#comparing-and-hashing).
 var grid = vec[vec[1, 2], vec[3]]
 grid[1].push(4)
 grid[0][1] = 20
-println("{:?}", grid)              // [[1, 20], [3, 4]]
+println("{:?}", grid)  // [[1, 20], [3, 4]]
 ```
 
 In an assignment, the index is evaluated before the value: `v[f()] = g()` calls `f`, then `g`. The bounds check happens after both, when the element is written.
@@ -172,10 +172,10 @@ A non-Copy element can't be moved out of a vector (E0306), because it would leav
 
 ```ferro
 var names = vec["a", "b", "c"]
-let s = names[0]                                  // error[E0306]
-let t = names[0].clone()                          // fine
-let u = std.mem.replace(&mut names[1], "x")       // fine: names is ["a", "x", "c"]
-let w = names.remove(2)                           // fine: names is ["a", "x"]
+let s = names[0]                             // error[E0306]
+let t = names[0].clone()                     // fine
+let u = std.mem.replace(&mut names[1], "x")  // fine: names is ["a", "x", "c"]
+let w = names.remove(2)                      // fine: names is ["a", "x"]
 ```
 
 ### Aliasing
@@ -205,7 +205,7 @@ A [`for` loop](04-functions-and-control-flow.md#for) goes through a vector's ele
 ```ferro
 var names = vec["ann", "bob"]
 for n in &mut names {
-    n.push('!')             // `n` is a `&mut String`
+    n.push('!')  // `n` is a `&mut String`
 }
 for n in &names {
     println("{} ({} bytes)", n, n.len())
@@ -231,12 +231,12 @@ The length is read once, before the first iteration, and the loop variable point
 
 ```ferro
 for x in &v {
-    println("{} of {}", x, v.len())   // fine: reading next to a `&` loop
-    v.push(*x)                        // error[E0304]: `x` borrows from `v`
+    println("{} of {}", x, v.len())  // fine: reading next to a `&` loop
+    v.push(*x)                       // error[E0304]: `x` borrows from `v`
 }
 for x in &mut v {
-    *x += 1                           // fine: through the loop variable
-    println("{}", v.len())            // error[E0304]: `x` mutably borrows `v`
+    *x += 1                 // fine: through the loop variable
+    println("{}", v.len())  // error[E0304]: `x` mutably borrows `v`
 }
 ```
 
@@ -280,8 +280,8 @@ fn count(t: &Tree) -> int {
 Two `String` methods return vectors (see [chapter 13](13-strings.md#methods)):
 
 ```ferro
-println("{:?}", "héllo".chars())                   // ['h', 'é', 'l', 'l', 'o']
-println("{:?}", " a  b\tc ".split_whitespace())    // ["a", "b", "c"]
+println("{:?}", "héllo".chars())                 // ['h', 'é', 'l', 'l', 'o']
+println("{:?}", " a  b\tc ".split_whitespace())  // ["a", "b", "c"]
 ```
 
 ## Planned

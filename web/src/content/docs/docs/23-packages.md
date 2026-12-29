@@ -45,7 +45,7 @@ fn main() {
     var nails = stock.Item.new("nails")
     nails.add(30)
     nails.add(-50)
-    println("{}: {}", nails.name, nails.count())    // nails: 0
+    println("{}: {}", nails.name, nails.count())  // nails: 0
 }
 ```
 
@@ -138,9 +138,9 @@ Some things have no `pub` of their own, and writing one is E0505:
 ```ferro
 fn main() {
     var nails = stock.Item.new("nails")
-    nails.name = "screws"             // fine, `name` is `pub`
-    nails.count = -5                  // error[E0501]: the field `count` of `stock.Item` is private
-    let n = stock.at_least_zero(3)    // error[E0501]: the function `at_least_zero` is private
+    nails.name = "screws"           // fine, `name` is `pub`
+    nails.count = -5                // error[E0501]: the field `count` of `stock.Item` is private
+    let n = stock.at_least_zero(3)  // error[E0501]: the function `at_least_zero` is private
 }
 ```
 
@@ -167,7 +167,7 @@ pub fn first_slot() -> Slot { Slot { row: 0 } }
 
 pub type Shelf struct {
     pub width: int
-    slots: Vec[Slot]    // fine, the field is private
+    slots: Vec[Slot]  // fine, the field is private
 }
 ```
 
