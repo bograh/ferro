@@ -47,10 +47,13 @@ fn sources() -> Vec<(PathBuf, String)> {
         "bench/compare/programs",
     ];
     let mut files = vec![];
-    for dir in dirs {
-        for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+    let mut dirs = dirs.map(|dir| root.join(dir)).to_vec();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
-            if path.extension().is_some_and(|e| e == "fe") {
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "fe") {
                 let text = std::fs::read_to_string(&path).unwrap();
                 files.push((path, text));
             }
@@ -62,13 +65,59 @@ fn sources() -> Vec<(PathBuf, String)> {
     files
 }
 
-/// The syntax tree as text, without positions; `None` after an error.
+/// Adds imports in any order, and `pub` where it can stand.
+fn with_packages(src: &str, rng: &mut Rng) -> String {
+    let mut out = String::new();
+    for _ in 0..rng.below(8) {
+        let import = [
+            "import text",
+            "import app.text",
+            "import app.text as t",
+            "import app.b.c",
+            "import a // why",
+            "import a . b as\n  c",
+            "import app.\n text",
+            "import app\n .z",
+            "import  import",
+            "// see text",
+            "",
+        ][rng.below(11)];
+        out.push_str(import);
+        out.push('\n');
+    }
+    for line in src.split_inclusive('\n') {
+        let item = ["fn ", "type ", "trait "];
+        if item.iter().any(|i| line.starts_with(i)) && rng.one_in(2) {
+            out.push_str(["pub ", "pub  ", "pub\t"][rng.below(3)]);
+        }
+        // The fields of structs and the methods of impls look like this.
+        let inner = line.strip_prefix("    ").unwrap_or("");
+        let field = inner.split_once(": ").is_some_and(|(name, ty)| {
+            name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && !ty.contains('=')
+        });
+        match (field || inner.starts_with("fn ")) && rng.one_in(4) {
+            true => out.push_str(&format!("    pub {inner}")),
+            false => out.push_str(line),
+        }
+    }
+    out
+}
+
+/// The syntax tree as text, without positions; `None` after an error. The
+/// imports are sorted.
 fn tree(src: &str) -> Option<String> {
     let mut interner = Interner::new();
     let mut diags = Diagnostics::new();
     let tokens = lex(src, &mut interner, &mut diags);
     let module = parse_tokens(&tokens, &mut interner, &mut diags);
-    (!diags.has_errors()).then(|| dump::dump_module(&module, &interner))
+    if diags.has_errors() {
+        return None;
+    }
+    let tree = dump::dump_module(&module, &interner);
+    let (mut imports, rest): (Vec<&str>, Vec<&str>) =
+        tree.lines().partition(|l| l.starts_with("(import "));
+    imports.sort();
+    Some([imports, rest].concat().join("\n"))
 }
 
 fn tokens(src: &str) -> Vec<Token> {
@@ -206,7 +255,13 @@ fn check(src: &str) -> Result<bool, String> {
     if tree(&out) != before {
         return Err(format!("another syntax tree:\n{out}"));
     }
-    if comments(&out) != comments(src) {
+    let (mut old, mut new) = (comments(src), comments(&out));
+    if src.contains("import") {
+        // They can go with an import.
+        old.sort();
+        new.sort();
+    }
+    if new != old {
         return Err(format!("other comments:\n{out}"));
     }
     if full_lines(&out) != full_lines(src) {
@@ -263,7 +318,10 @@ fn odd_programs_stay_the_same() {
     let sources = sources();
     for_cases(1, |rng| {
         let (path, src) = &sources[rng.below(sources.len())];
-        let src = vary(src, rng, true);
+        let src = match rng.one_in(2) {
+            true => vary(&with_packages(src, rng), rng, true),
+            false => vary(src, rng, true),
+        };
         check(&src).unwrap_or_else(|e| panic!("from {}: {e}\n---- from:\n{src}", path.display()))
     });
 }
@@ -274,8 +332,9 @@ fn spaces_make_no_difference() {
     let sources = sources();
     for_cases(5, |rng| {
         let (path, src) = &sources[rng.below(sources.len())];
-        let Ok(want) = format(src) else { return true };
-        let varied = vary(src, rng, false);
+        let src = with_packages(src, rng);
+        let Ok(want) = format(&src) else { return false };
+        let varied = vary(&src, rng, false);
         match format(&varied) {
             Ok(got) if got == want => true,
             got => panic!("{}: {got:?}\n---- from:\n{varied}", path.display()),

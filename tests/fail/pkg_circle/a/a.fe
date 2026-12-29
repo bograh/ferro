@@ -1,0 +1,4 @@
+// The first circle is a -> b -> c -> a, the second b -> c -> b.
+import app.b
+
+pub fn one() -> int { b.one() }

@@ -1,0 +1,15 @@
+import app.a
+import app.b
+import app.b as c
+import app.b as d
+
+fn main() {
+    println("{}", a.one())
+    // This `d` is the variable.
+    let d = (1, 2)
+    println("{}", d.0)
+}
+
+// warning: W0501 @ 2
+// warning: W0501 @ 3
+// warning: W0501 @ 4

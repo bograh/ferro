@@ -1,0 +1,52 @@
+// Everything here has the same name in `app.one`, `app.two` and `app`.
+import app.log
+
+pub type Item struct { pub name: String, extra: String }
+pub type Kind enum { One(item: Item), First }
+pub type Pair[A] struct { pub a: A, pub b: String }
+pub type Node[A] enum { End, More(value: A, next: Box[Node[A]]) }
+
+pub trait Named {
+    fn name(&self) -> String { format("default one of {}", self.short()) }
+    fn short(&self) -> String
+}
+
+impl Named for Item { fn short(&self) -> String { format("one {}", self.name) } }
+impl Named for int { fn short(&self) -> String { format("one int {}", self) } }
+impl[A] Named for Vec[A] { fn short(&self) -> String { "one vector" } }
+
+impl Drop for Item { fn drop(&mut self) { log.line(format("drop one {}", self.name)) } }
+impl Display for Item { fn to_string(&self) -> String { format("<one {}>", self.name) } }
+impl Clone for Item {
+    fn clone(&self) -> Item { Item { name: format("{} copy", self.name), extra: "e" } }
+}
+
+impl Item {
+    pub fn new(name: String) -> Item { Item { name, extra: "e" } }
+    pub fn give(self) -> Kind { Kind.One(self) }
+    fn secret(&self) -> String { "e" }
+}
+
+impl[A: Clone] Pair[A] {
+    pub fn of(a: &A) -> Pair[A] { Pair { a: a.clone(), b: "e" } }
+    pub fn first(&self) -> A { self.a.clone() }
+}
+
+fn helper(n: int) -> int { n * 10 }
+
+pub fn apply(n: int) -> int { helper(n) + 1 }
+
+pub fn same[T: Named](x: &T) -> String { x.name() }
+
+pub fn list(n: int) -> Node[Item] {
+    if n == 0 { return End }
+    More(Item.new(format("n{}", n)), Box.new(list(n - 1)))
+}
+
+pub fn adder(by: int) -> fn(int) -> int { fn(n: int) => helper(n) + by }
+
+pub fn show() {
+    let item = Item.new("show")
+    println("one: {} {:?} {} {}", item, item, same(&item), same(&5))
+    println("{:?} {:?}", item.secret(), Kind.First)
+}

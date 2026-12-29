@@ -14,16 +14,14 @@ use ferro_syntax::ast::*;
 use crate::check::{Checker, Generic, is_builtin_type_name, is_reserved_type_name};
 use crate::dyn_::NO_DYN_CLONE;
 use crate::own::TypePos;
+use crate::packages::PathKind;
 use crate::{Bound, Op, ParamDef, ParamId, TemplateId, Ty, TyKind};
 
 /// The name of the type that the `impl` block `imp` is for, and the type
 /// arguments after it.
-pub(crate) fn impl_type(imp: &ImplDecl) -> (Ident, &[TypeExpr]) {
+pub(crate) fn impl_type(imp: &ImplDecl) -> (Path, &[TypeExpr]) {
     match &imp.ty.kind {
-        TypeExprKind::Named(sym) => {
-            let span = imp.ty.span;
-            (Ident { sym: *sym, span }, &[])
-        }
+        TypeExprKind::Named(name) => (*name, &[]),
         TypeExprKind::Generic(name, args) => (*name, args),
         TypeExprKind::Unit
         | TypeExprKind::Tuple(_)
@@ -107,7 +105,7 @@ impl Checker<'_> {
     pub(crate) fn decl_name(&self, decl: TypeRef) -> String {
         match decl {
             TypeRef::Ty(ty) => self.ty_name(ty),
-            TypeRef::Template(t) => self.t.tcx.template(t).name.clone(),
+            TypeRef::Template(t) => self.t.tcx.template_name(self.t.tcx.template(t)),
         }
     }
 
@@ -121,11 +119,14 @@ impl Checker<'_> {
         for g in generics {
             let mut bounds = vec![];
             for b in &g.bounds {
-                match self.find_trait(b.sym) {
+                if !self.check_path(*b, PathKind::Trait) {
+                    continue;
+                }
+                match self.find_trait(*b) {
                     Some(Bound::Drop) => {
                         let d = Diagnostic::error("E0270", "`Drop` can't be a bound");
                         self.err(
-                            d.primary(b.span, "not allowed here")
+                            d.primary(b.span(), "not allowed here")
                                 .note("every type can be dropped, so the bound would say nothing"),
                         );
                     }
@@ -155,28 +156,34 @@ impl Checker<'_> {
     }
 
     /// The error for the bound `b`, which isn't a trait.
-    fn unknown_bound(&self, b: Ident) -> Diagnostic {
+    fn unknown_bound(&self, b: Path) -> Diagnostic {
         if let Some(d) = self.type_not_trait(b) {
             return d;
         }
-        let msg = format!("cannot find bound `{}` in this scope", self.name(b.sym));
+        let msg = format!("cannot find bound `{}` in this scope", self.path_text(b));
         Diagnostic::error("E0204", msg)
-            .primary(b.span, "not found")
+            .primary(b.span(), "not found")
             .hint("a bound is one of `Copy`, `Clone`, `Eq`, `Ord`, `Hash` and `Display`, or a trait of the program")
     }
 
     /// Reports E0212 and returns true if `name` can't be the name of a new
-    /// type parameter: it is a type's, a trait's or another parameter's.
+    /// type parameter: it is a type's, a trait's or another parameter's, or
+    /// that of an import (E0504).
     fn param_name_taken(&mut self, name: Ident) -> bool {
         let text = self.name(name.sym).to_string();
         let d = if is_reserved_type_name(&text) {
             Diagnostic::error("E0212", format!("the name `{text}` is a built-in type"))
                 .primary(name.span, "can't be used as a type parameter")
-        } else if let Some(&span) = self.names().type_spans.get(&name.sym) {
+        } else if let Some(decl) = self.names().type_spans.get(&name.sym) {
             let msg = format!("the name `{text}` is taken by a type");
             Diagnostic::error("E0212", msg)
                 .primary(name.span, "can't be used as a type parameter")
-                .secondary(span, "the type is defined here")
+                .secondary(decl.span, "the type is defined here")
+        } else if let Some(span) = self.import_span(name.sym) {
+            let msg = format!("the name `{text}` is taken by an import");
+            Diagnostic::error("E0504", msg)
+                .primary(name.span, "can't be used as a type parameter")
+                .secondary(span, "imported here")
         } else if let Some(&t) = self.names().traits.get(&name.sym) {
             let msg = format!("the name `{text}` is taken by a trait");
             Diagnostic::error("E0212", msg)
@@ -201,16 +208,19 @@ impl Checker<'_> {
     /// parameters, each once and in order (E0243), so that a method belongs
     /// to every instance.
     pub(crate) fn impl_owner(&mut self, imp: &ImplDecl, params: &[ParamId]) -> Ty {
-        let (name, args) = impl_type(imp);
-        let text = self.name(name.sym).to_string();
+        let (path, args) = impl_type(imp);
+        if !self.check_path(path, PathKind::Type) || self.is_foreign_impl(imp, path) {
+            return Ty::ERROR;
+        }
+        let (name, text) = (path.name, self.path_text(path));
         let bad_params = params.iter().any(|p| self.bad_params.contains(p));
         if self.type_param(name.sym).is_some() {
             let msg = format!("an `impl` block is for a type, and `{text}` is a type parameter");
             self.err(Diagnostic::error("E0243", msg).primary(imp.ty.span, "not a type"));
             return Ty::ERROR;
         }
-        let template = match self.names().types.get(&name.sym) {
-            Some(&TypeRef::Ty(ty)) => {
+        let template = match self.find_type(path) {
+            Some(TypeRef::Ty(ty)) => {
                 if args.is_empty() && params.is_empty() {
                     return ty;
                 }
@@ -224,7 +234,7 @@ impl Checker<'_> {
                 }
                 return Ty::ERROR;
             }
-            Some(&TypeRef::Template(t)) => t,
+            Some(TypeRef::Template(t)) => t,
             None if is_builtin_type_name(&text) => {
                 let msg = format!("cannot define methods for the built-in type `{text}`");
                 let d = Diagnostic::error("E0230", msg).primary(imp.ty.span, "");
@@ -239,7 +249,7 @@ impl Checker<'_> {
                 )));
                 return Ty::ERROR;
             }
-            None if self.names().traits.contains_key(&name.sym) => {
+            None if matches!(self.find_trait(path), Some(Bound::User(_))) => {
                 let msg = format!("`{text}` is a trait, not a type");
                 self.err(
                     Diagnostic::error("E0260", msg)
@@ -261,7 +271,9 @@ impl Checker<'_> {
             && args
                 .iter()
                 .zip(&imp.generics)
-                .all(|(a, g)| matches!(a.kind, TypeExprKind::Named(sym) if sym == g.name.sym));
+                .all(|(a, g)| {
+                    matches!(a.kind, TypeExprKind::Named(Path { package: None, name }) if name.sym == g.name.sym)
+                });
         if exact && !bad_params {
             let args: Vec<Ty> = params.iter().map(|&p| self.t.tcx.param_ty(p)).collect();
             if self.template_bounds_hold(template, &args, imp.ty.span) {
@@ -309,7 +321,7 @@ impl Checker<'_> {
         span: Span,
     ) -> bool {
         let def = self.t.tcx.template(template);
-        let what = format!("type `{}`", def.name);
+        let what = format!("type `{}`", self.t.tcx.template_name(def));
         let params = def.params.clone();
         let ok = self.bounds_hold(&params, args, span, |_| what.clone());
         if ok && self.t.tcx.declaring_types() {
@@ -349,11 +361,7 @@ impl Checker<'_> {
                 continue;
             };
             ok = false;
-            let (param, param_span, bound) = (
-                def.name.clone(),
-                def.span,
-                self.t.tcx.bound_name(b).to_string(),
-            );
+            let (param, param_span, bound) = (def.name.clone(), def.span, self.t.tcx.bound_name(b));
             let name = self.ty_name(ty);
             let d = Diagnostic::error("E0241", format!("`{name}` doesn't implement `{bound}`"))
                 .primary(span, format!("`{param}` is `{name}` here"))
@@ -414,9 +422,8 @@ impl Checker<'_> {
     /// `d` with the hint to write an impl of `Display`, if `ty` is a
     /// type of the program.
     fn with_display_hint(&self, d: Diagnostic, ty: Ty) -> Diagnostic {
-        let builtin = self.t.tcx.builtin_enum_of(ty).is_some() || self.t.tcx.is_ordering(ty);
         let (params, name) = match self.decl_of(ty) {
-            Some(decl) if !builtin => match decl {
+            Some(decl) if self.is_own_type(ty) => match decl {
                 TypeRef::Ty(_) => (String::new(), self.decl_name(decl)),
                 TypeRef::Template(t) => {
                     let params = self.t.tcx.template(t).params.iter();
@@ -548,32 +555,32 @@ impl Checker<'_> {
         }
     }
 
-    /// The name and the type arguments of `Name[..]`, if `e` has that form
-    /// and `Name` isn't a variable: `v[i]` is an element.
-    pub(crate) fn bracketed(&self, e: ExprId) -> Option<(Ident, Vec<ExprId>)> {
+    /// The name and the type arguments of `Name[..]` or `package.Name[..]`,
+    /// if `e` has that form and `Name` isn't a variable: `v[i]` is an
+    /// element.
+    pub(crate) fn bracketed(&self, e: ExprId) -> Option<(Path, Vec<ExprId>)> {
         let (base, items) = match &self.m.expr(e).kind {
             ExprKind::Index(base, item) => (*base, vec![*item]),
             ExprKind::TypeArgs(base, items) => (*base, items.clone()),
             _ => return None,
         };
-        let ExprKind::Name(sym) = self.m.expr(base).kind else {
-            return None;
-        };
-        let span = self.span(base);
-        (!self.is_local(sym)).then_some((Ident { sym, span }, items))
+        Some((self.named_path(base)?, items))
     }
 
     pub(crate) fn is_local(&self, sym: Symbol) -> bool {
         self.scopes.iter().any(|s| s.contains_key(&sym))
     }
 
-    /// Whether `sym` names a type of any kind.
-    fn names_type(&self, sym: Symbol) -> bool {
-        let text = self.name(sym);
+    /// Whether `path` names a type of any kind.
+    pub(crate) fn names_type(&self, path: Path) -> bool {
+        if path.package.is_some() {
+            return self.is_declared_type(path);
+        }
+        let text = self.name(path.name.sym);
         text == "Self"
             || is_builtin_type_name(text)
-            || self.type_param(sym).is_some()
-            || self.names().types.contains_key(&sym)
+            || self.type_param(path.name.sym).is_some()
+            || self.find_type(path).is_some()
     }
 
     /// Whether `e` can only be meant as a type: `int`, `&T`, `Vec[int]`,
@@ -581,13 +588,15 @@ impl Checker<'_> {
     /// found.
     pub(crate) fn looks_like_type(&self, e: ExprId) -> bool {
         match &self.m.expr(e).kind {
-            ExprKind::Name(sym) => !self.is_local(*sym) && self.names_type(*sym),
+            ExprKind::Name(_) | ExprKind::Field(..) => {
+                self.named_path(e).is_some_and(|path| self.names_type(path))
+            }
             ExprKind::Unit | ExprKind::Type(_) => true,
             ExprKind::Ref(_, a) => self.looks_like_type(*a),
             ExprKind::Tuple(elems) => elems.iter().all(|e| self.looks_like_type(*e)),
             ExprKind::Index(..) | ExprKind::TypeArgs(..) => self
                 .bracketed(e)
-                .is_some_and(|(name, _)| self.names_type(name.sym)),
+                .is_some_and(|(name, _)| self.names_type(name)),
             _ => false,
         }
     }
@@ -597,23 +606,21 @@ impl Checker<'_> {
     fn type_expr(&mut self, e: ExprId) -> Option<TypeExpr> {
         let span = self.span(e);
         let kind = match &self.m.expr(e).kind {
-            ExprKind::Name(sym) => TypeExprKind::Named(*sym),
+            ExprKind::Name(_) | ExprKind::Field(..) if self.type_path(e).is_some() => {
+                TypeExprKind::Named(self.type_path(e)?)
+            }
             ExprKind::Unit => TypeExprKind::Unit,
             ExprKind::Tuple(elems) => TypeExprKind::Tuple(self.type_exprs(elems)?),
             ExprKind::Ref(mutable, a) => TypeExprKind::Ref(*mutable, Box::new(self.type_expr(*a)?)),
             ExprKind::Index(base, _) | ExprKind::TypeArgs(base, _)
-                if matches!(self.m.expr(*base).kind, ExprKind::Name(_)) =>
+                if self.type_path(*base).is_some() =>
             {
-                let ExprKind::Name(sym) = self.m.expr(*base).kind else {
-                    unreachable!()
-                };
                 let args = match &self.m.expr(e).kind {
                     ExprKind::TypeArgs(_, items) => self.type_exprs(items)?,
                     ExprKind::Index(_, item) => vec![self.type_expr(*item)?],
                     _ => unreachable!(),
                 };
-                let span = self.span(*base);
-                TypeExprKind::Generic(Ident { sym, span }, args)
+                TypeExprKind::Generic(self.type_path(*base)?, args)
             }
             ExprKind::Type(t) => return Some(t.clone()),
             _ => {
@@ -625,6 +632,19 @@ impl Checker<'_> {
             }
         };
         Some(TypeExpr { kind, span })
+    }
+
+    /// The name or path `e` as that of a type. In a type argument a variable
+    /// doesn't count, but in `t.Name` it comes before an import.
+    fn type_path(&self, e: ExprId) -> Option<Path> {
+        match self.m.expr(e).kind {
+            ExprKind::Name(sym) => {
+                let span = self.span(e);
+                Some(Ident { sym, span }.into())
+            }
+            ExprKind::Field(..) => self.named_path(e),
+            _ => None,
+        }
     }
 
     fn type_exprs(&mut self, es: &[ExprId]) -> Option<Vec<TypeExpr>> {
@@ -640,17 +660,26 @@ impl Checker<'_> {
     }
 
     /// If `e` names a type rather than a variable, that type: `Point`,
-    /// `Self`, `Stack` or `Stack[int]`. Reports errors in type arguments,
-    /// so call it once for each expression.
+    /// `Self`, `Stack`, `Stack[int]` or `shapes.Point`. Reports errors in
+    /// type arguments and private names, so call it once for each
+    /// expression.
     pub(crate) fn type_ref(&mut self, e: ExprId) -> Option<TypeRef> {
         let Some((name, _)) = self.bracketed(e) else {
-            return self.named_type(e);
+            let found = self.named_type(e)?;
+            if let Some(path) = self.named_path(e)
+                && path.package.is_some()
+            {
+                self.type_name_expr(e);
+                if !self.check_path(path, PathKind::Type) {
+                    return Some(TypeRef::Ty(Ty::ERROR));
+                }
+            }
+            return Some(found);
         };
-        if !self.names_type(name.sym) {
+        if !self.names_type(name) {
             return None;
         }
-        self.type_exprs.insert(e);
-        self.t.expr_ty[e.0 as usize] = Ty::UNIT;
+        self.type_name_expr(e);
         let ty = match self.type_expr(e) {
             Some(t) => self.resolve_type_at(&t, TypePos::Arg),
             None => Ty::ERROR,
@@ -658,20 +687,25 @@ impl Checker<'_> {
         Some(TypeRef::Ty(ty))
     }
 
-    /// `type_ref` for a plain name.
+    /// Records that `e` names a type, and so has no value.
+    pub(crate) fn type_name_expr(&mut self, e: ExprId) {
+        self.type_exprs.insert(e);
+        self.t.expr_ty[e.0 as usize] = Ty::UNIT;
+    }
+
+    /// `type_ref` for a name or a path, which may be private.
     pub(crate) fn named_type(&self, e: ExprId) -> Option<TypeRef> {
-        let ExprKind::Name(sym) = self.m.expr(e).kind else {
-            return None;
-        };
-        if self.is_local(sym) {
-            return None;
+        let path = self.named_path(e)?;
+        if path.package.is_some() {
+            return self.find_type(path);
         }
+        let sym = path.name.sym;
         if self.name(sym) == "Self" {
             return self.self_ty.map(TypeRef::Ty);
         }
         match self.type_param(sym) {
             Some(ty) => Some(TypeRef::Ty(ty)),
-            None => self.names().types.get(&sym).copied(),
+            None => self.find_type(path),
         }
     }
 }

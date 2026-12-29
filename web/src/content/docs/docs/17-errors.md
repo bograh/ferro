@@ -116,7 +116,7 @@ Warnings (codes starting with `W`) print the same way, but with `warning[...]`. 
 | E0262 | An `impl` of a trait with a function that the trait doesn't have. Put it into a block of its own, `impl Circle { .. }` |
 | E0263 | A function in an `impl` of a trait with another signature than the trait declares: a different receiver, parameter type or result, or type parameters. The hint shows the right one |
 | E0265 | Two `impl`s of the same trait for one type. All instances of a generic type count as one: `impl[T] Show for Stack[T]` and `impl[T: Eq] Show for Stack[T]` |
-| E0266 | An `impl` of a trait for a type that [can't have it](20-traits.md#which-impls-are-allowed): a reference (`&int`), every type at once (`impl[T] Show for T`), only some instances of a type (`Vec[int]`, `(T, T)`), a built-in trait for a built-in type (`impl Display for int`), a `dyn` type or a box or an `Rc` of one, or `Copy` for any type. Also a function type, `impl Show for fn(int)` |
+| E0266 | An `impl` of a trait for a type that [can't have it](20-traits.md#which-impls-are-allowed): a reference (`&int`), every type at once (`impl[T] Show for T`), only some instances of a type (`Vec[int]`, `(T, T)`), a built-in trait for a built-in type (`impl Display for int`), a `dyn` type or a box or an `Rc` of one, or `Copy` for any type. Also a function type, `impl Show for fn(int)`. And an `impl` in the [wrong package](23-packages.md#traits-and-impls): without a trait it belongs in that of its type, with one in that of the trait or the type |
 | E0267 | A call that could mean the functions of [two traits](20-traits.md#two-traits-with-one-name), `x.name()` or `Type.name()`. Name the trait: `Shape.name(&x)` |
 | E0268 | A trait that [can't be used with `dyn`](20-traits.md#which-traits-work), because one of its methods has no `&self` or `&mut self`, or mentions `Self` in its signature. The message names the method. Also `dyn Clone`, `dyn Copy`, `dyn Eq` and `dyn Ord`. Use a type parameter instead: `fn f[T: Eat](x: T)` |
 | E0269 | A [`dyn` type](20-traits.md#where-dyn-can-be) where the size of a value must be known: anywhere but directly in a `Box`, an `Rc` or behind a reference (`x: dyn Shape`, `Vec[dyn Shape]`), as a type argument, also one that is found from the arguments (`look(s)` with `fn look[T](x: &T)` and `s: &dyn Shape`), and in `Box.into_inner`, `Rc.try_unwrap`, `*b = value` and `std.mem.swap(x, y)` on such values |
@@ -153,11 +153,20 @@ E0301 is reported by the borrow checker, which runs after type checking: it only
 | E0406 | A pattern that binds the same name twice, e.g. `(x, x)` |
 | E0407 | An empty range pattern (`10..=1`), or a range of `bool`s |
 
-## Tests (E05xx)
+## Packages and tests (E05xx)
+
+[Chapter 23](23-packages.md) is about packages, and [chapter 24](24-testing.md) about tests.
 
 | Code | Meaning |
 |---|---|
+| E0501 | A name that is [private](23-packages.md#public-and-private) to another package: a function, type, trait, method or field. Also a struct literal, or a pattern without `..`, for a struct with fields that are private there |
+| E0502 | Packages that import each other in a [circle](23-packages.md#imports), or one that imports itself |
+| E0503 | An import that can't be found or can't be used: no such package, one without `.fe` files or with a `main` function, one of another module, `std`, or any import without a `ferro.mod` |
+| E0504 | An import with the [name](23-packages.md#when-names-meet) of another import, of a declaration of the package, of a type parameter or of something built in |
+| E0505 | `pub` where it means nothing: before an `import` or an `impl`, on a variant or its fields, or on a function of a trait or of an `impl` of one |
+| E0506 | A `pub` declaration that names a [private type or trait](23-packages.md#public-declarations-name-public-types) |
 | E0507 | A [test](24-testing.md#tests), a function in a `_test.fe` file whose name starts with `test_`, that has parameters, type parameters or a result. Nothing could give it values or look at what it returns. If it is a helper, give it another name. Only `ferro test` reports this |
+| E0508 | An import below a declaration. [Imports](23-packages.md#imports) stand at the top of a file |
 
 ## Warnings (Wxxxx)
 
@@ -165,3 +174,4 @@ E0301 is reported by the borrow checker, which runs after type checking: it only
 |---|---|
 | W0402 | An unreachable `match` arm: the arms above it already match everything it matches |
 | W0403 | An `if let` or `while let` whose pattern always matches |
+| W0501 | An [import](23-packages.md#imports) that the file doesn't use |

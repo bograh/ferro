@@ -56,6 +56,7 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 20. [Traits](20-traits.md): declaring and implementing traits, traits as bounds, default methods, `Self`, how a method is found, which impls are allowed, printing your own types with `{}`
 21. [Functions as values and closures](21-closures.md): function types, `fn(x) => ...`, what a closure captures, `mut fn`, borrowed functions, functions in fields, the methods that take functions
 22. [Formatting](22-formatting.md): `ferro fmt`, the Ferro style, what it never changes, which files it finds
+23. [Packages](23-packages.md): `ferro.mod`, `import`, `pub`, what is private, impls across packages, `ferro check --all`
 24. [Testing](24-testing.md): test files, `test_` functions, `ferro test`, what it prints
 
 ## Status
@@ -92,13 +93,13 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 | `dyn Trait`: `Box[dyn Shape]`, `Rc[dyn Shape]`, `&dyn Shape` | Implemented |
 | Debug builds that `gdb` and sanitizers map back to `.fe` lines (`#line`) | Implemented |
 | Programs of several files: all `.fe` files in a directory | Implemented |
+| Packages: `ferro.mod`, `import`, `pub`, `ferro check --all` | Implemented |
 | Tests: `_test.fe` files, `ferro test`, `--filter`, `--jobs` | Implemented |
 | The `ferro` tool: `run`, `build`, `check`, `--release`, `--emit=c`, `--timings`, `--cc`, `--color`, `--help`, `--version` | Implemented |
 | Coloured diagnostics | Implemented |
 | `ferro fmt`: one style, which never changes what a program means | Implemented |
 | Example programs in `examples/` | Implemented |
 | Compile-speed benchmark in [`bench/`](../../../../../bench/README.md) | Implemented |
-| Packages | Planned (v0.3) |
 | Goroutines and channels | Planned (v0.4) |
 | Native backend (debug builds faster than `go build`) | Planned (v0.5) |
 
@@ -119,4 +120,4 @@ Two things to know about the compiler as it is:
 
 ## Roadmap
 
-v0.2 is done: generics, traits, `dyn`, closures and `Rc`, as described in the [v0.2 design spec](../../../../../docs/superpowers/specs/2026-12-24-ferro-v0.2-design.md). Next is v0.3, with packages, `ferro test` and `ferro fmt`. [`ferro fmt`](22-formatting.md) is there, and [`ferro test`](24-testing.md) works for one directory. For the versions after that, see §7 of the [v0.1 design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#7-roadmap-beyond-this-spec).
+v0.2 is done: generics, traits, `dyn`, closures and `Rc`, as described in the [v0.2 design spec](../../../../../docs/superpowers/specs/2026-12-24-ferro-v0.2-design.md). v0.3 adds [packages](23-packages.md), [`ferro test`](24-testing.md) and [`ferro fmt`](22-formatting.md), as described in the [v0.3 design spec](../../../../../docs/superpowers/specs/2026-12-27-ferro-v0.3-design.md). Next is v0.4, with goroutines and channels. For the versions after that, see §7 of the [v0.1 design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#7-roadmap-beyond-this-spec).

@@ -1,0 +1,4 @@
+pub fn at(i: int) -> int {
+    let v = vec[10, 20]
+    v[i]
+}

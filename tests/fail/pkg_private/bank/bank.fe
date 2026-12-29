@@ -1,0 +1,61 @@
+// `app.bank` is right: only its users make errors.
+pub type Account struct {
+    pub owner: String
+    balance: int
+    secret: Secret
+}
+
+type Secret struct { pub code: int }
+
+pub type Wrap[T] struct {
+    value: T
+    pub name: String
+}
+
+type Hidden enum { On, Off }
+
+pub type Mixed enum { Full(a: Account), Empty }
+
+trait Internal {
+    fn internal(&self) -> int { 1 }
+}
+
+pub trait Audit {
+    fn audit(&self) -> int
+}
+
+impl Internal for Account {}
+impl Internal for int {}
+
+impl Audit for Account {
+    fn audit(&self) -> int { self.balance }
+}
+
+impl Account {
+    pub fn new(owner: String) -> Account {
+        Account { owner, balance: 0, secret: Secret { code: 7 } }
+    }
+    pub fn balance(&self) -> int { self.balance }
+    fn set(&mut self, n: int) { self.balance = n }
+    fn empty() -> Account { Account.new("nobody") }
+}
+
+impl Secret {
+    pub fn code(&self) -> int { self.code }
+}
+
+impl[T] Wrap[T] {
+    pub fn new(value: T) -> Wrap[T] { Wrap { value, name: "w" } }
+    fn take(self) -> T { let Wrap { value, .. } = self; value }
+}
+
+fn hidden() -> int { 1 }
+fn hidden_generic[T](x: T) -> T { x }
+
+pub fn shown() -> int { hidden() + 1 }
+
+pub fn use_all(h: bool) -> int {
+    let x: Hidden = if h { On } else { Off }
+    let a = Account.empty()
+    match x { On => hidden_generic(a.internal()), Off => a.secret.code() }
+}

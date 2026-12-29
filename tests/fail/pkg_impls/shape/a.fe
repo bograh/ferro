@@ -1,0 +1,12 @@
+import app.shape.more
+
+pub type Point struct { pub x: int }
+pub type Kind enum { A, B }
+pub type Pair[T] struct { pub a: T, pub b: T }
+pub trait Area { fn area(&self) -> int }
+
+impl Area for bool { fn area(&self) -> int { 1 } }
+impl more.Extra for Kind {}
+impl more.Extra for Kind {}
+
+// error: E0265 @ 10

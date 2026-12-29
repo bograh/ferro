@@ -1,0 +1,11 @@
+import app.deep.er
+
+fn main() {
+    println("{}", er.at(1))
+    println("{}", er.at(5))
+}
+
+// expect:
+// 20
+// expect-exit: 101
+// expect-stderr: panic at deep/er/vector.fe:3:5: index out of bounds: the len is 2 but the index is 5

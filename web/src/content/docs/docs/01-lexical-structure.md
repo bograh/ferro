@@ -9,7 +9,7 @@ sidebar:
 
 Ferro source files use the `.fe` extension and must be UTF-8. Identifiers are ASCII: a letter or `_`, followed by letters, digits or `_`.
 
-A program is one file, or all `.fe` files in a directory: see [the `ferro` tool](16-the-ferro-tool.md#files-and-directories).
+A program is one file, or all `.fe` files in a directory: see [the `ferro` tool](16-the-ferro-tool.md#files-and-directories). Larger ones are split into [packages](23-packages.md).
 
 ## Comments
 
@@ -81,7 +81,7 @@ fn let var type struct enum impl match if else for in while loop
 break continue return true false self Self
 ```
 
-`for` and `in` start a [`for` loop](04-functions-and-control-flow.md#for). `mut` is not a keyword: it only appears after `&`, in `&mut T`, `&mut x` and `&mut self`, and before `fn`, in the type of a [function that may change something](21-closures.md#closures-that-change-something). Neither is `trait`: it starts a [trait](20-traits.md) where a declaration can stand, and is an ordinary name elsewhere.
+`for` and `in` start a [`for` loop](04-functions-and-control-flow.md#for). `mut` is not a keyword: it only appears after `&`, in `&mut T`, `&mut x` and `&mut self`, and before `fn`, in the type of a [function that may change something](21-closures.md#closures-that-change-something). Neither is `trait`: it starts a [trait](20-traits.md) where a declaration can stand, and is an ordinary name elsewhere. The same goes for `import` and its `as`, at the top of a file, and for `pub`, before a declaration or a field: see [Packages](23-packages.md).
 
 ## Operators and punctuation
 

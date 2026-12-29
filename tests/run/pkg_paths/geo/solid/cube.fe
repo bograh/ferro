@@ -1,0 +1,12 @@
+// Not a part of `shop.geo`, only below it.
+import shop.geo as g
+
+pub type Cube struct { pub side: int }
+
+impl g.Area for Cube {
+    fn area(&self) -> int { g.double(3) * self.side * self.side }
+}
+
+impl Display for Cube {
+    fn to_string(&self) -> String { format("cube {}", self.side) }
+}

@@ -399,6 +399,7 @@ mod tests {
             let t = self.tcx.add_template(AdtTemplate {
                 name: name.into(),
                 span: Span::default(),
+                home: None,
                 params: vec![p],
                 kind: AdtKind::Struct(vec![]),
                 builtin: None,
@@ -410,6 +411,7 @@ mod tests {
             self.tcx.add_adt(AdtDef {
                 name: name.into(),
                 span: Span::default(),
+                home: None,
                 kind: AdtKind::Struct(vec![]),
                 builtin: None,
                 generic: None,
@@ -456,6 +458,7 @@ mod tests {
                 name: "f".into(),
                 sym: Symbol(0),
                 ty,
+                public: true,
             })
             .collect()
     }

@@ -8,10 +8,10 @@
 //! box.
 
 use ferro_diag::{Diagnostic, Span};
-use ferro_syntax::Symbol;
 use ferro_syntax::ast::*;
 
 use crate::check::Checker;
+use crate::packages::PathKind;
 use crate::{Bound, TraitId, Ty, TyKind};
 
 /// Why a `Box[dyn T]` can't be cloned, and what to do instead.
@@ -33,10 +33,10 @@ impl Checker<'_> {
     }
 
     /// E0269 for the type `dyn name` written anywhere else, at `span`.
-    pub(crate) fn dyn_not_here(&mut self, name: Ident, span: Span) -> Ty {
+    pub(crate) fn dyn_not_here(&mut self, name: Path, span: Span) -> Ty {
         // What is wrong with the trait itself comes first.
         if self.resolve_dyn(name) != Ty::ERROR {
-            let text = self.name(name.sym);
+            let text = self.path_text(name);
             let msg =
                 format!("`dyn {text}` can only be the contents of a `Box`, an `Rc` or a reference");
             self.err(
@@ -52,15 +52,18 @@ impl Checker<'_> {
 
     /// The type `dyn name`; `Ty::ERROR` if there is no such trait (E0204,
     /// E0260), or if it can't be used that way (E0268, E0270).
-    fn resolve_dyn(&mut self, name: Ident) -> Ty {
-        let text = self.name(name.sym).to_string();
-        let Some(bound) = self.find_trait(name.sym) else {
+    fn resolve_dyn(&mut self, name: Path) -> Ty {
+        if !self.check_path(name, PathKind::Trait) {
+            return Ty::ERROR;
+        }
+        let text = self.path_text(name);
+        let Some(bound) = self.find_trait(name) else {
             let d = match self.type_not_trait(name) {
                 Some(d) => d,
                 None => {
                     let msg = format!("cannot find trait `{text}` in this scope");
-                    let d = Diagnostic::error("E0204", msg).primary(name.span, "not found");
-                    self.similar_name_hint(d, name.sym, self.trait_names())
+                    let d = Diagnostic::error("E0204", msg).primary(name.span(), "not found");
+                    self.similar_name_hint(d, name.name.sym, self.trait_names())
                 }
             };
             self.err(d);
@@ -77,7 +80,7 @@ impl Checker<'_> {
             Bound::Drop => {
                 self.err(
                     Diagnostic::error("E0270", "`Drop` can't be used with `dyn`")
-                        .primary(name.span, "`drop` can't be called")
+                        .primary(name.span(), "`drop` can't be called")
                         .note("every value is cleaned up when it goes away, whatever its type is"),
                 );
                 return Ty::ERROR;
@@ -91,9 +94,9 @@ impl Checker<'_> {
         let d = Diagnostic::error("E0268", msg);
         let d = match method {
             Some(span) => d
-                .primary(name.span, "not possible for this trait")
+                .primary(name.span(), "not possible for this trait")
                 .secondary(span, label),
-            None => d.primary(name.span, label),
+            None => d.primary(name.span(), label),
         };
         self.err(
             d.note(format!(
@@ -104,9 +107,9 @@ impl Checker<'_> {
         Ty::ERROR
     }
 
-    /// Whether there is a type `dyn sym`, for hints.
-    pub(crate) fn can_be_dyn(&self, sym: Symbol) -> bool {
-        match self.find_trait(sym) {
+    /// Whether there is a type `dyn path`, for hints.
+    pub(crate) fn can_be_dyn(&self, path: Path) -> bool {
+        match self.find_trait(path) {
             Some(Bound::User(t)) => self.dyn_problem(t).is_none(),
             Some(Bound::Hash | Bound::Display) => true,
             Some(Bound::Copy | Bound::Clone | Bound::Eq | Bound::Ord | Bound::Drop) | None => false,
@@ -145,7 +148,7 @@ impl Checker<'_> {
 
     fn mentions_self(&self, t: &TypeExpr) -> bool {
         match &t.kind {
-            TypeExprKind::Named(sym) => self.name(*sym) == "Self",
+            TypeExprKind::Named(path) => self.name(path.name.sym) == "Self",
             TypeExprKind::Unit | TypeExprKind::Dyn(_) => false,
             TypeExprKind::Tuple(ts) | TypeExprKind::Generic(_, ts) => {
                 ts.iter().any(|t| self.mentions_self(t))
@@ -220,7 +223,7 @@ impl Checker<'_> {
         let Err(missing) = self.t.tcx.find_impl(b, ty) else {
             return true;
         };
-        let (name, bound) = (self.ty_name(ty), self.t.tcx.bound_name(b).to_string());
+        let (name, bound) = (self.ty_name(ty), self.t.tcx.bound_name(b));
         let d = Diagnostic::error("E0241", format!("`{name}` doesn't implement `{bound}`"))
             .primary(span, format!("this would become a `dyn {bound}`"));
         let d = self.missing_note(d, ty, missing);
@@ -344,7 +347,7 @@ impl Checker<'_> {
         })?;
         Some(format!(
             "both have the trait `{0}`: say that `{of}[dyn {0}]` is wanted, e.g. `let x: Vec[{of}[dyn {0}]] = ...`",
-            tcx.trait_def(t).name
+            tcx.bound_name(Bound::User(t))
         ))
     }
 }

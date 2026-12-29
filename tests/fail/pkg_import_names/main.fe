@@ -1,0 +1,33 @@
+import app.text
+import app.other.text
+import app.text as t
+import app.text as t
+import app.other.text as Point
+import app.other.text as helper
+import app.other.text as Named
+import app.other.text as int
+import app.other.text as Vec
+import app.other.text as Display
+import app.other.text as std
+import app.other.text as _
+
+type Point struct { x: int }
+trait Named { fn name(&self) -> int }
+fn helper() -> int { text.width() }
+
+// A type parameter is a name at the top level too.
+fn generic[t](x: int) {}
+
+fn main() {}
+
+// error: E0504 @ 2
+// error: E0504 @ 4
+// error: E0504 @ 5
+// error: E0504 @ 6
+// error: E0504 @ 7
+// error: E0504 @ 8
+// error: E0504 @ 9
+// error: E0504 @ 10
+// error: E0504 @ 11
+// error: E0101 @ 12
+// error: E0504 @ 19

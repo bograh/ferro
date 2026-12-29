@@ -1,0 +1,43 @@
+pub trait Area {
+    fn area(&self) -> int
+    fn twice_area(&self) -> int { double(self.area()) }
+}
+
+pub type Pair[A, B] struct {
+    pub a: A
+    pub b: B
+}
+
+impl[A, B] Pair[A, B] {
+    pub fn new(a: A, b: B) -> Pair[A, B] { Pair { a, b } }
+}
+
+pub type Shape enum {
+    Circle(r: int)
+    Rect(w: int, h: int)
+    Empty
+}
+
+pub type Tree[T] enum {
+    Leaf(value: T)
+    Node(left: Box[Tree[T]], right: Box[Tree[T]])
+}
+
+impl[T] Tree[T] {
+    pub fn sum(&self, f: &fn(&T) -> int) -> int {
+        match self {
+            Leaf(value) => f(value),
+            Node(l, r) => l.sum(f) + r.sum(f),
+        }
+    }
+}
+
+impl[T: Area] Area for Vec[T] {
+    fn area(&self) -> int {
+        var sum = 0
+        for q in self {
+            sum += q.area()
+        }
+        sum
+    }
+}

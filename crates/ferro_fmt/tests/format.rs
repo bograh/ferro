@@ -293,6 +293,27 @@ fn lines_are_neither_joined_nor_split() {
 }
 
 #[test]
+fn packages() {
+    formats(
+        "// A file.\nimport b . c\nimport a  as  x // why\nimport a\nfn f() {}",
+        "// A file.\nimport a\nimport a as x  // why\nimport b.c\nfn f() {}\n",
+    );
+    // Only within a group, and not around one of several lines.
+    stays("import b\n\nimport a\n// about c\nimport c\n");
+    stays("import b.\n    c\nimport a\n");
+    formats(
+        "pub  type A struct{\npub  x:t . B[ int ]\ny:t.C\n}\nimpl t . D for A{\nfn f(){}\n}\nimpl A{pub fn g(){}}",
+        "pub type A struct {\n    pub x: t.B[int]\n    y: t.C\n}\n\nimpl t.D for A {\n    fn f() {}\n}\n\nimpl A { pub fn g() {} }\n",
+    );
+    body(
+        "let p = t . P{x:1}\nmatch s {\nt.S.A( x )=>t.f( - x ),\nt.P{x,\n..}=>t.Q{\nz:1}\n}",
+        "let p = t.P { x: 1 }\nmatch s {\n    t.S.A(x) => t.f(-x),\n    t.P { x,\n        .. } => t.Q {\n        z: 1 }\n}",
+    );
+    // `import` and `pub` are names everywhere else.
+    body("import.x=pub(import)\npub", "import.x = pub(import)\npub");
+}
+
+#[test]
 fn syntax_errors() {
     let codes = |src: &str| match format(src) {
         Err(Error::Syntax(diags)) => diags.iter().map(|d| d.code).collect::<Vec<_>>(),

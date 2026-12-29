@@ -244,6 +244,7 @@ impl FnLowerer<'_> {
         FirFn {
             name: format!("{}.closure", self.fn_name(self.id)),
             symbol: format!("c{n}_{}", self.interner.get(parent.name)),
+            package: self.m.origins[parent.source.item()].package,
             trait_method: None,
             generics: parent.generics.clone(),
             type_args: vec![],

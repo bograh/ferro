@@ -13,7 +13,7 @@ use ferro_syntax::Symbol;
 use ferro_syntax::ast::ReceiverKind;
 
 use crate::{
-    AdtDef, AdtId, AdtKind, FnId, FnSig, ParamId, TemplateId, Ty, TyCtx, TyKind, VariantDef,
+    AdtDef, AdtId, AdtKind, FnId, FnSig, Home, ParamId, TemplateId, Ty, TyCtx, TyKind, VariantDef,
 };
 
 /// A trait of the program: an index into `TyCtx::traits`.
@@ -142,6 +142,7 @@ pub enum OpImpl {
 pub struct TraitDef {
     pub name: String,
     pub span: Span,
+    pub home: Home,
     /// What `Self` is in the trait's signatures and default methods: a
     /// type parameter with this trait as its bound.
     pub self_param: ParamId,
@@ -257,8 +258,8 @@ impl TyCtx {
     }
 
     /// The trait's name, for messages.
-    pub fn bound_name(&self, b: Bound) -> &str {
-        match b {
+    pub fn bound_name(&self, b: Bound) -> String {
+        let name = match b {
             Bound::Copy => "Copy",
             Bound::Clone => "Clone",
             Bound::Eq => "Eq",
@@ -266,8 +267,12 @@ impl TyCtx {
             Bound::Hash => "Hash",
             Bound::Display => "Display",
             Bound::Drop => "Drop",
-            Bound::User(t) => &self.trait_def(t).name,
-        }
+            Bound::User(t) => {
+                let def = self.trait_def(t);
+                return self.qualified(Some(def.home), &def.name);
+            }
+        };
+        name.to_string()
     }
 
     /// Declares an impl. `Err` with the one that is there already, if the
@@ -746,6 +751,7 @@ impl TyCtx {
         let ty = self.add_adt(AdtDef {
             name: "Ordering".to_string(),
             span: Span::default(),
+            home: None,
             kind: AdtKind::Enum(variants.into_iter().map(variant).collect()),
             builtin: None,
             generic: None,

@@ -1,0 +1,44 @@
+// `import`, `as` and `pub` are ordinary names where they can't be special.
+type pub_ struct { pub: int, as: int, import: int }
+
+fn as(import: int) -> int { import + 1 }
+
+fn import(pub: int) -> int {
+    let as = pub * 2
+    as
+}
+
+type as2 struct { x: int }
+
+fn pub(x: &pub_) -> int { x.pub + x.as + x.import }
+
+trait Words { fn import(&self) -> int { 1 }
+    fn pub(&self) -> int { 2 } }
+
+impl Words for int {}
+
+type E enum { import(as: int), pub }
+
+fn main() {
+    println("{} {}", as(1), import(4))
+    let p = pub_ { pub: 1, as: 2, import: 3 }
+    println("{}", pub(&p))
+    var import = 5
+    import += 1
+    import = import
+    println("{}", import)
+    println("{} {}", 1.import(), 1.pub())
+    let e = E.pub
+    let as = E.import(3)
+    println("{:?} {:?}", e, as)
+    let v = vec[import, 1]
+    println("{:?}", v)
+}
+
+// expect:
+// 2 8
+// 6
+// 6
+// 1 2
+// pub import(3)
+// [6, 1]

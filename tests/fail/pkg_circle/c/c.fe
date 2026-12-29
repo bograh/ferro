@@ -1,0 +1,7 @@
+import app.a
+import app.b
+
+pub fn one() -> int { a.one() + b.one() }
+
+// error: E0502 @ 1
+// error: E0502 @ 2

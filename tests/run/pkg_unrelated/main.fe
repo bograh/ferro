@@ -1,0 +1,22 @@
+// `app.one` and `app.two` don't know of each other, so the traits of one
+// don't get in the way of the other's.
+import app.one
+import app.two
+
+type Mine struct { n: int }
+impl one.Go for Mine {}
+
+fn main() {
+    println("{} {}", one.go(1), two.go(1))
+    // Both can be used here, so it has to say which.
+    println("{} {}", one.Go.go(&1), two.Go.go(&1))
+    // This is only of the first, and this trait is private in the second.
+    println("{} {}", 1.first(), 1.run())
+    println("{}", Mine { n: 1 }.go())
+}
+
+// expect:
+// 1 2
+// 1 2
+// 10 30
+// 1

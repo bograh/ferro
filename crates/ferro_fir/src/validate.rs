@@ -1137,6 +1137,7 @@ mod tests {
         FirFn {
             name: "main".into(),
             symbol: "f_main".into(),
+            package: PackageId::ROOT,
             generics: vec![],
             trait_method: None,
             type_args: vec![],
@@ -2076,6 +2077,7 @@ mod tests {
         let lone = m.tcx.add_adt(AdtDef {
             name: "Lone".into(),
             span: Span::default(),
+            home: None,
             kind: ferro_sema::AdtKind::Struct(vec![]),
             builtin: None,
             generic: None,

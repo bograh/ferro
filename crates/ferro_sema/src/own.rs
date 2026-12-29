@@ -98,9 +98,11 @@ impl Checker<'_> {
                 ok
             }
             TypeExprKind::Generic(name, args) => {
-                let what = match self.generic_named(name.sym) {
-                    Some(g) => format!("{} can't hold a reference", g.a_value()),
-                    None => "a type argument can't be a reference".to_string(),
+                let what = match self.generic_named(name.name.sym) {
+                    Some(g) if name.package.is_none() => {
+                        format!("{} can't hold a reference", g.a_value())
+                    }
+                    _ => "a type argument can't be a reference".to_string(),
                 };
                 let mut ok = true;
                 for a in args {

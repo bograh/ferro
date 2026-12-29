@@ -1,0 +1,79 @@
+import app.one
+import app.two
+
+fn main() {
+    show()
+    one.show()
+    two.show()
+    println("{} {} {}", apply(1), one.apply(1), two.apply(1))
+    println("{} {} {}", adder(1)(1), one.adder(1)(1), two.adder(1)(1))
+
+    // One package's things in another's.
+    let a = one.Item.new("a")
+    let b = two.Pair.of(&a)
+    let c = Pair.of(&b.a)
+    println("{} {} {}", a, b.first(), c.first())
+    let mixed = one.Pair { a: two.Item.new("deep"), b: "b" }
+    println("{:?} {}", mixed, one.same(&vec[two.Item.new("v")]))
+    println("{} {} {}", same(&1), one.same(&1), two.same(&1))
+
+    let named: Vec[Box[dyn two.Named]] = vec[Box.new(two.Item.new("dyn")), Box.new(3)]
+    for x in &named {
+        println("{}", x.name())
+    }
+
+    match one.Item.new("x").give() {
+        One(item) => println("{}", item),
+        First => println("first"),
+    }
+    match two.Item.new("y").give() {
+        two.Kind.One(item) => println("{}", item),
+        two.Kind.Second => println("second"),
+    }
+
+    println("{:?}", one.list(2))
+    println("{:?}", two.list(1))
+    var n = list(1)
+    n = More(Item.new("last"), Box.new(n))
+    println("{:?}", n)
+    println("end")
+}
+
+// expect:
+// root: <root show> Item { name: "show", extra: [1] } default root of root show default root of root int 5
+// [1] Third
+//   drop root show
+// one: <one show> Item { name: "show", extra: "e" } default one of one show default one of one int 5
+// "e" First
+//   drop one show
+// two: <two show> Item { name: "show", extra: (2, true) } default two of two show default two of two int 5
+// (2, true) Second
+//   drop two show
+// 8 11 101
+// 8 11 101
+// <one a> <one a copy copy> <one a copy copy copy>
+//   drop one a copy copy copy
+//   drop one a copy copy
+// Pair { a: Item { name: "deep", extra: (2, true) }, b: "b" } default one of one vector
+//   drop two v
+// default root of root int 1 default one of one int 1 default two of two int 1
+// default two of two dyn
+// default two of two int 3
+// <one x>
+//   drop one x
+// <two y>
+//   drop two y
+// More(Item { name: "n2", extra: "e" }, More(Item { name: "n1", extra: "e" }, End))
+//   drop one n2
+//   drop one n1
+// More(Item { name: "n1", extra: (2, true) }, End)
+//   drop two n1
+// More(Item { name: "last", extra: [1] }, More(Item { name: "n1", extra: [1] }, End))
+// end
+//   drop root last
+//   drop root n1
+//   drop two dyn
+//   drop two deep
+//   drop one a copy copy
+//   drop one a copy
+//   drop one a

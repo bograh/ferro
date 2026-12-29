@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use ferro_diag::{Diagnostic, Span};
 use ferro_syntax::Symbol;
+use ferro_syntax::ast::PackageId;
 
 use crate::endless::EndlessField;
 use crate::traits::{Bound, ImplDef, ImplId, TraitDef, TyCtor};
@@ -208,6 +209,14 @@ pub struct ParamDef {
     pub bounds: Vec<Bound>,
 }
 
+/// The package that a type or trait is declared in, and whether it is
+/// `pub`. The built-in ones have none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Home {
+    pub package: PackageId,
+    pub public: bool,
+}
+
 /// A generic struct or enum, such as `Stack[T]`. Its fields mention its
 /// own parameters. `TyCtx::instance` makes types from it.
 #[derive(Clone, Debug)]
@@ -215,6 +224,7 @@ pub struct AdtTemplate {
     /// The name without parameters: `Stack`.
     pub name: String,
     pub span: Span,
+    pub home: Option<Home>,
     pub params: Vec<ParamId>,
     pub kind: AdtKind,
     pub builtin: Option<BuiltinEnum>,
@@ -240,6 +250,7 @@ pub struct AdtDef {
     pub name: String,
     /// The span of the name in the declaration; empty for a built-in enum.
     pub span: Span,
+    pub home: Option<Home>,
     pub kind: AdtKind,
     /// Which built-in enum this is an instance of, if any.
     pub builtin: Option<BuiltinEnum>,
@@ -311,6 +322,8 @@ pub struct FieldDef {
     pub name: String,
     pub sym: Symbol,
     pub ty: Ty,
+    /// Whether every package that knows the type may use it.
+    pub public: bool,
 }
 
 impl AdtKind {
@@ -382,16 +395,6 @@ impl AdtDef {
         self.variants().iter().position(|v| v.sym == sym)
     }
 
-    /// How variant `vi` is written in messages: `Shape.Circle`, or just
-    /// `Some` for a built-in enum.
-    pub fn variant_path(&self, vi: u32) -> String {
-        let v = &self.variants()[vi as usize].name;
-        match self.builtin {
-            Some(_) => v.clone(),
-            None => format!("{}.{v}", self.name),
-        }
-    }
-
     /// The type of every value directly inside this type, over all variants.
     pub fn all_field_tys(&self) -> Vec<Ty> {
         self.kind.all_field_tys()
@@ -448,6 +451,11 @@ pub struct TyCtx {
     pub(crate) impls: Vec<ImplDef>,
     pub(crate) impl_by_ctor: HashMap<(Bound, TyCtor), ImplId>,
     pub(crate) ordering: Option<Ty>,
+    /// What `display` calls each package, by its id.
+    packages: Vec<String>,
+    /// The package that `display` writes for. Names from others are written
+    /// with their package.
+    reader: Cell<PackageId>,
 }
 
 impl Default for TyCtx {
@@ -475,6 +483,8 @@ impl TyCtx {
             impls: vec![],
             impl_by_ctor: HashMap::new(),
             ordering: None,
+            packages: vec![],
+            reader: Cell::new(PackageId::ROOT),
         };
         for it in IntTy::ALL {
             tcx.intern(TyKind::Int(it));
@@ -544,6 +554,7 @@ impl TyCtx {
                         name: "0".to_string(),
                         sym,
                         ty: self.param_ty(params[i]),
+                        public: true,
                     })
                     .into_iter()
                     .collect(),
@@ -552,6 +563,7 @@ impl TyCtx {
         self.add_template(AdtTemplate {
             name: which.name().to_string(),
             span: Span::default(),
+            home: None,
             params,
             kind: AdtKind::Enum(variants),
             builtin: Some(which),
@@ -730,6 +742,7 @@ impl TyCtx {
         let ty = self.add_adt(AdtDef {
             name: def.name.clone(),
             span: def.span,
+            home: def.home,
             kind: match def.kind {
                 AdtKind::Struct(_) => AdtKind::Struct(vec![]),
                 AdtKind::Enum(_) => AdtKind::Enum(vec![]),
@@ -827,7 +840,7 @@ impl TyCtx {
         let msg = format!("the program needs more than {MAX_INSTANCES} types");
         Some(
             Diagnostic::error("E0242", msg)
-                .primary(most.span, format!("most of them are made from `{}`", most.name))
+                .primary(most.span, format!("most of them are made from `{}`", self.template_name(most)))
                 .note("a generic type becomes a type of its own for each combination of type arguments"),
         )
     }
@@ -1429,6 +1442,68 @@ impl TyCtx {
         matches!(self.kind(ty), TyKind::Float(_))
     }
 
+    /// Tells `display` the paths of the program's packages, by their ids.
+    /// It calls a package by the last part of its path, or by all of it if
+    /// that isn't enough to tell which one is meant.
+    pub fn name_packages(&mut self, paths: &[String]) {
+        let last = |path: &String| path.rsplit('.').next().unwrap_or_default().to_string();
+        let mut count: HashMap<String, usize> = HashMap::new();
+        for path in paths {
+            *count.entry(last(path)).or_default() += 1;
+        }
+        let name = |path: &String| match last(path) {
+            name if count[&name] == 1 => name,
+            _ => path.clone(),
+        };
+        self.packages = paths.iter().map(name).collect();
+    }
+
+    /// Makes `display` write for a reader in this package from now on.
+    pub fn write_for(&self, reader: PackageId) {
+        self.reader.set(reader);
+    }
+
+    /// Whether what is declared at `home`, and isn't `pub`, can be used
+    /// by the package that `display` writes for.
+    pub fn is_near(&self, home: Option<Home>) -> bool {
+        home.is_none_or(|h| h.package == self.reader.get())
+    }
+
+    /// `name`, which is declared at `home`, for messages: `Map`, or
+    /// `hashmap.Map` in another package.
+    pub fn qualified(&self, home: Option<Home>, name: &str) -> String {
+        match home {
+            Some(h) if h.package != self.reader.get() => {
+                // A program made without a module has no names for them.
+                match self.packages.get(h.package.0 as usize) {
+                    Some(package) if !package.is_empty() => format!("{package}.{name}"),
+                    _ => name.to_string(),
+                }
+            }
+            _ => name.to_string(),
+        }
+    }
+
+    /// The name of `def` for messages, without type arguments.
+    pub fn adt_name(&self, def: &AdtDef) -> String {
+        self.qualified(def.home, &def.name)
+    }
+
+    /// The same for a template.
+    pub fn template_name(&self, def: &AdtTemplate) -> String {
+        self.qualified(def.home, &def.name)
+    }
+
+    /// How variant `vi` of `def` is written in messages: `Shape.Circle`, or
+    /// just `Some` for a built-in enum.
+    pub fn variant_path(&self, def: &AdtDef, vi: u32) -> String {
+        let v = &def.variants()[vi as usize].name;
+        match def.builtin {
+            Some(_) => v.clone(),
+            None => format!("{}.{v}", self.adt_name(def)),
+        }
+    }
+
     /// The type as written in error messages, e.g. `i64` or `Stack[f32]`.
     /// In a very long name, the innermost type arguments are left out:
     /// `Pair[Pair[..], Pair[..]]`. So two types can have the same name.
@@ -1464,7 +1539,7 @@ impl TyCtx {
             TyKind::Tuple(elems) => ("(", if elems.len() == 1 { ",)" } else { ")" }),
             TyKind::Adt(id) => {
                 let def = self.adt(*id);
-                out.push_str(&def.name);
+                out.push_str(&self.adt_name(def));
                 match def.generic {
                     Some(_) => ("[", "]"),
                     None => ("", ""),
@@ -1490,7 +1565,8 @@ impl TyCtx {
             TyKind::Rc(_) => ("Rc[", "]"),
             TyKind::Dyn(b) => {
                 out.push_str("dyn ");
-                (self.bound_name(*b), "")
+                out.push_str(&self.bound_name(*b));
+                ("", "")
             }
             // Never in a message: no program can name it.
             TyKind::Env(_) => ("captures(", ")"),
@@ -1705,10 +1781,12 @@ mod tests {
             name: "f".into(),
             sym: Symbol(0),
             ty,
+            public: true,
         };
         let def = |fields| AdtDef {
             name: "T".into(),
             span: Span::default(),
+            home: None,
             kind: AdtKind::Struct(fields),
             builtin: None,
             generic: None,
@@ -1737,7 +1815,7 @@ mod tests {
         let (_, def) = tcx.adt_of(o).unwrap();
         assert_eq!(def.builtin, Some(BuiltinEnum::Option));
         assert_eq!(def.variant_index(Symbol::NONE), Some(0));
-        assert_eq!(def.variant_path(BuiltinEnum::SOME), "Some");
+        assert_eq!(tcx.variant_path(def, BuiltinEnum::SOME), "Some");
         assert_eq!(tcx.builtin_payload(o, BuiltinEnum::SOME), Some(Ty::I64));
         assert_eq!(tcx.builtin_payload(o, BuiltinEnum::NONE), None);
         assert_eq!(tcx.builtin_payload(r, BuiltinEnum::ERR), Some(b));
@@ -1784,6 +1862,7 @@ mod tests {
             name: name.into(),
             sym: Symbol(0),
             ty,
+            public: true,
         }
     }
 
@@ -1808,6 +1887,7 @@ mod tests {
         tcx.add_template(AdtTemplate {
             name: name.into(),
             span: Span::default(),
+            home: None,
             params: params.to_vec(),
             kind,
             builtin: None,
@@ -1934,7 +2014,7 @@ mod tests {
         let box_ints = tcx.intern(TyKind::Box(ints));
         assert_eq!(field_tys(&tcx, ints), [box_ints, Ty::I64]);
         let (_, def) = tcx.adt_of(ints).unwrap();
-        assert_eq!(def.variant_path(1), "Tree.Node");
+        assert_eq!(tcx.variant_path(def, 1), "Tree.Node");
         // Made after the declarations.
         let strings = tcx.instance(tree, vec![Ty::STRING]);
         let box_strings = tcx.intern(TyKind::Box(strings));
@@ -2076,6 +2156,7 @@ mod tests {
         let lone = tcx.add_adt(AdtDef {
             name: "Lone".into(),
             span: Span::default(),
+            home: None,
             kind: AdtKind::Struct(vec![]),
             builtin: None,
             generic: None,

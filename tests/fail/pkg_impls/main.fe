@@ -1,0 +1,50 @@
+// Where an `impl` can stand.
+import app.shape
+import app.shape.more
+
+type Own struct { x: int }
+trait Mine { fn mine(&self) -> int { 1 } }
+
+// The type is from elsewhere.
+impl shape.Point {
+    fn added(&self) -> int { self.x }
+}
+impl[T] shape.Pair[T] {
+    fn added(&self) -> int { 1 }
+}
+
+// Neither the trait nor the type is of this package.
+impl shape.Area for shape.Kind { fn area(&self) -> int { 1 } }
+impl shape.Area for int { fn area(&self) -> int { 1 } }
+impl[T] shape.Area for Vec[T] { fn area(&self) -> int { 1 } }
+impl more.Extra for shape.Point {}
+impl Display for shape.Point { fn to_string(&self) -> String { "p" } }
+impl Drop for shape.Point { fn drop(&mut self) {} }
+impl Clone for shape.Point { fn clone(&self) -> shape.Point { shape.Point { x: 1 } } }
+impl Eq for shape.Kind {}
+impl[T] Display for shape.Pair[T] { fn to_string(&self) -> String { "p" } }
+
+// One of them is.
+impl Mine for shape.Point {}
+impl Mine for int {}
+impl[T] Mine for shape.Pair[T] {}
+impl shape.Area for Own { fn area(&self) -> int { 1 } }
+impl Display for Own { fn to_string(&self) -> String { "own" } }
+
+// But there can only be one.
+impl Mine for shape.Point {}
+
+fn main() {}
+
+// error: E0266 @ 9
+// error: E0266 @ 12
+// error: E0266 @ 17
+// error: E0266 @ 18
+// error: E0266 @ 19
+// error: E0266 @ 20
+// error: E0266 @ 21
+// error: E0266 @ 22
+// error: E0266 @ 23
+// error: E0266 @ 24
+// error: E0266 @ 25
+// error: E0265 @ 35

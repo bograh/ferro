@@ -1,6 +1,7 @@
 //! `ferro test`: builds one executable for each package, and runs every
 //! test in a process of its own.
 
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus};
@@ -8,23 +9,33 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+use ferro_diag::Diagnostic;
 use ferro_driver::{BuildError, Program, Timings, interrupt};
 
-use crate::{Args, build_failed, print, warn};
+use crate::{Args, build_failed, error_count, print, report, warn};
 
-/// A package to test: its files, tests included, and where they are.
+/// A package to test: its directory, and what it is called.
 struct Package {
     dir: PathBuf,
-    program: Program,
+    name: String,
 }
 
-/// The packages to test for `path`, in the order in which they are reported.
-/// Only the directory itself so far. This is the place that will find all
-/// packages of a module, once there is a `ferro.mod`.
-fn packages(path: &Path) -> Result<Vec<Package>, String> {
-    let program = Program::load_tests(path)?;
-    let dir = path.to_path_buf();
-    Ok(vec![Package { dir, program }])
+/// The packages to test, in the order in which they are reported: the one in
+/// the directory `path`, or without it every package of the module. Outside
+/// of a module that is the current directory.
+fn packages(path: Option<&Path>) -> Result<Vec<Package>, String> {
+    if path.is_none()
+        && let Some(found) = ferro_driver::module_packages(Path::new("."))?
+    {
+        if found.is_empty() {
+            return Err("no `.fe` files in the module".to_string());
+        }
+        let packages = found.into_iter().map(|(dir, name)| Package { dir, name });
+        return Ok(packages.collect());
+    }
+    let dir = path.unwrap_or(Path::new(".")).to_path_buf();
+    let name = ferro_driver::package_name(&dir)?;
+    Ok(vec![Package { dir, name }])
 }
 
 /// A test that failed.
@@ -45,7 +56,7 @@ struct Tested {
 }
 
 pub fn test(args: &Args) -> ExitCode {
-    let packages = match packages(&args.path) {
+    let packages = match packages(args.path.as_deref()) {
         Ok(packages) => packages,
         Err(e) => {
             eprintln!("error: {e}");
@@ -56,16 +67,27 @@ pub fn test(args: &Args) -> ExitCode {
         eprintln!("error: cannot watch for signals: {e}");
         return ExitCode::from(1);
     }
-    let names = packages.iter().map(|p| p.program.name.chars().count());
+    let names = packages.iter().map(|p| p.name.chars().count());
     let width = names.max().unwrap_or(0);
     let color = args.color.enabled(&std::io::stdout());
     let mut ran = 0;
     let mut failed = false;
+    let mut reported = HashSet::new();
     // Whether the last thing printed was the output of a test.
     let mut after_output = false;
     for package in &packages {
         let mut timings = Timings::default();
-        let result = test_package(package, args, &mut timings);
+        // One at a time, because each has all the packages that it imports.
+        let result = match Program::load_tests(&package.dir) {
+            Ok(program) => test_package(package, &program, args, &mut reported, &mut timings),
+            Err(e) => {
+                eprintln!("error: {e}");
+                if packages.len() == 1 {
+                    return ExitCode::from(1);
+                }
+                None
+            }
+        };
         let line = match &result {
             None => "doesn't compile".to_string(),
             Some(Tested { ran: 0, .. }) => "no tests".to_string(),
@@ -90,7 +112,7 @@ pub fn test(args: &Args) -> ExitCode {
             (false, true) => "\x1b[1;31mFAIL\x1b[0m  ",
         };
         let gap = if after_output { "\n" } else { "" };
-        let name = &package.program.name;
+        let name = &package.name;
         print(&format!("{gap}{status}{name:width$}   {line}\n"));
         after_output = !failures.is_empty();
         for failure in &failures {
@@ -133,19 +155,38 @@ fn print_failure(failure: &Failure, color: bool) {
 }
 
 /// Builds and runs the tests of `package`. `None` if it doesn't compile,
-/// which has been reported then.
-fn test_package(package: &Package, args: &Args, timings: &mut Timings) -> Option<Tested> {
-    let program = &package.program;
+/// which has been reported then. `reported` has the errors and warnings of
+/// the packages before, which can be about one that they all import.
+fn test_package(
+    package: &Package,
+    program: &Program,
+    args: &Args,
+    reported: &mut HashSet<String>,
+    timings: &mut Timings,
+) -> Option<Tested> {
     let color = args.color.enabled(&std::io::stderr());
     let fail = |e: BuildError| {
         let _ = build_failed(e, program, color);
         None
     };
+    let is_new = |d: &Diagnostic| {
+        reported.insert(ferro_driver::render_diagnostics(
+            std::slice::from_ref(d),
+            &program.sources,
+        ))
+    };
     let compiled = match ferro_driver::compile_to_c(program, args.release, timings) {
         Ok(compiled) => compiled,
-        Err(diags) => return fail(BuildError::Compile(diags)),
+        Err(mut diags) => {
+            let errors = error_count(&diags);
+            diags.retain(is_new);
+            let _ = report(&diags, errors, program, color);
+            return None;
+        }
     };
-    warn(&compiled.warnings, program, color);
+    let mut warnings = compiled.warnings;
+    warnings.retain(is_new);
+    warn(&warnings, program, color);
     let wanted = |name: &str| args.filter.as_ref().is_none_or(|text| name.contains(text));
     // The number of a test is its argument to the executable.
     let tests = compiled.tests.into_iter().enumerate();

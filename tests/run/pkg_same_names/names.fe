@@ -1,0 +1,51 @@
+import app.log
+
+pub type Item struct { pub name: String, extra: Vec[int] }
+pub type Kind enum { One(item: Item), Third }
+pub type Pair[A] struct { pub a: A, pub b: Vec[int] }
+pub type Node[A] enum { End, More(value: A, next: Box[Node[A]]) }
+
+pub trait Named {
+    fn name(&self) -> String { format("default root of {}", self.short()) }
+    fn short(&self) -> String
+}
+
+impl Named for Item { fn short(&self) -> String { format("root {}", self.name) } }
+impl Named for int { fn short(&self) -> String { format("root int {}", self) } }
+impl[A] Named for Vec[A] { fn short(&self) -> String { "root vector" } }
+
+impl Drop for Item { fn drop(&mut self) { log.line(format("drop root {}", self.name)) } }
+impl Display for Item { fn to_string(&self) -> String { format("<root {}>", self.name) } }
+impl Clone for Item {
+    fn clone(&self) -> Item { Item { name: format("{} copy", self.name), extra: vec[1] } }
+}
+
+impl Item {
+    pub fn new(name: String) -> Item { Item { name, extra: vec[1] } }
+    pub fn give(self) -> Kind { Kind.One(self) }
+    fn secret(&self) -> Vec[int] { vec[1] }
+}
+
+impl[A: Clone] Pair[A] {
+    pub fn of(a: &A) -> Pair[A] { Pair { a: a.clone(), b: vec[1] } }
+    pub fn first(&self) -> A { self.a.clone() }
+}
+
+fn helper(n: int) -> int { n * 7 }
+
+pub fn apply(n: int) -> int { helper(n) + 1 }
+
+pub fn same[T: Named](x: &T) -> String { x.name() }
+
+pub fn list(n: int) -> Node[Item] {
+    if n == 0 { return End }
+    More(Item.new(format("n{}", n)), Box.new(list(n - 1)))
+}
+
+pub fn adder(by: int) -> fn(int) -> int { fn(n: int) => helper(n) + by }
+
+pub fn show() {
+    let item = Item.new("show")
+    println("root: {} {:?} {} {}", item, item, same(&item), same(&5))
+    println("{:?} {:?}", item.secret(), Kind.Third)
+}

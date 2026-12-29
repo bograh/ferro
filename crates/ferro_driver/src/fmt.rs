@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use ferro_diag::SourceFile;
 use ferro_driver::FormatError;
 
-use crate::{ColorChoice, report_as};
+use crate::{ColorChoice, error_count, report_as};
 
 /// The name of standard input in messages.
 const STDIN: &str = "<stdin>";
@@ -145,7 +145,7 @@ fn format(path: &Path, text: &str, args: &Args) -> Result<String, Outcome> {
             let name = path.to_string_lossy();
             let sources = SourceFile::new(&*name, text).into();
             let color = args.color.enabled(&std::io::stderr());
-            let _ = report_as("format", &diags, &sources, &name, color);
+            let _ = report_as("format", &diags, error_count(&diags), &sources, &name, color);
             Outcome::Failed
         }
         FormatError::Internal(e) => {

@@ -14,8 +14,9 @@ use ferro_syntax::Symbol;
 use ferro_syntax::ast::*;
 
 use crate::check::{Checker, is_builtin_type_name};
+use crate::packages::PathKind;
 use crate::{
-    Bound, FnId, FnSig, FnSource, ImplDef, ImplId, Missing, Op, ParamDef, ParamId, TraitDef,
+    Bound, FnId, FnSig, FnSource, Home, ImplDef, ImplId, Missing, Op, ParamDef, ParamId, TraitDef,
     TraitId, TraitItem, TraitMethod, Ty, TyKind,
 };
 
@@ -69,6 +70,10 @@ impl Checker<'_> {
             self.t.tcx.add_trait(TraitDef {
                 name: self.name(t.name.sym).to_string(),
                 span: t.name.span,
+                home: Home {
+                    package: self.package,
+                    public: t.public,
+                },
                 self_param,
                 methods: vec![],
             });
@@ -95,8 +100,8 @@ impl Checker<'_> {
             Diagnostic::error("E0212", format!("the name `{text}` is a built-in {what}"))
                 .primary(name.span, "can't be used as a trait name")
                 .hint("choose another name for this trait")
-        } else if let Some(&prev) = self.names().type_spans.get(&name.sym) {
-            redefined(prev)
+        } else if let Some(prev) = self.names().type_spans.get(&name.sym) {
+            redefined(prev.span)
         } else if let Some(&prev) = self.names().traits.get(&name.sym) {
             redefined(self.t.tcx.trait_def(prev).span)
         } else {
@@ -106,26 +111,21 @@ impl Checker<'_> {
         true
     }
 
-    /// The trait called `sym`: one of the program, or a built-in one.
-    pub(crate) fn find_trait(&self, sym: Symbol) -> Option<Bound> {
-        match self.names().traits.get(&sym) {
-            Some(&id) => Some(Bound::User(id)),
-            None => Bound::builtin(self.name(sym)),
-        }
-    }
-
     /// The trait written as `name` in the header of an impl.
-    fn trait_named(&mut self, name: Ident) -> Option<Bound> {
-        if let Some(b) = self.find_trait(name.sym) {
+    fn trait_named(&mut self, name: Path) -> Option<Bound> {
+        if !self.check_path(name, PathKind::Trait) {
+            return None;
+        }
+        if let Some(b) = self.find_trait(name) {
             return Some(b);
         }
-        let text = self.name(name.sym).to_string();
+        let text = self.path_text(name);
         let d = match self.type_not_trait(name) {
             Some(d) => d,
             None => {
                 let msg = format!("cannot find trait `{text}` in this scope");
-                let d = Diagnostic::error("E0204", msg).primary(name.span, "not found");
-                self.similar_name_hint(d, name.sym, self.trait_names())
+                let d = Diagnostic::error("E0204", msg).primary(name.span(), "not found");
+                self.similar_name_hint(d, name.name.sym, self.trait_names())
             }
         };
         self.err(d);
@@ -133,14 +133,13 @@ impl Checker<'_> {
     }
 
     /// E0260 if `name`, which should be a trait, is a type.
-    pub(crate) fn type_not_trait(&self, name: Ident) -> Option<Diagnostic> {
-        let text = self.name(name.sym);
-        let is_type = is_builtin_type_name(text)
-            || self.names().type_spans.contains_key(&name.sym)
-            || self.type_param(name.sym).is_some();
+    pub(crate) fn type_not_trait(&self, name: Path) -> Option<Diagnostic> {
+        let text = self.path_text(name);
+        let own = is_builtin_type_name(&text) || self.type_param(name.name.sym).is_some();
+        let is_type = self.is_declared_type(name) || (own && name.package.is_none());
         is_type.then(|| {
             Diagnostic::error("E0260", format!("`{text}` is a type, not a trait"))
-                .primary(name.span, "expected a trait")
+                .primary(name.span(), "expected a trait")
         })
     }
 
@@ -172,13 +171,19 @@ impl Checker<'_> {
             self.enter(i);
             let params = self.declare_type_params(&imp.generics);
             let bound = self.trait_named(name);
-            let ty = self.impl_target(imp, bound, &params);
+            let mut ty = self.impl_target(imp, bound, &params);
+            if let Some(bound) = bound
+                && ty != Ty::ERROR
+                && !self.may_implement(imp, bound, ty)
+            {
+                ty = Ty::ERROR;
+            }
             let id = match bound {
                 Some(bound) if ty != Ty::ERROR => self.add_impl(ImplDef {
                     bound,
                     params: params.clone(),
                     ty,
-                    span: name.span.to(imp.ty.span),
+                    span: name.span().to(imp.ty.span),
                     methods: vec![],
                 }),
                 _ => None,
@@ -208,6 +213,62 @@ impl Checker<'_> {
                 None
             }
         }
+    }
+
+    /// Whether `ty` is a struct or enum of the package that is being checked.
+    pub(crate) fn is_own_type(&self, ty: Ty) -> bool {
+        let def = self.t.tcx.adt_of(ty).map(|(_, def)| def);
+        def.is_some_and(|def| def.home.is_some() && self.t.tcx.is_near(def.home))
+    }
+
+    /// E0266 for `impl path { .. }` if the type is another package's.
+    /// Returns true if it is.
+    pub(crate) fn is_foreign_impl(&mut self, imp: &ImplDecl, path: Path) -> bool {
+        if path.package.is_none() || self.find_type(path).is_none() {
+            return false;
+        }
+        let text = self.path_text(path);
+        let msg = format!("methods of `{text}` can only be defined in its own package");
+        self.err(
+            Diagnostic::error("E0266", msg)
+                .primary(imp.ty.span, "a type of another package")
+                .hint(format!(
+                    "write a function that takes a `&{text}`, or declare a trait here and implement it for `{text}`"
+                )),
+        );
+        true
+    }
+
+    /// Whether `imp`, an impl of `bound` for `ty`, may stand in this package:
+    /// it must be the one of the trait or the one of the type (E0266
+    /// otherwise). Then two packages that don't know each other can't have
+    /// the same impl.
+    fn may_implement(&mut self, imp: &ImplDecl, bound: Bound, ty: Ty) -> bool {
+        let own_trait = match bound {
+            Bound::User(t) => self.t.tcx.is_near(Some(self.t.tcx.trait_def(t).home)),
+            _ => false,
+        };
+        let (_, def) = self.t.tcx.adt_of(ty).unzip();
+        let builtin_type = def.is_none_or(|def| def.home.is_none());
+        // Built-in traits for built-in types are ruled out already.
+        if own_trait || self.is_own_type(ty) {
+            return true;
+        }
+        let (name, of) = (self.ctor_name(ty), self.t.tcx.bound_name(bound));
+        let msg = format!("`{of}` can't be implemented for `{name}` in this package");
+        let d = Diagnostic::error("E0266", msg);
+        self.err(match (bound, builtin_type) {
+            (Bound::User(_), true) => d
+                .primary(imp.ty.span, "a built-in type, for a trait of another package")
+                .hint(format!("move the impl to the package of `{of}`, or wrap the `{name}` in a struct of your own")),
+            (Bound::User(_), false) => d
+                .primary(imp.ty.span, "neither the trait nor the type is declared here")
+                .hint(format!("move the impl to the package of `{of}` or of `{name}`, or wrap the `{name}` in a struct of your own")),
+            _ => d
+                .primary(imp.ty.span, "a type of another package")
+                .hint(format!("move the impl to the package of `{name}`, or wrap the `{name}` in a struct of your own")),
+        });
+        false
     }
 
     /// The type `ty` without its type arguments, for messages: `Vec`.
@@ -284,9 +345,8 @@ impl Checker<'_> {
             return Ty::ERROR;
         }
         let name = self.ctor_name(ty);
-        let user_type = self.decl_of(ty).is_some()
-            && self.t.tcx.builtin_enum_of(ty).is_none()
-            && !self.t.tcx.is_ordering(ty);
+        let (_, def) = self.t.tcx.adt_of(ty).unzip();
+        let user_type = def.is_some_and(|def| def.home.is_some());
         match bound {
             Some(Bound::Copy) => {
                 let msg = "programs can't implement `Copy`";
@@ -336,7 +396,7 @@ impl Checker<'_> {
                         TyKind::Tuple(_) => format!("({list})"),
                         _ => format!("{name}[{list}]"),
                     };
-                    let of = self.name(imp.trait_name.expect("an impl of a trait").sym);
+                    let of = self.path_text(imp.trait_name.expect("an impl of a trait"));
                     self.err(
                         Diagnostic::error("E0266", msg)
                             .primary(span, "each type argument must be its own type parameter")
@@ -438,7 +498,7 @@ impl Checker<'_> {
 
     fn check_trait_impl(&mut self, id: ImplId, decl: &ImplDecl, fns: &[FnId]) {
         let def = self.t.tcx.impl_def(id).clone();
-        let trait_text = self.t.tcx.bound_name(def.bound).to_string();
+        let trait_text = self.t.tcx.bound_name(def.bound);
         let mut complete = true;
         let wanted = match def.bound {
             Bound::User(t) => {
@@ -646,7 +706,7 @@ impl Checker<'_> {
         let mut fields = vec![];
         if adt.is_enum() {
             for (vi, v) in adt.variants().iter().enumerate() {
-                let path = adt.variant_path(vi as u32);
+                let path = self.t.tcx.variant_path(adt, vi as u32);
                 fields.extend(
                     v.fields
                         .iter()
@@ -663,7 +723,7 @@ impl Checker<'_> {
             let Err(missing) = self.t.tcx.find_impl(op.bound(), ty) else {
                 continue;
             };
-            let bound = self.t.tcx.bound_name(op.bound()).to_string();
+            let bound = self.t.tcx.bound_name(op.bound());
             let msg = format!(
                 "`{}` can't implement `{bound}` without `{}`: the field `{field}` doesn't",
                 self.ty_name(def.ty),
@@ -684,11 +744,7 @@ impl Checker<'_> {
     pub(crate) fn empty_impl_text(&self, op: Op, ty: Ty) -> Option<String> {
         let tcx = &self.t.tcx;
         let (_, def) = tcx.adt_of(ty)?;
-        if !op.has_default()
-            || def.builtin.is_some()
-            || tcx.is_ordering(ty)
-            || tcx.impl_of(op.bound(), ty).is_some()
-        {
+        if !op.has_default() || !self.is_own_type(ty) || tcx.impl_of(op.bound(), ty).is_some() {
             return None;
         }
         let bound = tcx.bound_name(op.bound());
@@ -700,7 +756,7 @@ impl Checker<'_> {
         // The fields need the trait, and the type its own bounds.
         let bounded = params.map(|p| {
             let own = p.bounds.iter().filter(|b| **b != op.bound());
-            let all = own.map(|b| tcx.bound_name(*b)).chain([bound]);
+            let all = own.map(|b| tcx.bound_name(*b)).chain([bound.clone()]);
             format!("{}: {}", p.name, all.collect::<Vec<_>>().join(" + "))
         });
         Some(format!(
@@ -733,11 +789,11 @@ impl Checker<'_> {
             let at = def.params.iter().position(|&q| q == p);
             let written = &decl.generics[at.expect("a parameter of the impl")];
             let mut names = written.bounds.iter();
-            let name = names.find(|b| self.find_trait(b.sym) == Some(extra));
-            let span = name.expect("a declared bound").span;
+            let name = names.find(|b| self.find_trait(**b) == Some(extra));
+            let span = name.expect("a declared bound").span();
             let (param, bound) = (
                 self.t.tcx.param(p).name.clone(),
-                self.t.tcx.bound_name(extra).to_string(),
+                self.t.tcx.bound_name(extra),
             );
             let of = self.ctor_name(def.ty);
             let msg = format!("an impl of `Drop` must cover every `{of}`");

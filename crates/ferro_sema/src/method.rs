@@ -10,6 +10,7 @@ use ferro_syntax::ast::*;
 use crate::check::Checker;
 use crate::expr::PlaceMut;
 use crate::generics::TypeRef;
+use crate::packages::PathKind;
 use crate::trait_call::{CallSite, Offer};
 use crate::{Bound, FnTy, MethodRes, Op, RcFn, Ty, TyKind};
 
@@ -35,6 +36,9 @@ impl Checker<'_> {
     ) -> Ty {
         if let Some(module) = self.std_module(recv) {
             return self.std_call(e, recv, module, name, args, expected);
+        }
+        if self.package_name(recv).is_some() {
+            return self.package_call(e, recv, name, args, expected);
         }
         let site = CallSite {
             e,
@@ -66,7 +70,11 @@ impl Checker<'_> {
             return self.type_call(e, owner, name, args, expected);
         }
         if let Some(bound) = self.trait_ref(recv) {
-            self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
+            self.type_name_expr(recv);
+            if !self.check_trait_ref(recv) {
+                self.check_args_only(args);
+                return Ty::ERROR;
+            }
             return self.qualified_call(site, bound);
         }
         let recv_ty = self.expr(recv);
@@ -85,7 +93,7 @@ impl Checker<'_> {
         // clone of an `Rc` is another handle.
         let clone_ty = self.t.tcx.strip_refs(recv_ty);
         let clones_owner = method == "clone" && self.is_opaque_owner(clone_ty);
-        if !clones_owner && let Some(id) = self.method_of(self_ty, name.sym) {
+        if !clones_owner && let Some(id) = self.usable_method_of(self_ty, name.sym) {
             let Some(receiver) = self.t.fn_info(id).receiver else {
                 return self.not_a_method(name, self_ty, args);
             };
@@ -150,6 +158,10 @@ impl Checker<'_> {
             if !self.user_offers(self_ty, name.sym, false).is_empty() {
                 return self.not_a_method(name, self_ty, args);
             }
+            if self.is_private_here(self_ty, name) {
+                self.check_args_only(args);
+                return Ty::ERROR;
+            }
             if self.t.tcx.has_error(self_ty) {
                 self.check_args_only(args);
                 return Ty::ERROR;
@@ -185,13 +197,33 @@ impl Checker<'_> {
     }
 
     /// The field `sym` of the struct `ty`, if it holds a function (or a
-    /// box of one).
+    /// box of one) and isn't private here.
     pub(crate) fn fn_field(&self, ty: Ty, sym: Symbol) -> Option<(u32, FnTy)> {
         let tcx = &self.t.tcx;
         let (_, def) = tcx.adt_of(ty)?;
         let i = def.field_index(sym)?;
+        if !self.can_use_field(ty, &def.fields()[i]) {
+            return None;
+        }
         let f = tcx.fn_ty(tcx.auto_deref(def.fields()[i].ty))?;
         Some((i as u32, f))
+    }
+
+    /// E0501 if `name`, which isn't found in a `ty`, is only private to
+    /// another package: a method, a field with a function or a function of a
+    /// trait. Returns true if it is.
+    pub(crate) fn is_private_here(&mut self, ty: Ty, name: Ident) -> bool {
+        if self.is_private_method(ty, name) {
+            return true;
+        }
+        let tcx = &self.t.tcx;
+        let (_, def) = tcx.adt_of(ty).unzip();
+        let field = def.and_then(|def| def.fields().iter().find(|f| f.sym == name.sym));
+        if field.is_some_and(|f| tcx.fn_ty(tcx.auto_deref(f.ty)).is_some()) {
+            self.private_field(ty, name);
+            return true;
+        }
+        self.is_private_offer(ty, name)
     }
 
     /// E0232 for `x.name(args)` with an `x: ty`, where `name` has no
@@ -209,10 +241,14 @@ impl Checker<'_> {
     /// The trait that the receiver `e` of a call names, if it isn't a
     /// variable or a type: the `Shape` of `Shape.area(&c)`.
     pub(crate) fn trait_ref(&self, e: ExprId) -> Option<Bound> {
-        let ExprKind::Name(sym) = self.m.expr(e).kind else {
-            return None;
-        };
-        self.find_trait(sym).filter(|_| !self.is_local(sym))
+        self.find_trait(self.named_path(e)?)
+    }
+
+    /// Reports E0501 and returns false if `e`, a `trait_ref`, is private to
+    /// another package.
+    pub(crate) fn check_trait_ref(&mut self, e: ExprId) -> bool {
+        let path = self.named_path(e);
+        path.is_none_or(|path| self.check_path(path, PathKind::Trait))
     }
 
     /// The built-in type that `e` names, if that is a word of the language
@@ -360,7 +396,7 @@ impl Checker<'_> {
             "new" if tcx.vec_elem(ty).is_some() || tcx.box_inner(ty).is_some() => true,
             "into_inner" if tcx.box_inner(ty).is_some() => true,
             name if tcx.rc_inner(ty).is_some() => RcFn::named(name).is_some(),
-            _ => tcx.adt_of(ty).is_some_and(variant) || self.method_of(ty, sym).is_some(),
+            _ => tcx.adt_of(ty).is_some_and(variant) || self.usable_method_of(ty, sym).is_some(),
         }
     }
 
@@ -631,6 +667,10 @@ impl Checker<'_> {
         let method = self.name(name.sym).to_string();
         let ty = self.decl_ty(owner);
         let owner_name = self.decl_name(owner);
+        if self.is_private_here(ty, name) {
+            self.check_args_only(args);
+            return Ty::ERROR;
+        }
         let id = self.method_of(ty, name.sym);
         if id.is_some_and(|id| self.t.fn_info(id).receiver.is_some())
             || (id.is_none() && !self.user_offers(ty, name.sym, true).is_empty())

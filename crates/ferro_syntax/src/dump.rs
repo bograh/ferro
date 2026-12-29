@@ -5,9 +5,9 @@ use crate::ast::*;
 
 pub fn dump_module(m: &Module, interner: &Interner) -> String {
     let d = Dumper { m, interner };
-    m.items
-        .iter()
-        .map(|item| d.item(item))
+    let imports = m.imports.iter().map(|import| d.import(import));
+    imports
+        .chain(m.items.iter().map(|item| d.item(item)))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -26,24 +26,40 @@ impl Dumper<'_> {
         self.interner.get(sym)
     }
 
+    fn path(&self, path: Path) -> String {
+        match path.package {
+            Some(p) => format!("{}.{}", self.name(p.sym), self.name(path.name.sym)),
+            None => self.name(path.name.sym).to_string(),
+        }
+    }
+
+    fn import(&self, import: &Import) -> String {
+        let path: Vec<&str> = import.path.iter().map(|p| self.name(p.sym)).collect();
+        let alias = import.alias.map(|a| format!(" as {}", self.name(a.sym)));
+        format!("(import {}{})", path.join("."), alias.unwrap_or_default())
+    }
+
+    fn field(&self, f: &FieldDecl) -> String {
+        let (name, ty) = (self.name(f.name.sym), self.ty(&f.ty));
+        format!("({}{name}: {ty})", public(f.public))
+    }
+
     fn item(&self, item: &Item) -> String {
         match item {
             Item::Struct(st) => {
                 let mut parts = vec![format!(
-                    "struct {}{}",
+                    "{}struct {}{}",
+                    public(st.public),
                     self.name(st.name.sym),
                     self.generics(&st.generics)
                 )];
-                parts.extend(
-                    st.fields
-                        .iter()
-                        .map(|f| format!("({}: {})", self.name(f.name.sym), self.ty(&f.ty))),
-                );
+                parts.extend(st.fields.iter().map(|f| self.field(f)));
                 format!("({})", parts.join(" "))
             }
             Item::Enum(en) => {
                 let mut parts = vec![format!(
-                    "enum {}{}",
+                    "{}enum {}{}",
+                    public(en.public),
                     self.name(en.name.sym),
                     self.generics(&en.generics)
                 )];
@@ -52,17 +68,13 @@ impl Dumper<'_> {
                         return self.name(v.name.sym).to_string();
                     }
                     let mut vp = vec![self.name(v.name.sym).to_string()];
-                    vp.extend(
-                        v.fields
-                            .iter()
-                            .map(|f| format!("({}: {})", self.name(f.name.sym), self.ty(&f.ty))),
-                    );
+                    vp.extend(v.fields.iter().map(|f| self.field(f)));
                     format!("({})", vp.join(" "))
                 }));
                 format!("({})", parts.join(" "))
             }
             Item::Impl(imp) => {
-                let of = imp.trait_name.map(|t| format!("{} for ", self.name(t.sym)));
+                let of = imp.trait_name.map(|t| format!("{} for ", self.path(t)));
                 let mut parts = vec![format!(
                     "impl{} {}{}",
                     self.generics(&imp.generics),
@@ -73,7 +85,11 @@ impl Dumper<'_> {
                 format!("({})", parts.join(" "))
             }
             Item::Trait(t) => {
-                let mut parts = vec![format!("trait {}", self.name(t.name.sym))];
+                let mut parts = vec![format!(
+                    "{}trait {}",
+                    public(t.public),
+                    self.name(t.name.sym)
+                )];
                 parts.extend(t.fns.iter().map(|f| self.func(f)));
                 format!("({})", parts.join(" "))
             }
@@ -93,7 +109,7 @@ impl Dumper<'_> {
                 if p.bounds.is_empty() {
                     return name.to_string();
                 }
-                let bounds: Vec<&str> = p.bounds.iter().map(|b| self.name(b.sym)).collect();
+                let bounds: Vec<String> = p.bounds.iter().map(|b| self.path(*b)).collect();
                 format!("{name}: {}", bounds.join(" + "))
             })
             .collect();
@@ -122,7 +138,8 @@ impl Dumper<'_> {
             .unwrap_or_default();
         let body = f.body.as_ref().map(|b| format!(" {}", self.block(b)));
         format!(
-            "(fn {}{} ({}){}{})",
+            "({}fn {}{} ({}){}{})",
+            public(f.public),
             self.name(f.name.sym),
             self.generics(&f.generics),
             params.join(" "),
@@ -133,7 +150,7 @@ impl Dumper<'_> {
 
     fn ty(&self, t: &TypeExpr) -> String {
         match &t.kind {
-            TypeExprKind::Named(s) => self.name(*s).to_string(),
+            TypeExprKind::Named(path) => self.path(*path),
             TypeExprKind::Unit => "()".to_string(),
             TypeExprKind::Tuple(elems) => {
                 let elems: Vec<String> = elems.iter().map(|t| self.ty(t)).collect();
@@ -147,7 +164,7 @@ impl Dumper<'_> {
             TypeExprKind::Ref(true, inner) => format!("&mut {}", self.ty(inner)),
             TypeExprKind::Generic(name, args) => {
                 let args: Vec<String> = args.iter().map(|t| self.ty(t)).collect();
-                format!("{}[{}]", self.name(name.sym), args.join(", "))
+                format!("{}[{}]", self.path(*name), args.join(", "))
             }
             TypeExprKind::Fn {
                 mutable,
@@ -162,7 +179,7 @@ impl Dumper<'_> {
                     .unwrap_or_default();
                 format!("{kw}({}){ret}", params.join(", "))
             }
-            TypeExprKind::Dyn(name) => format!("dyn {}", self.name(name.sym)),
+            TypeExprKind::Dyn(name) => format!("dyn {}", self.path(*name)),
         }
     }
 
@@ -216,7 +233,7 @@ impl Dumper<'_> {
             } => {
                 let mut head = String::new();
                 if let Some(e) = enum_name {
-                    head = format!("{}.", self.name(e.sym));
+                    head = format!("{}.", self.path(*e));
                 }
                 head.push_str(self.name(name.sym));
                 match args {
@@ -229,7 +246,7 @@ impl Dumper<'_> {
                 }
             }
             PatKind::Struct { name, fields, rest } => {
-                let mut parts = vec![format!("struct {}", self.name(name.sym))];
+                let mut parts = vec![format!("struct {}", self.path(*name))];
                 parts.extend(
                     fields
                         .iter()
@@ -404,6 +421,10 @@ impl Dumper<'_> {
             ExprKind::Error => "<error>".to_string(),
         }
     }
+}
+
+fn public(public: bool) -> &'static str {
+    if public { "pub " } else { "" }
 }
 
 fn lit(l: PatLit) -> String {

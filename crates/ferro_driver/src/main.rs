@@ -15,20 +15,25 @@ const USAGE: &str = "\
 usage: ferro <command> [path] [options]
        ferro fmt [--check] [<file.fe> | <directory> | -]...
 
-The path is a `.fe` file, or a directory whose `.fe` files are one program.
-Without one, it is the current directory.
+The path is a `.fe` file, or a directory whose `.fe` files are one package.
+Without one, it is the current directory; for `test`, it is every package of
+the module. The packages that it imports are found from the `ferro.mod` in its
+directory or above.
 
 commands:
   run      compile and run the program
   build    compile to an executable
   check    report errors without compiling
-  test     run the tests in the `_test.fe` files of a directory
+  test     run the tests in the `_test.fe` files
   fmt      rewrite source files in the Ferro style: the given ones, or all
            in the current directory and below; `-` formats stdin to stdout
 
 options:
   --timings      print time spent in each compiler stage
   --color=<when> colour diagnostics: auto, always or never (default: auto)
+
+option for `check`:
+  --all          check every package of the module
 
 options for `run`, `build` and `test`:
   --release      optimize (-O2) and wrap on integer overflow
@@ -58,7 +63,9 @@ enum Request {
 
 struct Args {
     command: String,
-    path: PathBuf,
+    /// `None` is the current directory, or for `test` the whole module.
+    path: Option<PathBuf>,
+    all: bool,
     release: bool,
     emit_c: bool,
     timings: bool,
@@ -72,6 +79,10 @@ struct Args {
 }
 
 impl Args {
+    fn path(&self) -> &Path {
+        self.path.as_deref().unwrap_or(Path::new("."))
+    }
+
     fn build_options(&self) -> BuildOptions {
         BuildOptions {
             release: self.release,
@@ -147,7 +158,8 @@ fn parse_args() -> Result<Request, String> {
     let compiling = ["run", "build", "test"];
     let mut args = Args {
         command: command.clone(),
-        path: PathBuf::from("."),
+        path: None,
+        all: false,
         release: false,
         emit_c: false,
         timings: false,
@@ -161,6 +173,10 @@ fn parse_args() -> Result<Request, String> {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--help" | "-h" => return Ok(Request::Help),
+            "--all" => {
+                only_for("--all", &["check"])?;
+                args.all = true;
+            }
             "--release" => {
                 only_for("--release", &compiling)?;
                 args.release = true;
@@ -210,7 +226,7 @@ fn parse_args() -> Result<Request, String> {
                 path.display()
             ));
         }
-        args.path = path;
+        args.path = Some(path);
     }
     Ok(Request::Compile(args))
 }
@@ -256,7 +272,12 @@ fn main() -> ExitCode {
     if args.command == "test" {
         return test::test(&args);
     }
-    let program = match Program::load(&args.path) {
+    let path = args.path();
+    let program = match args.all {
+        true => Program::load_all(path),
+        false => Program::load(path),
+    };
+    let program = match program {
         Ok(program) => program,
         Err(e) => {
             eprintln!("error: {e}");
@@ -279,7 +300,7 @@ fn run(args: &Args, program: &Program, timings: &mut Timings) -> ExitCode {
                 warn(&fe.warnings, program, color);
                 ExitCode::SUCCESS
             }
-            Err(diags) => report(&diags, program, color),
+            Err(diags) => report(&diags, error_count(&diags), program, color),
         };
     }
     let (out, temp) = if args.command == "build" {
@@ -329,7 +350,7 @@ fn run(args: &Args, program: &Program, timings: &mut Timings) -> ExitCode {
 /// Prints why `program` couldn't be built to stderr.
 fn build_failed(error: BuildError, program: &Program, color: bool) -> ExitCode {
     match error {
-        BuildError::Compile(diags) => report(&diags, program, color),
+        BuildError::Compile(diags) => report(&diags, error_count(&diags), program, color),
         BuildError::Io(e) => {
             eprintln!("error: {e}");
             ExitCode::from(1)
@@ -408,24 +429,27 @@ fn warn(warnings: &[Diagnostic], program: &Program, color: bool) {
     );
 }
 
-/// Prints a failed compile's diagnostics and summary line to stderr.
-fn report(diags: &[Diagnostic], program: &Program, color: bool) -> ExitCode {
-    report_as("compile", diags, &program.sources, &program.name, color)
+fn error_count(diags: &[Diagnostic]) -> usize {
+    let errors = diags.iter().filter(|d| d.severity == Severity::Error);
+    errors.count()
+}
+
+/// Prints a failed compile's diagnostics and summary line, which says that
+/// there were `n` errors, to stderr.
+fn report(diags: &[Diagnostic], n: usize, program: &Program, color: bool) -> ExitCode {
+    report_as("compile", diags, n, &program.sources, &program.name, color)
 }
 
 /// The same for something else that failed: `could not <what>`.
 fn report_as(
     what: &str,
     diags: &[Diagnostic],
+    n: usize,
     sources: &SourceMap,
     name: &str,
     color: bool,
 ) -> ExitCode {
     eprint!("{}", render(diags, sources, color));
-    let n = diags
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .count();
     let error = if color {
         "\x1b[1;31merror\x1b[0m"
     } else {

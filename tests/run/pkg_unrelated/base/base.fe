@@ -1,0 +1,3 @@
+pub trait Run { fn run(&self) -> int { 30 } }
+impl Run for int {}
+pub fn zero() -> int { 0 }

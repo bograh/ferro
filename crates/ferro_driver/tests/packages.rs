@@ -1,5 +1,5 @@
-//! Programs of several packages, made through the library: there is no
-//! syntax for them yet. Equal names in different packages are different
+//! Programs of several packages, made through the library, without imports or
+//! a `ferro.mod`. Equal names in different packages are different
 //! things, in the checker and in the generated C.
 
 use std::process::Command;
@@ -253,4 +253,17 @@ fn items_know_their_package_and_file() {
     });
     let numbers: Vec<(u64, &str)> = numbers.collect();
     assert_eq!(numbers, [(1, "main.fe"), (2, "two.fe"), (3, "b/b.fe")]);
+}
+
+/// Loading a program reports these, but this one wasn't loaded.
+#[test]
+fn imports_of_unknown_packages() {
+    let program = program(&[&[(
+        "main.fe",
+        "import app.text\nfn main() { let p = text.P { x: 1 }; println(\"{}\", p.x) }",
+    )]]);
+    let errors = check(&program);
+    let want = "error[E0502]: there is no package `app.text`\n --> main.fe:1:1";
+    assert!(errors.starts_with(want), "{errors}");
+    assert_eq!(errors.matches("error[").count(), 1, "{errors}");
 }

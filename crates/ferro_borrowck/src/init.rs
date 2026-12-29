@@ -427,6 +427,7 @@ mod tests {
         let f = FirFn {
             name: "f".into(),
             symbol: "f_f".into(),
+            package: PackageId::ROOT,
             generics: vec![],
             trait_method: None,
             type_args: vec![],

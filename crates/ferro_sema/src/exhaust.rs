@@ -13,7 +13,7 @@
 //! the type's range is split at every range boundary that appears in the
 //! column, so each piece is either fully inside or fully outside every row.
 
-use crate::{Ty, TyCtx, TyKind};
+use crate::{FieldDef, Ty, TyCtx, TyKind};
 
 /// The head constructor of a deconstructed pattern.
 #[derive(Clone, Debug, PartialEq)]
@@ -244,7 +244,7 @@ impl Cx<'_> {
         };
         match (&p.ctor, self.tcx.kind(ty)) {
             (Ctor::Variant(v), TyKind::Adt(id)) => {
-                let name = self.tcx.adt(*id).variant_path(*v);
+                let name = self.tcx.variant_path(self.tcx.adt(*id), *v);
                 let fs = fields(&p.ctor);
                 if fs.is_empty() {
                     name
@@ -262,17 +262,23 @@ impl Cx<'_> {
             }
             (Ctor::Single, TyKind::Adt(id)) => {
                 let def = self.tcx.adt(*id);
+                let name = self.tcx.adt_name(def);
                 let fs = fields(&p.ctor);
                 if fs.iter().all(|f| f == "_") {
-                    return format!("{} {{ .. }}", def.name);
+                    return format!("{name} {{ .. }}");
                 }
-                let parts: Vec<String> = def
+                let known = |fd: &FieldDef| fd.public || self.tcx.is_near(def.home);
+                let mut parts: Vec<String> = def
                     .fields()
                     .iter()
                     .zip(fs)
+                    .filter(|(fd, _)| known(fd))
                     .map(|(fd, f)| format!("{}: {f}", fd.name))
                     .collect();
-                format!("{} {{ {} }}", def.name, parts.join(", "))
+                if !def.fields().iter().all(known) {
+                    parts.push("..".to_string());
+                }
+                format!("{name} {{ {} }}", parts.join(", "))
             }
             (Ctor::Single, _) => "()".to_string(),
             (Ctor::Bool(b), _) => b.to_string(),

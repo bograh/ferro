@@ -1,5 +1,5 @@
-//! Sorts imports. The parser doesn't know them yet, so no file with an
-//! import gets this far; what is here waits for it.
+//! Sorts imports. The parser has made sure that they stand at the top of the
+//! file, each on lines of its own.
 
 use crate::check::Part;
 use crate::lines::Line;

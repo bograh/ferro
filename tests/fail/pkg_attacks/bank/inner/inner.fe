@@ -1,0 +1,3 @@
+pub fn deep() -> int { deeper() }
+
+fn deeper() -> int { 1 }

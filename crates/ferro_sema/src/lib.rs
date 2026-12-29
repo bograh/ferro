@@ -16,7 +16,9 @@ mod infer;
 mod method;
 mod option;
 mod own;
+mod packages;
 mod pat;
+mod public;
 mod rc;
 mod string;
 mod tables;
@@ -38,6 +40,6 @@ pub use traits::{
     Bound, ImplDef, ImplId, ImplSource, Missing, Op, OpImpl, TraitDef, TraitId, TraitMethod, TyCtor,
 };
 pub use ty::{
-    AdtDef, AdtId, AdtKind, AdtTemplate, BuiltinEnum, FieldDef, FloatTy, FnTy, IntTy, ParamDef,
-    ParamId, TemplateId, Ty, TyCtx, TyKind, VariantDef,
+    AdtDef, AdtId, AdtKind, AdtTemplate, BuiltinEnum, FieldDef, FloatTy, FnTy, Home, IntTy,
+    ParamDef, ParamId, TemplateId, Ty, TyCtx, TyKind, VariantDef,
 };

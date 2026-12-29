@@ -507,6 +507,7 @@ pub(crate) mod tests {
             self.m.fns.push(FirFn {
                 name: name.into(),
                 symbol: format!("f_{base}"),
+                package: PackageId::ROOT,
                 generics: generics.to_vec(),
                 trait_method: None,
                 type_args: vec![],
@@ -666,10 +667,12 @@ pub(crate) mod tests {
             name: name.into(),
             sym: Symbol(0),
             ty,
+            public: true,
         };
         let pair = p.m.tcx.add_template(AdtTemplate {
             name: "Pair".into(),
             span: Span::default(),
+            home: None,
             params: vec![qp],
             kind: AdtKind::Struct(vec![field("a", q), field("b", box_q)]),
             builtin: None,
@@ -802,6 +805,7 @@ pub(crate) mod tests {
             name: "f".into(),
             sym: Symbol(0),
             ty,
+            public: true,
         };
         AdtKind::Struct(tys.iter().map(field).collect())
     }
@@ -815,6 +819,7 @@ pub(crate) mod tests {
         let file = p.m.tcx.add_adt(AdtDef {
             name: "File".into(),
             span: Span::default(),
+            home: None,
             kind: struct_kind(&[Ty::STRING]),
             builtin: None,
             generic: None,
@@ -823,6 +828,7 @@ pub(crate) mod tests {
         let pair = p.m.tcx.add_template(AdtTemplate {
             name: "Pair".into(),
             span: Span::default(),
+            home: None,
             params: vec![qp],
             kind: struct_kind(&[q, file]),
             builtin: None,
@@ -898,6 +904,7 @@ pub(crate) mod tests {
         let file = p.m.tcx.add_adt(AdtDef {
             name: "File".into(),
             span: Span::default(),
+            home: None,
             kind: struct_kind(&[Ty::STRING]),
             builtin: None,
             generic: None,
@@ -940,6 +947,7 @@ pub(crate) mod tests {
             types.push(p.m.tcx.add_template(AdtTemplate {
                 name: format!("S{i}"),
                 span: Span::default(),
+                home: None,
                 params: vec![qp],
                 kind: struct_kind(&[q, Ty::STRING]),
                 builtin: None,
@@ -986,6 +994,7 @@ pub(crate) mod tests {
         let file = p.m.tcx.add_adt(AdtDef {
             name: "File".into(),
             span: Span::default(),
+            home: None,
             kind: struct_kind(&[]),
             builtin: None,
             generic: None,

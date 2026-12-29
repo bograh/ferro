@@ -1,0 +1,4 @@
+pub fn one(x: int) -> int { x }
+pub type Kind enum { A, B }
+pub type Pair[A, B] struct { pub a: A, pub b: B }
+pub trait Shown { fn shown(&self) -> int }

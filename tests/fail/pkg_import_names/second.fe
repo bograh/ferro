@@ -1,0 +1,8 @@
+// An import holds for its own file only, but the names of declarations are
+// for the whole package.
+import app.text as helper
+
+fn second() -> int { text.width() }
+
+// error: E0504 @ 3
+// error: E0201 @ 5
