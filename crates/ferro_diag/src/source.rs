@@ -64,6 +64,11 @@ impl SourceFile {
         (line_idx + 1, col)
     }
 
+    /// Start of a 1-based line, measured from the start of the source map.
+    pub(crate) fn line_start(&self, line: usize) -> u32 {
+        self.start + self.line_starts[line - 1]
+    }
+
     /// Text of a 1-based line without its line terminator.
     pub fn line_text(&self, line: usize) -> &str {
         let start = self.line_starts[line - 1] as usize;
