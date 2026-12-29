@@ -25,7 +25,8 @@ fn normalize(word: &String) -> String {
 }
 
 // The hash map of `examples/hashmap.fe`, with the methods that this program
-// needs. Packages will make the copy unnecessary.
+// needs. `examples/wordcount` is this program in two packages, without the
+// copy.
 
 type Entry[K, V] struct {
     hash: uint

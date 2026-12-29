@@ -1,0 +1,154 @@
+// A hash map: it finds the value that belongs to a key without searching
+// through all of them. This is the one of `examples/hashmap.fe` as a package,
+// which any project can copy.
+//
+// The fields are private, so nothing outside of this package depends on how
+// the map stores its entries.
+
+type Entry[K, V] struct {
+    hash: uint
+    key: K
+    value: V
+}
+
+// The entries are spread over buckets by the hashes of their keys. There
+// are at least as many buckets as entries, so a bucket holds one or two,
+// and looking up a key compares it with those only.
+pub type Map[K: Hash + Eq, V] struct {
+    buckets: Vec[Vec[Entry[K, V]]]
+    count: int
+}
+
+impl[K: Hash + Eq, V] Map[K, V] {
+    pub fn new() -> Self {
+        Self { buckets: vec[], count: 0 }
+    }
+
+    pub fn len(&self) -> int {
+        self.count
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    // The bucket for keys with this hash. The number of buckets is a power
+    // of two, so this takes the lowest bits of the hash.
+    fn bucket(&self, hash: uint) -> int {
+        (hash & (self.buckets.len() - 1).as_uint()).as_int()
+    }
+
+    // Where `key` is: its bucket, and its place in there. The hashes are
+    // compared first, because that is quick and most keys differ in them.
+    fn find(&self, hash: uint, key: &K) -> Option[(int, int)] {
+        if self.is_empty() {
+            return None
+        }
+        let b = self.bucket(hash)
+        for i in 0..self.buckets[b].len() {
+            if self.buckets[b][i].hash == hash && self.buckets[b][i].key == *key {
+                return Some((b, i))
+            }
+        }
+        None
+    }
+
+    // Adds an entry whose key isn't in the map yet.
+    fn add(&mut self, hash: uint, key: K, value: V) {
+        if self.count == self.buckets.len() {
+            self.grow()
+        }
+        let b = self.bucket(hash)
+        self.buckets[b].push(Entry { hash, key, value })
+        self.count += 1
+    }
+
+    // Doubles the number of buckets and moves every entry to its new one.
+    fn grow(&mut self) {
+        var old = std.mem.take(&mut self.buckets)
+        let size = if old.is_empty() { 8 } else { old.len() * 2 }
+        for _ in 0..size {
+            self.buckets.push(vec[])
+        }
+        while let Some(bucket) = old.pop() {
+            var bucket = bucket
+            while let Some(entry) = bucket.pop() {
+                let b = self.bucket(entry.hash)
+                self.buckets[b].push(entry)
+            }
+        }
+    }
+
+    // Sets the value of `key`, and returns the one it had before.
+    pub fn insert(&mut self, key: K, value: V) -> Option[V] {
+        let hash = key.hash()
+        match self.find(hash, &key) {
+            Some((b, i)) => Some(std.mem.replace(&mut self.buckets[b][i].value, value))
+            None => {
+                self.add(hash, key, value)
+                None
+            }
+        }
+    }
+
+    // Changes the value of `key` in place with `f`. A key that isn't there
+    // is added first, with the value `default`.
+    pub fn update(&mut self, key: K, default: V, f: &mut fn(&mut V)) {
+        let hash = key.hash()
+        match self.find(hash, &key) {
+            Some((b, i)) => f(&mut self.buckets[b][i].value)
+            None => {
+                var value = default
+                f(&mut value)
+                self.add(hash, key, value)
+            }
+        }
+    }
+
+    pub fn contains_key(&self, key: &K) -> bool {
+        self.find(key.hash(), key).is_some()
+    }
+
+    // Takes `key` out of the map and returns its value. The last entry of
+    // the bucket fills the gap, so no others have to move.
+    pub fn remove(&mut self, key: &K) -> Option[V] {
+        let (b, i) = self.find(key.hash(), key)?
+        let last = self.buckets[b].len() - 1
+        self.buckets[b].swap(i, last)
+        self.count -= 1
+        let Entry { value, .. } = self.buckets[b].remove(last)
+        Some(value)
+    }
+
+    // Calls `f` with every key and its value. The order is that of the
+    // buckets, which means nothing, but it is the same in every run.
+    pub fn each(&self, f: &mut fn(&K, &V)) {
+        for bucket in &self.buckets {
+            for entry in bucket {
+                f(&entry.key, &entry.value)
+            }
+        }
+    }
+
+    // Moves all keys and values out, in no particular order either.
+    pub fn into_entries(self) -> Vec[(K, V)] {
+        var Map { buckets, .. } = self
+        var entries: Vec[(K, V)] = vec[]
+        while let Some(bucket) = buckets.pop() {
+            var bucket = bucket
+            while let Some(Entry { key, value, .. }) = bucket.pop() {
+                entries.push((key, value))
+            }
+        }
+        entries
+    }
+}
+
+// A reference can't be returned, so `get` returns a copy of the value. That
+// takes values that can be copied; the methods above don't ask for that.
+impl[K: Hash + Eq, V: Clone] Map[K, V] {
+    pub fn get(&self, key: &K) -> Option[V] {
+        let (b, i) = self.find(key.hash(), key)?
+        Some(self.buckets[b][i].value.clone())
+    }
+}
