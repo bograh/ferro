@@ -439,6 +439,12 @@ fn an_interrupt_leaves_nothing_behind() {
                 .unwrap();
             assert!(kill.success());
             assert_eq!(ferro.wait().unwrap().signal(), Some(number));
+            // `tail` isn't a child of `ferro`, which can't wait for it to
+            // be gone. One that wasn't killed never ends.
+            let start = Instant::now();
+            while !processes(&app).is_empty() && start.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             assert_eq!(processes(&app), [""; 0], "{name} {args:?}");
             assert_eq!(std::fs::read_dir(&temp).unwrap().count(), 0);
         }
