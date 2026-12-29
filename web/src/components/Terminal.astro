@@ -14,8 +14,10 @@ type Part = { text: string; kind?: 'error' | 'rule' | 'strong' };
 function colour(line: string): Part[] {
   let m = /^(error(?:\[E\d+\])?)(:.*)$/.exec(line);
   if (m) return [{ text: m[1]!, kind: 'error' }, { text: m[2]!, kind: 'strong' }];
-  m = /^(\s*-->)(.*)$/.exec(line);
+  m = /^(\s*(?:-->|:::))(.*)$/.exec(line);
   if (m) return [{ text: m[1]!, kind: 'rule' }, { text: m[2]! }];
+  m = /^(FAIL)(.*)$/.exec(line);
+  if (m) return [{ text: m[1]!, kind: 'error' }, { text: m[2]!, kind: 'strong' }];
   m = /^(\s*= )(\w+)(:.*)$/.exec(line);
   if (m) return [{ text: m[1]!, kind: 'rule' }, { text: m[2]!, kind: 'strong' }, { text: m[3]! }];
   m = /^(\s*\d* \|)(\s*)(.*)$/.exec(line);

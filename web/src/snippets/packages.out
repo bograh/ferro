@@ -1,0 +1,12 @@
+error[E0501]: the field `balance` of `bank.Account` is private to the package `shop.bank`
+ --> main.fe:6:7
+  |
+6 |     a.balance += 1000
+  |       ^^^^^^^ private
+  |
+ ::: bank/account.fe:1:10
+  |
+1 | pub type Account struct {
+  |          ------- the type is declared here
+
+error: could not compile `shop` due to 1 previous error(s)

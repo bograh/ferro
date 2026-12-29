@@ -1,0 +1,7 @@
+fn test_half_past_nine() {
+    assert_eq(clock(570), "9:30")
+}
+
+fn test_five_past_nine() {
+    assert_eq(clock(545), "9:05")
+}

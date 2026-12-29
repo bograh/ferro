@@ -26,11 +26,12 @@ const compare = [
   ['Shared behaviour', 'Interfaces, met implicitly', 'Traits', 'Traits, and dyn to choose at run time'],
   ['Closures', 'Capture variables by reference', 'Fn, FnMut and FnOnce, with move', 'Borrow when passed to a call, own when kept'],
   ['Several owners of one value', 'The garbage collector', 'Rc and Arc', 'Rc, read-only'],
+  ['What other packages see', 'Capitalized names', 'What is marked pub', 'What is marked pub'],
+  ['Tests and formatting', 'go test and gofmt', 'cargo test and rustfmt', 'ferro test and ferro fmt'],
   ['Concurrency', 'Goroutines', 'Threads and async', 'Not yet, planned for v0.4'],
 ];
 
 const roadmap = [
-  ['v0.3', 'Packages, ferro test and ferro fmt'],
   ['v0.4', 'Goroutines and channels'],
   ['v0.5', 'A native backend, aiming for debug builds faster than go build'],
 ];
@@ -74,7 +75,7 @@ const roadmap = [
           </p>
           <div class="actions">
             <a class="button solid" href="/docs/">Read the docs</a>
-            <a class="button" href="#install">Install v0.2</a>
+            <a class="button" href="#install">Install v0.3</a>
           </div>
         </div>
 
@@ -97,7 +98,7 @@ const roadmap = [
             ]}
           />
           <dl class="titleblock">
-            <div><dt>Version</dt><dd>0.2, an early learning project</dd></div>
+            <div><dt>Version</dt><dd>0.3, an early learning project</dd></div>
             <div><dt>Compiles to</dt><dd>A native executable, by way of C</dd></div>
             <div><dt>Runs on</dt><dd>Linux, x86-64</dd></div>
           </dl>
@@ -186,6 +187,35 @@ const roadmap = [
         </article>
       </section>
 
+      <section class="wrap pair">
+        <article aria-labelledby="packages">
+          <h2 id="packages">A package shows only what it marks pub</h2>
+          <p>
+            A directory is a package, and there is nothing to configure but the name of your module.
+            Fields are private too, so the balance of an <code>Account</code> changes only in the ways
+            that <code>bank</code> allows.
+          </p>
+          <CodeSheet name="packages/main" label="A Ferro program that changes a private field of another package" />
+          <div class="result">
+            <Terminal name="packages" command="ferro run" label="The compiler’s error" />
+            <p><a href="/docs/packages/">Packages</a></p>
+          </div>
+        </article>
+        <article aria-labelledby="testing">
+          <h2 id="testing">Tests and formatting come with the compiler</h2>
+          <p>
+            A test is a function in a <code>_test.fe</code> file, and a crash in one doesn’t stop the
+            others. Here <code>clock</code> forgets a zero. <code>ferro fmt</code> gives all code one
+            style, and checks that the program stays the same.
+          </p>
+          <CodeSheet name="testing/clock_test" label="Two Ferro tests of a function that formats a time" />
+          <div class="result">
+            <Terminal name="testing" command="ferro test" label="What ferro test prints" />
+            <p><a href="/docs/testing/">Testing</a></p>
+          </div>
+        </article>
+      </section>
+
       <section class="paper" aria-labelledby="compare">
         <div class="wrap">
           <h2 id="compare">What it takes from Go, and what it takes from Rust</h2>
@@ -261,10 +291,10 @@ const roadmap = [
         <div class="prose">
           <h2 id="roadmap">Not ready for production</h2>
           <p>
-            Ferro is at v0.2, which added generics, traits, closures and <code>Rc</code>. It has no
-            packages yet, and the parts in the
-            <a href="/docs/">language guide</a> work today. The syntax and the library will still
-            change. This is what comes next.
+            Ferro is at v0.3, which added packages, <code>ferro test</code> and
+            <code>ferro fmt</code>. A program can’t use packages from other projects yet, and it has
+            no concurrency. Everything in the <a href="/docs/">language guide</a> works today, but the
+            syntax and the library will still change. This is what comes next.
           </p>
         </div>
         <dl class="versions">

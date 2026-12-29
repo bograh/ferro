@@ -1,0 +1,8 @@
+import shop.bank
+
+fn main() {
+    var a = bank.Account.open("Ada")
+    a.deposit(50)
+    a.balance += 1000
+    println("{}", a.owner)
+}

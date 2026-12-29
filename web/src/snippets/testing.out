@@ -1,0 +1,6 @@
+FAIL  testing   1 of 2 tests failed
+
+--- test_five_past_nine
+panic at clock_test.fe:6:5: assertion failed: `a == b`
+  a: "9:5"
+  b: "9:05"

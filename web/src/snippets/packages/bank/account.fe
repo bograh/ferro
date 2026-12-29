@@ -1,0 +1,15 @@
+pub type Account struct {
+    pub owner: String
+    balance: int
+}
+
+impl Account {
+    pub fn open(owner: String) -> Self {
+        Self { owner, balance: 0 }
+    }
+
+    pub fn deposit(&mut self, n: int) {
+        assert(n > 0)
+        self.balance += n
+    }
+}
