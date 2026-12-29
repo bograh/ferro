@@ -8,7 +8,7 @@
    runs `ferro check --timings` on it 5 times, prints the median time of
    each stage, and appends them as one row to `bench/results.csv`
    (unless `--no-record` is given).
-3. Times `ferro check` on every `examples/*.fe` (the median wall-clock
+3. Times `ferro check` on every program in `examples/` (the median wall-clock
    time of 10 runs) and compares it with the 50 ms budget of the
    definition of done.
 
@@ -106,9 +106,10 @@ def record(row: dict) -> None:
 
 def check_examples() -> bool:
     """Times `ferro check` on each example; whether all are within budget."""
-    examples = sorted((ROOT / "examples").glob("*.fe"))
+    paths = (ROOT / "examples").iterdir()
+    examples = sorted(p for p in paths if p.is_dir() or p.suffix == ".fe")
     if not examples:
-        print("\nno examples/*.fe found: the definition of done can't be checked")
+        print("\nno examples found: the definition of done can't be checked")
         return False
     print(f"\nferro check on each example, median wall-clock time of {EXAMPLE_RUNS} runs "
           f"(budget {BUDGET_MS:.0f} ms):")
