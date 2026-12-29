@@ -12,7 +12,7 @@ fn add(a: int, b: int) -> int {
     a + b
 }
 
-fn greet(times: int) {          // no `->`: returns ()
+fn greet(times: int) {  // no `->`: returns ()
     println("hi x{}", times)
 }
 ```
@@ -53,13 +53,13 @@ A `for` loop runs its body once for each value of a range or each element of a v
 
 ```ferro
 for i in 0..5 {
-    print("{} ", i)       // 0 1 2 3 4
+    print("{} ", i)  // 0 1 2 3 4
 }
 for i in -2..1 {
-    print("{} ", i)       // -2 -1 0
+    print("{} ", i)  // -2 -1 0
 }
 for i in 5..5 {
-    println("never")      // an empty range runs no iteration
+    println("never")  // an empty range runs no iteration
 }
 ```
 
@@ -79,9 +79,9 @@ for s in &mut scores {
 }
 var total = 0
 for s in &scores {
-    total += *s           // `s` is a `&int`
+    total += *s  // `s` is a `&int`
 }
-println("{} {:?}", total, scores)   // 80 [30, 10, 40]
+println("{} {:?}", total, scores)  // 80 [30, 10, 40]
 ```
 
 See [Iterating](14-vectors.md#iterating) in the vectors chapter for the details, and for what the body may do with the vector while the loop runs.

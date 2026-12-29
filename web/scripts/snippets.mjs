@@ -1,5 +1,6 @@
 // Runs every program in src/snippets with the real compiler and compares what
 // it prints with the .out file next to it, which is what the landing page shows.
+// A program is a file, or a directory: `ferro test` runs one with tests.
 //
 //   npm run snippets             check
 //   npm run snippets -- --update rewrite the .out files
@@ -15,11 +16,17 @@ const ferro = process.env.FERRO || (existsSync(built) ? built : 'ferro');
 const update = process.argv.includes('--update');
 let failed = 0;
 
-for (const file of readdirSync(dir).filter((f) => f.endsWith('.fe'))) {
-  const run = spawnSync(ferro, ['run', file], { cwd: dir, encoding: 'utf8' });
+for (const entry of readdirSync(dir, { withFileTypes: true })) {
+  const file = entry.name;
+  if (!entry.isDirectory() && !file.endsWith('.fe')) continue;
+  const command = !entry.isDirectory()
+    ? ['run', file]
+    : [readdirSync(dir + file).some((f) => f.endsWith('_test.fe')) ? 'test' : 'run'];
+  const cwd = entry.isDirectory() ? dir + file : dir;
+  const run = spawnSync(ferro, command, { cwd, encoding: 'utf8' });
   if (run.error) throw run.error;
   const actual = run.stdout + run.stderr;
-  const path = dir + file.replace(/\.fe$/, '.out');
+  const path = dir + file.replace(/\.fe$/, '') + '.out';
   if (update) {
     writeFileSync(path, actual);
     console.log(`wrote ${file}`);

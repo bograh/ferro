@@ -38,10 +38,10 @@ fn digit(c: char) -> Option[int] {
 Ferro works out the type from what is expected: a `let` annotation, a parameter, a return type, a struct field or the target of an assignment. `Some(e)` doesn't need any of these, because its type follows from `e`: `let a = Some(3)` is an `Option[int]`. `None`, `Ok(..)` and `Err(..)` can't say what the *other* type is, so without an expected type they are E0237, "type annotations needed":
 
 ```ferro
-let a = Some(3)                  // Option[int]
+let a = Some(3)  // Option[int]
 let b: Option[int] = None
 let r: Result[int, bool] = Ok(1)
-let n = None                     // E0237: give it a type
+let n = None  // E0237: give it a type
 ```
 
 In an `if` or `match` with no expected type, the first branch decides the type, as for other expressions. `if c { Some(1) } else { None }` works, but `if c { None } else { Some(1) }` is E0237. Give the variable a type to make both work.
@@ -106,10 +106,10 @@ Exhaustiveness checking covers them like any enum. A `match` without a `None` ar
 
 ```ferro
 let r: Result[int, ParseError] = check(500)
-println("{}", r.is_err())          // true
-println("{}", digit('x').unwrap_or(0))   // 0
-println("{:?}", check(5).ok())     // Some(5)
-println("{:?}", check(500).err())  // Some(TooBig(500))
+println("{}", r.is_err())               // true
+println("{}", digit('x').unwrap_or(0))  // 0
+println("{:?}", check(5).ok())          // Some(5)
+println("{:?}", check(500).err())       // Some(TooBig(500))
 ```
 
 - **Borrowing methods.** `is_some`, `is_none`, `is_ok` and `is_err` only look at the value, so they work through references and boxes and leave the value usable.
@@ -143,12 +143,12 @@ fn port(text: &String) -> Result[int, String] {
 }
 
 fn main() {
-    println("{:?} {:?}", Some(4).map(fn(n) => n + 1), Some(3).and_then(half))    // Some(5) None
-    println("{:?}", port(&"80"))                   // Ok(80)
-    println("{:?}", port(&"http"))                 // Err("bad port 'http': invalid digit found in string")
+    println("{:?} {:?}", Some(4).map(fn(n) => n + 1), Some(3).and_then(half))  // Some(5) None
+    println("{:?}", port(&"80"))                                               // Ok(80)
+    println("{:?}", port(&"http"))                                             // Err("bad port 'http': invalid digit found in string")
     let fallback = "nobody"
     let name: Option[String] = None
-    println("{}", name.unwrap_or_else(fn() => fallback))    // nobody
+    println("{}", name.unwrap_or_else(fn() => fallback))  // nobody
 }
 ```
 
@@ -182,7 +182,7 @@ fn check(n: int) -> Result[int, ParseError] {
 }
 
 fn double_checked(n: int) -> Result[int, ParseError] {
-    let m = check(n)?          // returns the Err if check fails
+    let m = check(n)?  // returns the Err if check fails
     check(m * 2)
 }
 

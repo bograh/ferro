@@ -439,9 +439,25 @@ fn an_interrupt_leaves_nothing_behind() {
                 .unwrap();
             assert!(kill.success());
             assert_eq!(ferro.wait().unwrap().signal(), Some(number));
+            // `tail` isn't a child of `ferro`, which can't wait for it to
+            // be gone. One that wasn't killed never ends.
+            let start = Instant::now();
+            while !processes(&app).is_empty() && start.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             assert_eq!(processes(&app), [""; 0], "{name} {args:?}");
             assert_eq!(std::fs::read_dir(&temp).unwrap().count(), 0);
         }
     }
     remove(&app);
+}
+
+/// The example module, from its root and with the path of a package.
+#[test]
+fn the_wordcount_example() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/wordcount");
+    let root = "ok    wordcount           2 tests\nok    wordcount.hashmap   6 tests\n";
+    expect(&ferro_test(&dir, &[]), 0, root, "");
+    let package = "ok    wordcount.hashmap   6 tests\n";
+    expect(&ferro_test(&dir, &["hashmap"]), 0, package, "");
 }

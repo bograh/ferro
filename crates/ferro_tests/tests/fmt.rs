@@ -81,6 +81,40 @@ fn everything_is_formatted() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The code in the guide is formatted too: whole files, and statements that
+/// could stand in a function. What the parser doesn't accept, such as `{ ... }`,
+/// can't be. The chapter on formatting shows code before and after it.
+#[test]
+fn the_guide_is_formatted() {
+    let mut blocks = 0;
+    let mut wrong = vec![];
+    let dir = "web/src/content/docs/docs";
+    for entry in std::fs::read_dir(root().join(dir)).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if name.starts_with("22-") {
+            continue;
+        }
+        let text = read(&format!("{dir}/{name}"));
+        for block in text.split("\n```ferro\n").skip(1) {
+            let code = &block[..block.find("```").unwrap()];
+            let formatted = ferro_driver::format(code).or_else(|_| {
+                let body = ferro_driver::format(&format!("fn f() {{\n{code}}}\n"))?;
+                let lines = body.lines().skip(1);
+                let lines = lines.map(|l| l.strip_prefix("    ").unwrap_or(l));
+                let body = lines.collect::<Vec<_>>().join("\n");
+                Ok::<_, ferro_driver::FormatError>(body.trim_end_matches('}').to_string())
+            });
+            let Ok(formatted) = formatted else { continue };
+            blocks += 1;
+            if formatted != code {
+                wrong.push(format!("{name}, a block that should be:\n{formatted}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(blocks > 150, "only {blocks} blocks");
+}
+
 /// The C for a program, without the positions of the source in it. `None`
 /// if it has errors.
 fn c_without_positions(file: &str, text: &str) -> Option<String> {

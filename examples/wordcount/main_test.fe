@@ -1,0 +1,12 @@
+fn test_normalize() {
+    assert_eq(normalize(&"THE,"), "the")
+    assert_eq(normalize(&"don't"), "don't")
+    assert_eq(normalize(&"--"), "")
+}
+
+fn test_count_lines() {
+    assert_eq(count_lines(&""), 0)
+    assert_eq(count_lines(&"one"), 1)
+    assert_eq(count_lines(&"one\ntwo\n"), 2)
+    assert_eq(count_lines(&"one\n\nthree"), 3)
+}

@@ -1,0 +1,141 @@
+// Word frequencies, as `examples/wordfreq.fe` counts them, in two packages:
+// this one, and a hash map that knows nothing about words.
+//
+// Shows a module with its `ferro.mod`, `import`, a package with a public and
+// a private side, and tests in `_test.fe` files.
+//
+// Run it from the repository root. Like `wordfreq.fe`, it asks on standard
+// error which file to count: press Enter for the sample text.
+//
+//     ferro run examples/wordcount
+//
+// Without a path, `ferro test` runs the tests of every package of the module
+// that it is in. With one, it runs those of that package:
+//
+//     cd examples/wordcount && ferro test
+//     ferro test examples/wordcount/hashmap
+
+import wordcount.hashmap
+
+// The letters, digits and apostrophes of `word`, in lower case: "THE," is
+// "the" and "don't" stays "don't".
+fn normalize(word: &String) -> String {
+    var out = String.new()
+    for c in &word.to_lower().chars() {
+        if (*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '\'' {
+            out.push(*c)
+        }
+    }
+    out
+}
+
+// The position of `word` in `counts`, if it is there.
+fn find(counts: &Vec[(String, int)], word: &String) -> Option[int] {
+    for i in 0..counts.len() {
+        if counts[i].0 == *word {
+            return Some(i)
+        }
+    }
+    None
+}
+
+// Whether entry `a` comes first: more uses first, then alphabetical.
+fn before(a: &(String, int), b: &(String, int)) -> bool {
+    if a.1 != b.1 {
+        return a.1 > b.1
+    }
+    a.0 < b.0
+}
+
+fn bar(n: int) -> String {
+    var s = String.new()
+    for _ in 0..n {
+        s.push('*')
+    }
+    s
+}
+
+// The number of lines in `text`; a last line without a newline counts
+// too.
+fn count_lines(text: &String) -> int {
+    var n = 0
+    var at_start = true
+    for c in &text.chars() {
+        if at_start {
+            n += 1
+        }
+        at_start = *c == '\n'
+    }
+    n
+}
+
+fn main() {
+    // The file to read: a path given on standard input, or the sample.
+    eprintln("file to count (press Enter for examples/wordfreq.txt):")
+    let path = match read_line() {
+        Some(line) if !line.trim().is_empty() => line.trim(),
+        _ => "examples/wordfreq.txt",
+    }
+    let text = match read_file(&path) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln("error: {}", e)
+            return
+        }
+    }
+
+    var uses: hashmap.Map[String, int] = hashmap.Map.new()
+    var words = 0
+    for w in &text.split_whitespace() {
+        let word = normalize(w)
+        if !word.is_empty() {
+            words += 1
+            uses.update(word, 0, fn(n) { *n += 1 })
+        }
+    }
+    var counts = uses.into_entries()
+    counts.sort_by(before)
+    println("{} lines, {} words, {} distinct", count_lines(&text), words, counts.len())
+
+    let top = 5
+    for i in 0..top {
+        if i == counts.len() {
+            break
+        }
+        println("{}. {} {} {}", i + 1, counts[i].0, counts[i].1, bar(counts[i].1))
+    }
+
+    // Words used once, joined into one line.
+    var once = String.new()
+    for (word, n) in &counts {
+        if n == 1 {
+            if !once.is_empty() {
+                once += ", "
+            }
+            once.push_str(word)
+        }
+    }
+    println("once: {}", once)
+
+    // Look up a few words; the search is case-sensitive.
+    for w in &vec["fox", "Fox", "cat"] {
+        match find(&counts, w) {
+            Some(i) => println("{:?} is number {} with {}", *w, i + 1, counts[i].1),
+            None => println("{:?} not found", *w),
+        }
+    }
+}
+
+// expect:
+// 4 lines, 24 words, 15 distinct
+// 1. the 5 *****
+// 2. dog 3 ***
+// 3. fox 3 ***
+// 4. a 2 **
+// 5. and 1 *
+// once: and, brown, don't, end, jumps, lazy, over, quick, runs, sleeps, stop
+// "fox" is number 3 with 3
+// "Fox" not found
+// "cat" not found
+
+// expect-stderr: file to count (press Enter for examples/wordfreq.txt):

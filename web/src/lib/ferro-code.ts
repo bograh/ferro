@@ -7,7 +7,7 @@ const highlighter = await createHighlighter({
   langs: [grammar as never],
 });
 
-const sources = import.meta.glob<string>('../snippets/*.fe', {
+const sources = import.meta.glob<string>('../snippets/**/*.fe', {
   query: '?raw',
   import: 'default',
   eager: true,
@@ -50,7 +50,10 @@ export function snippet(name: string, from = 1): CodeLine[] {
     .slice(from - 1);
 }
 
-/** What the compiler or the program printed for `src/snippets/<name>.fe`. */
+/**
+ * What the compiler or the program printed for `src/snippets/<name>.fe`, or
+ * for the directory `src/snippets/<name>/`.
+ */
 export function output(name: string): string {
   return read(outputs, `../snippets/${name}.out`);
 }

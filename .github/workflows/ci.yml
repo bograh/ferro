@@ -57,6 +57,11 @@ jobs:
       - name: Check that no test was skipped
         run: |
           if grep '^skipping ' "$RUNNER_TEMP/test.log"; then exit 1; fi
+      - run: target/debug/ferro fmt --check examples
+        if: ${{ !cancelled() }}
+      - run: ../../target/debug/ferro test
+        if: ${{ !cancelled() }}
+        working-directory: examples/wordcount
 
   test-clang:
     name: test (clang)

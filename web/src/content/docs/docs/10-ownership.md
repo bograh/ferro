@@ -30,9 +30,9 @@ fn show(p: Point) {
 
 fn main() {
     let p = Point { x: 1, y: 2 }
-    let q = p              // `p` moves into `q`
-    show(q)                // `q` moves into `show`
-    println("{:?}", q)     // error[E0301]: use of moved value `q`
+    let q = p           // `p` moves into `q`
+    show(q)             // `q` moves into `show`
+    println("{:?}", q)  // error[E0301]: use of moved value `q`
 }
 ```
 
@@ -56,9 +56,9 @@ fn main() {
     if p.x > 0 {
         show(p)
     } else {
-        println("kept {:?}", p)    // fine: `p` only moved in the other branch
+        println("kept {:?}", p)  // fine: `p` only moved in the other branch
     }
-    println("{:?}", p)             // error[E0301]: `p` may have moved above
+    println("{:?}", p)  // error[E0301]: `p` may have moved above
 }
 ```
 
@@ -70,7 +70,7 @@ A `var` that has moved can be given a new value, and then it can be used again:
 var v = Point { x: 3, y: 4 }
 show(v)
 v = Point { x: 5, y: 6 }
-println("{:?}", v)             // fine
+println("{:?}", v)  // fine
 ```
 
 Assigning to a field of a moved variable (`v.x = 1`) is still E0301: there is no value to change.
@@ -81,12 +81,12 @@ A move takes a whole variable. You can't move a struct, enum or string out of a 
 
 ```ferro
 fn first(l: &Line) -> Point {
-    l.a                    // error[E0305]: `l` is only borrowed
+    l.a  // error[E0305]: `l` is only borrowed
 }
 
 fn split(l: Line) -> Point {
-    let a = l.a            // error[E0306]: cannot move `l.a` out of `l`
-    let n = l.a.x          // fine: `int` is copied
+    let a = l.a    // error[E0306]: cannot move `l.a` out of `l`
+    let n = l.a.x  // fine: `int` is copied
     a
 }
 ```
@@ -106,8 +106,8 @@ A pattern in `match`, `if let`, `while let` or `let` binds parts of a value. Par
 ```ferro
 let s = Shape.Seg(Point { x: 0, y: 0 }, Point { x: 2, y: 3 })
 match s {
-    Circle(_, r) => println("radius {}", r)    // only copies `r`
-    Seg(a, b) => show(a)                       // moves `s`
+    Circle(_, r) => println("radius {}", r)  // only copies `r`
+    Seg(a, b) => show(a)                     // moves `s`
     Empty => {}
 }
 ```
@@ -121,7 +121,7 @@ A `while let` that moves its value needs a new one before the next iteration:
 ```ferro
 var st = State.Running(Point { x: 0, y: 1 })
 while let Running(p) = st {
-    st = step(Running(p))     // `st` moved above; give it a new value
+    st = step(Running(p))  // `st` moved above; give it a new value
 }
 ```
 
@@ -129,8 +129,8 @@ A guard may read the variables its arm binds, but not move them (E0307). If the 
 
 ```ferro
 match st {
-    Running(p) if p.x >= 3 => Done(p.x)    // fine: reads `p`
-    Running(p) if finish(p) => Done(0)     // error[E0307]: moves `p`
+    Running(p) if p.x >= 3 => Done(p.x)  // fine: reads `p`
+    Running(p) if finish(p) => Done(0)   // error[E0307]: moves `p`
     other => other
 }
 ```
@@ -161,8 +161,8 @@ impl Clone for Counter {
 fn main() {
     let c = Counter { n: 1 }
     let w = Wrapper { c: Counter { n: 2 } }
-    println("{:?}", c.clone())       // Counter { n: 101 }
-    println("{:?}", w.clone())       // Wrapper { c: Counter { n: 102 } }
+    println("{:?}", c.clone())  // Counter { n: 101 }
+    println("{:?}", w.clone())  // Wrapper { c: Counter { n: 102 } }
 }
 ```
 
@@ -189,7 +189,7 @@ fn main() {
     var x = 1
     var y = 2
     swap(&mut x, &mut y)
-    println("{} {}", x, y)     // 2 1
+    println("{} {}", x, y)  // 2 1
 }
 ```
 
@@ -215,8 +215,8 @@ impl Point {
 }
 
 fn move_point(p: &mut Point, dx: int) {
-    p.x += dx          // the same as (*p).x += dx
-    p.shift(1)         // the method borrows *p again
+    p.x += dx   // the same as (*p).x += dx
+    p.shift(1)  // the method borrows *p again
 }
 ```
 
@@ -270,11 +270,11 @@ The conversions apply to call arguments only. Elsewhere, such as the value match
 ```ferro
 fn read_only(p: &Point, n: &mut int) {
     let x = 1
-    bump(&mut x)       // error[E0302]: `x` is not declared as mutable
-    bump(&mut p.x)     // error[E0302]: `p.x` is behind a `&` reference
-    p.x = 5            // error[E0302]: cannot assign through a `&` reference
-    *n = 5             // fine: `n` is `&mut int`
-    bump(n)            // fine: passes the reference on
+    bump(&mut x)    // error[E0302]: `x` is not declared as mutable
+    bump(&mut p.x)  // error[E0302]: `p.x` is behind a `&` reference
+    p.x = 5         // error[E0302]: cannot assign through a `&` reference
+    *n = 5          // fine: `n` is `&mut int`
+    bump(n)         // fine: passes the reference on
 }
 ```
 
@@ -339,11 +339,11 @@ Matching on `&x` or `&mut x` looks at `x` without copying it. Variables bound in
 ```ferro
 var s = Shape.Circle(Point { x: 1, y: 1 }, 2.5)
 match &mut s {
-    Circle(c, r) => c.x = 100     // `c` is `&mut Point`, `r` is a copied `f64`
+    Circle(c, r) => c.x = 100  // `c` is `&mut Point`, `r` is a copied `f64`
     _ => {}
 }
 if let Circle(c, _) = &s {
-    println("{}", c.x)            // 100
+    println("{}", c.x)  // 100
 }
 ```
 
@@ -405,7 +405,7 @@ type Tree enum {
 fn prune(t: &mut Tree) {
     match t {
         Node(l, _) => {
-            *t = Tree.Leaf     // error[E0304]: `l` still borrows from `*t`
+            *t = Tree.Leaf  // error[E0304]: `l` still borrows from `*t`
             l.x += 1
         }
         Leaf => {}
@@ -419,12 +419,12 @@ Change the value through the bindings instead, or after the `match`. Once the ar
 var t = Tree.Node(Point { x: 1, y: 2 }, Point { x: 3, y: 4 })
 match &mut t {
     Node(l, r) => {
-        l.x = 100              // fine: through the bindings
+        l.x = 100  // fine: through the bindings
         r.y += l.x
     }
     Leaf => {}
 }
-t = Tree.Leaf                  // fine: the arm is over
+t = Tree.Leaf  // fine: the arm is over
 ```
 
 Changing the matched place in a guard is a separate error, E0308, which applies to every guard, whatever its arm binds: see [Guards](09-pattern-matching.md#guards).
@@ -440,7 +440,7 @@ A [`for` loop over a vector](14-vectors.md#iterating) works the same way. Its va
 fn refill(v: &mut Vec[int]) {
     for x in v {
         if *x == 0 {
-            v.push(1)          // error[E0304]: the loop variable `x` borrows from `*v`
+            v.push(1)  // error[E0304]: the loop variable `x` borrows from `*v`
         }
     }
 }
@@ -468,11 +468,11 @@ type Named struct {
 fn main() {
     var x = 1
     var y = 2
-    std.mem.swap(&mut x, &mut y)                                  // x is 2, y is 1
+    std.mem.swap(&mut x, &mut y)  // x is 2, y is 1
 
     var n = Named { id: 1, at: Box.new(Point { x: 3, y: 4 }) }
     let at = std.mem.replace(&mut n.at, Box.new(Point { x: 0, y: 0 }))
-    println("{:?} {:?}", at, n)   // Point { x: 3, y: 4 } Named { id: 1, at: Point { x: 0, y: 0 } }
+    println("{:?} {:?}", at, n)  // Point { x: 3, y: 4 } Named { id: 1, at: Point { x: 0, y: 0 } }
 }
 ```
 
@@ -524,8 +524,8 @@ impl Drop for Guard {
 fn main() {
     let a = Guard { name: "a" }
     var b = Guard { name: "b" }
-    b = Guard { name: "c" }        // bye b
-    println("end")                 // end, bye c, bye a
+    b = Guard { name: "c" }  // bye b
+    println("end")           // end, bye c, bye a
 }
 ```
 
@@ -537,9 +537,9 @@ fn take(b: Box[int]) {}
 fn main() {
     let a = Box.new(1)
     if cond() {
-        take(a)       // `take` drops the box when it returns
+        take(a)  // `take` drops the box when it returns
     }
-}                     // `a` is dropped here only if it didn't move
+}  // `a` is dropped here only if it didn't move
 ```
 
 When a pattern takes a value apart, the parts that its bindings took are dropped with the bindings. The parts it matched with `_` or left out with `..` are dropped when the arm starts:

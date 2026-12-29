@@ -1,6 +1,6 @@
 # Examples
 
-Small, complete Ferro programs. Each one starts with a comment that says what it does, and ends with an `// expect:` block that shows its output. The test suite runs every example and checks that output.
+Small, complete Ferro programs, most of them in one file. Each one starts with a comment that says what it does, and ends with an `// expect:` block that shows its output. The test suite runs every example and checks that output.
 
 | Example | What it shows |
 |---|---|
@@ -16,8 +16,9 @@ Small, complete Ferro programs. Each one starts with a comment that says what it
 | [`hashmap.fe`](hashmap.fe) | A generic hash map with `insert`, `get`, `remove` and growth: `Hash` and `Eq` as bounds and for your own keys, `update` and `each` with closures |
 | [`search.fe`](search.fe) | The cheapest way through a map and the riddle of the two jugs: one search for any type of state, told what to do by closures, with paths that share steps through `Rc` |
 | [`pipeline.fe`](pipeline.fe) | A chain of text filters put together at run time: `Box[dyn Step]` in a vector, a `&mut dyn` parameter, a struct with a function in it |
+| [`wordcount/`](wordcount/main.fe) | `wordfreq.fe` split into packages: `ferro.mod`, `import`, `pub`, a hash map that other projects can copy, and tests |
 
-Run them from the repository root, because `wordfreq.fe` reads `examples/wordfreq.txt` by that path:
+Run them from the repository root, because `wordfreq.fe` and `wordcount` read `examples/wordfreq.txt` by that path:
 
 ```console
 $ ferro run examples/fizzbuzz.fe
@@ -27,10 +28,19 @@ Fizz
 ...
 ```
 
-`wordfreq.fe` asks which file to count, with a prompt on standard error. Press Enter, or give it empty standard input, to count the words of `examples/wordfreq.txt`. To count another file, type its path, or give it on standard input:
+`wordfreq.fe` asks which file to count, with a prompt on standard error. Press Enter, or give it empty standard input, to count the words of `examples/wordfreq.txt`. `ferro run examples/wordcount` does the same. To count another file, type its path, or give it on standard input:
 
 ```console
 $ echo notes.txt | ferro run examples/wordfreq.fe
+```
+
+The tests of `wordcount` run in its directory:
+
+```console
+$ cd examples/wordcount
+$ ferro test
+ok    wordcount           2 tests
+ok    wordcount.hashmap   6 tests
 ```
 
 The [language guide](../web/src/content/docs/docs/index.md) explains every feature the examples use.

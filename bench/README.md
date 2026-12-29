@@ -14,7 +14,7 @@ The script does three things:
 
 1. It builds `ferro` in release mode with `cargo build --release -p ferro_driver` (in `$CARGO_TARGET_DIR`, when that is set).
 2. It generates a program of about 50 000 lines with `gen.py` and writes it to `bench/out/big.fe`. It runs `ferro check --timings` on that program 5 times, prints the median time of each compiler stage, and appends them as a row to `results.csv`.
-3. It times `ferro check` on every `examples/*.fe`, taking the median wall-clock time of 10 runs. It prints `PASS` or `FAIL` for each against the 50 ms budget. The script exits with 1 if any example takes 50 ms or more, or doesn't check.
+3. It times `ferro check` on every program in `examples/`, taking the median wall-clock time of 10 runs. It prints `PASS` or `FAIL` for each against the 50 ms budget. The script exits with 1 if any example takes 50 ms or more, or doesn't check.
 
 | Option | Meaning |
 |---|---|

@@ -82,8 +82,8 @@ impl Eq for Level {}
 impl Ord for Level {}
 
 fn main() {
-    println("{}", Level.Warning(3) == Level.Warning(4))    // false
-    println("{} {}", Level.Info < Level.Error, Level.Warning(3) < Level.Warning(4))    // true true
+    println("{}", Level.Warning(3) == Level.Warning(4))                              // false
+    println("{} {}", Level.Info < Level.Error, Level.Warning(3) < Level.Warning(4))  // true true
 }
 ```
 

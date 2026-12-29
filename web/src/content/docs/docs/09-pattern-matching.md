@@ -71,7 +71,7 @@ When the pattern has alternatives (`p | q`, below), the guard is checked for eac
 
 ```ferro
 let r = match (1, 2) {
-    (x, _) | (_, x) if x > 1 => x   // first tries x = 1, then x = 2
+    (x, _) | (_, x) if x > 1 => x  // first tries x = 1, then x = 2
     _ => 0
 }
 // r is 2
@@ -147,7 +147,7 @@ When a pattern like `Circle(r)` meets a reference (for example `self` in a `&sel
 impl Event {
     fn x(&self) -> int {
         match self {
-            Click(at, _) => at.x   // `at` is `&Point`
+            Click(at, _) => at.x  // `at` is `&Point`
             _ => 0
         }
     }
@@ -177,7 +177,7 @@ Arms with a guard don't count towards covering values, because the guard might b
 match c {
     Red => 0
     Green if fancy => 1
-    Green => 2      // needed: the guarded arm may not run
+    Green => 2  // needed: the guarded arm may not run
     Blue => 3
 }
 ```
@@ -191,7 +191,7 @@ An arm that can never run, because the arms above it already match everything it
 ```ferro
 match s {
     _ => 0
-    Empty => 1      // warning[W0402]: unreachable pattern
+    Empty => 1  // warning[W0402]: unreachable pattern
 }
 ```
 

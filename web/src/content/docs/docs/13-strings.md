@@ -16,7 +16,7 @@ fn main() {
     var name = "Ada"
     name.push_str(&" Lovelace")
     let message = greet(&name)
-    println("{} ({} bytes)", message, message.len())   // Hello, Ada Lovelace! (20 bytes)
+    println("{} ({} bytes)", message, message.len())  // Hello, Ada Lovelace! (20 bytes)
 }
 ```
 
@@ -25,9 +25,9 @@ fn main() {
 A string literal such as `"hello"` is a value of type `String`. It can be stored, passed, returned and put into structs, enums, `Option`s and boxes like any other value. `String.new()` makes an empty string; it is the same as `""`.
 
 ```ferro
-let a = "hello"                 // String
-let b: String = String.new()    // ""
-let pair = ("x", 'y')           // (String, char)
+let a = "hello"               // String
+let b: String = String.new()  // ""
+let pair = ("x", 'y')         // (String, char)
 ```
 
 The escapes are the ones of [character literals](01-lexical-structure.md#literals): `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\'` and `\u{XXXX}`.
@@ -42,8 +42,8 @@ The format string of `print`, `println`, `eprintln`, `format` and `panic` must s
 
 ```ferro
 let s = "tab\there \"quoted\""
-println("{}", s)      // tab	here "quoted"
-println("{:?}", s)    // "tab\there \"quoted\""
+println("{}", s)    // tab	here "quoted"
+println("{:?}", s)  // "tab\there \"quoted\""
 ```
 
 | Character | `{:?}` prints |
@@ -63,9 +63,9 @@ Strings inside other values print with `{:?}`: `Some("x")`, `Person { name: "Ada
 fn main() {
     let n = 42
     let line = format("{} is {:?}", n, "the answer")
-    println("{}", line)                              // 42 is "the answer"
-    println("{}", n.to_string() + "!")               // 42!
-    println("{}", 2.5.to_string().len())             // 3
+    println("{}", line)                   // 42 is "the answer"
+    println("{}", n.to_string() + "!")    // 42!
+    println("{}", 2.5.to_string().len())  // 3
 }
 ```
 
@@ -107,7 +107,7 @@ In a loop, `s += x.to_string()` or `s += format(..)` adds to a string without co
 ```ferro
 var s = "  Ferro "
 s.push('!')
-println("[{}] [{}] {}", s.trim(), s.to_upper(), s.len())   // [Ferro !] [  FERRO !] 9
+println("[{}] [{}] {}", s.trim(), s.to_upper(), s.len())  // [Ferro !] [  FERRO !] 9
 ```
 
 - **Receivers.** The methods work on a string, through references and boxes (`r.len()` with `r: &String`, `b.trim()` with `b: Box[String]`) and on temporaries (`(a + b).len()`). `push` and `push_str` change the string, so they need a mutable place (E0302 otherwise), as for any `&mut self` method.
@@ -140,8 +140,8 @@ fn add(a: &String, b: &String) -> Result[int, String] {
 }
 
 fn main() {
-    println("{:?}", add(&"20", &" 22 "))   // Ok(42)
-    println("{:?}", add(&"x", &"22"))      // Err("invalid digit found in string")
+    println("{:?}", add(&"20", &" 22 "))  // Ok(42)
+    println("{:?}", add(&"x", &"22"))     // Err("invalid digit found in string")
 }
 ```
 
@@ -167,11 +167,11 @@ fn main() {
 ```ferro
 var title = "Dr"
 let old = std.mem.take(&mut title)
-println("[{}] [{}]", title, old)     // [] [Dr]
+println("[{}] [{}]", title, old)  // [] [Dr]
 
 var slot: Option[String] = Some("full")
 let out = std.mem.take(&mut slot)
-println("{:?} {:?}", slot, out)      // None Some("full")
+println("{:?} {:?}", slot, out)  // None Some("full")
 ```
 
 It is the shortest way to move a string out of a field or through a `&mut` reference. On any other type it is E0240: use [`std.mem.replace`](10-ownership.md#swapping-and-replacing-values) and choose the value to leave behind. The argument must be a `&mut` (E0202) to a place that may change (E0302), like the first argument of `std.mem.replace`. It works on [vector elements](14-vectors.md#elements-cant-be-moved-out) too: `std.mem.take(&mut names[0])`.

@@ -65,8 +65,8 @@ Tuples, structs and enums have chapters of their own, and so do [`Option` and `R
 ```ferro
 let answer = 42
 var count = 0
-count += 1          // ok
-answer = 43         // error[E0208]: cannot assign to immutable variable `answer`
+count += 1   // ok
+answer = 43  // error[E0208]: cannot assign to immutable variable `answer`
 ```
 
 The compiler infers the type from the initializer. You can also write it out:
@@ -101,9 +101,9 @@ A variable is visible from its declaration to the end of the enclosing block. An
 let x = 1
 {
     let x = true
-    println("{}", x)     // true
+    println("{}", x)  // true
 }
-println("{}", x + 1)     // 2
+println("{}", x + 1)  // 2
 ```
 
 A `let` can also shadow an earlier variable in the same block. The initializer still sees the old one: `let x = x + 1`.
