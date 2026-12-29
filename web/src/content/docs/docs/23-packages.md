@@ -90,7 +90,7 @@ An import gives the file one name, that of the package: the last part of its pat
 
 - Imports stand at the top of a file, before any declaration (E0508).
 - **An import holds for its own file only.** The other files of the package need their own.
-- An import that the file doesn't use is a warning (W0501).
+- An import that the file doesn't use is a warning (W0501), unless it is [there for the methods of a trait](#traits-and-impls).
 - Names can't be imported one by one, and there is no import of everything.
 - `std` needs no import: `std.mem.swap(..)` works everywhere.
 
@@ -191,7 +191,7 @@ An `impl` of a trait has to be in the package of the trait or in that of the typ
 
 This way two packages can never bring two impls of one trait for the same type.
 
-**The methods of a trait need no import.** If a type implements a trait, `x.price()` works wherever `x` does, as long as the trait is `pub` or in the same package, and the package imports the one with the trait, itself or through other packages. If two traits offer the name, [say which one](20-traits.md#two-traits-with-one-name): `stock.Priced.price(&x)`.
+**The methods of a trait need no import.** If a type implements a trait, `x.price()` works wherever `x` does, as long as the trait is `pub` or in the same package, and the package imports the one with the trait, itself or through other packages. An import can be there for this alone. If two traits offer the name, [say which one](20-traits.md#two-traits-with-one-name): `stock.Priced.price(&x)`.
 
 ## In messages
 

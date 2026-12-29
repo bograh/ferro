@@ -75,7 +75,15 @@ impl Checker<'_> {
     /// package gives nothing, and neither does one that this package
     /// doesn't import, itself or through others.
     pub(crate) fn user_offers(&self, ty: Ty, sym: Symbol, method: bool) -> Vec<Offer> {
-        self.offers_where(ty, sym, method, |home| self.can_use(home))
+        let found = self.offers_where(ty, sym, method, |home| self.can_use(home));
+        for offer in &found {
+            if let Offer::User(t, _) = offer {
+                let of_trait = self.t.tcx.trait_def(*t).home.package;
+                let mut needed = self.imports.for_methods.borrow_mut();
+                needed.insert((self.package, of_trait));
+            }
+        }
+        found
     }
 
     fn offers_where(

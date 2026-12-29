@@ -198,6 +198,11 @@ fn check_all() {
     // From anywhere in the module.
     assert_eq!(reported(&dir, &["check", "--all", "tool-1/deep"]), wanted);
     assert_eq!(reported(&dir.join("c"), &["check", "--all"]), wanted);
+    // Not from a place that doesn't exist.
+    let nowhere = ferro(&dir, &["check", "--all", "nowhere"]);
+    let err = String::from_utf8(nowhere.stderr).unwrap();
+    assert_eq!(nowhere.status.code(), Some(1));
+    assert!(err.starts_with("error: cannot read `nowhere`: "), "{err}");
     write(&dir, "b/b.fe", "pub fn b() -> int { 1 }\n");
     write(&dir, "a/a.fe", "pub fn a() -> int { 1 }\n");
     write(&dir, "tool-1/main.fe", "fn main() {}\n");
@@ -241,6 +246,45 @@ fn only_what_is_imported() {
     assert_eq!(reported(&dir, &["check"]), ["E0202 b/b.fe:2"]);
     write(&dir, "b/b.fe", "pub fn b() -> int { 1 }\n");
     expect(&dir, &["run"], 0, "1 1\n", "");
+    remove(&dir);
+}
+
+/// Without the import of its trait, a method can't be called, although the
+/// import isn't named. So it is no import that can be removed (W0501).
+#[test]
+fn imports_for_methods() {
+    let dir = module(&[
+        ("ferro.mod", "module app"),
+        (
+            "main.fe",
+            "import app.near\nimport app.other\nfn main() { println(\"{} {}\", 5.go(), b()) }\n",
+        ),
+        ("b.fe", "import app.sum\nfn b() -> int { sum.zero() }\n"),
+        // The trait is in a package that this one imports.
+        (
+            "near/a.fe",
+            "import app.far\npub fn n() -> int { far.f() }\n",
+        ),
+        (
+            "far/a.fe",
+            "pub fn f() -> int { 1 }\npub trait Go { fn go(&self) -> int }\nimpl Go for int { fn go(&self) -> int { *self } }\n",
+        ),
+        ("sum/a.fe", "pub fn zero() -> int { 0 }\n"),
+        ("other/a.fe", "pub trait Other { fn go2(&self) }\n"),
+    ]);
+    assert_eq!(reported(&dir, &["run"]), ["W0501 main.fe:2"]);
+    // Another import that is used brings the trait too.
+    write(&dir, "b.fe", "import app.far\nfn b() -> int { far.f() }\n");
+    assert_eq!(
+        reported(&dir, &["run"]),
+        ["W0501 main.fe:1", "W0501 main.fe:2"]
+    );
+    write(
+        &dir,
+        "main.fe",
+        "fn main() { println(\"{}\", 5.go() + b()) }\n",
+    );
+    expect(&dir, &["run"], 0, "6\n", "");
     remove(&dir);
 }
 

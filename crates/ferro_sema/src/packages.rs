@@ -22,9 +22,14 @@ use crate::{Bound, FieldDef, FnId, Home, Ty};
 #[derive(Default)]
 pub(crate) struct Imports {
     by_name: HashMap<(FileId, Symbol), Imported>,
+    /// The packages that each package imports.
+    of_package: HashMap<PackageId, Vec<PackageId>>,
     /// What `is_below` has found: for a package all that it imports, also
     /// through others.
     below: RefCell<HashMap<PackageId, HashSet<PackageId>>>,
+    /// A package, and one with a trait whose methods it calls without naming
+    /// the trait. That needs an import too.
+    pub(crate) for_methods: RefCell<HashSet<(PackageId, PackageId)>>,
 }
 
 struct Imported {
@@ -64,6 +69,9 @@ impl<'a> Checker<'a> {
                 .or_insert(name.span);
         }
         for (index, import) in self.m.imports.iter().enumerate() {
+            let of_package = &mut self.imports.of_package;
+            let targets = of_package.entry(import.origin.package).or_default();
+            targets.extend(import.target);
             let name = import.name();
             let text = self.name(name.sym);
             let key = (import.origin.file, name.sym);
@@ -105,6 +113,7 @@ impl<'a> Checker<'a> {
         }
         let imports = self.imports.by_name.values();
         let mut unused: Vec<usize> = imports.filter(|i| !i.used.get()).map(|i| i.index).collect();
+        self.keep_for_methods(&mut unused);
         unused.sort();
         for index in unused {
             let import = &self.m.imports[index];
@@ -115,6 +124,32 @@ impl<'a> Checker<'a> {
                     .hint("remove it"),
             );
         }
+    }
+
+    /// Takes the imports out of `unused` that nothing names, but without
+    /// which a method of a trait couldn't be called.
+    fn keep_for_methods(&self, unused: &mut Vec<usize>) {
+        let of = |i: usize| self.m.imports[i].origin.package;
+        let mut kept = HashSet::new();
+        for &(package, of_trait) in self.imports.for_methods.borrow().iter() {
+            let own: Vec<usize> = unused
+                .iter()
+                .copied()
+                .filter(|&i| of(i) == package)
+                .collect();
+            if own.is_empty() || package == of_trait {
+                continue;
+            }
+            let reaches = |i: usize| {
+                let target = self.m.imports[i].target;
+                target.is_some_and(|t| self.reached_from(t).contains(&of_trait))
+            };
+            let mut all = (0..self.m.imports.len()).filter(|&i| of(i) == package);
+            if !all.any(|i| !own.contains(&i) && reaches(i)) {
+                kept.extend(own.into_iter().filter(|&i| reaches(i)));
+            }
+        }
+        unused.retain(|i| !kept.contains(i));
     }
 
     /// The path of `import` as written: `app.text`.
@@ -356,21 +391,21 @@ impl<'a> Checker<'a> {
             return true;
         }
         let mut below = self.imports.below.borrow_mut();
-        let below = below.entry(self.package).or_insert_with(|| {
-            let mut found = HashSet::new();
-            let mut todo = vec![self.package];
-            while let Some(package) = todo.pop() {
-                let imports = self.m.imports.iter();
-                let imports = imports.filter(|import| import.origin.package == package);
-                todo.extend(
-                    imports
-                        .filter_map(|i| i.target)
-                        .filter(|&t| found.insert(t)),
-                );
-            }
-            found
-        });
+        let below = below
+            .entry(self.package)
+            .or_insert_with(|| self.reached_from(self.package));
         below.contains(&package)
+    }
+
+    /// `package` and all that it imports, itself or through others.
+    fn reached_from(&self, package: PackageId) -> HashSet<PackageId> {
+        let mut found = HashSet::from([package]);
+        let mut todo = vec![package];
+        while let Some(package) = todo.pop() {
+            let targets = self.imports.of_package.get(&package).into_iter().flatten();
+            todo.extend(targets.filter(|&&t| found.insert(t)));
+        }
+        found
     }
 
     /// `method_of`, without a function that is private to another package.

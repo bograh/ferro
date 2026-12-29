@@ -437,6 +437,8 @@ impl Loader {
 
     /// Every package of the module that `path` is in.
     fn add_module(&mut self, path: &Path) -> Result<(), String> {
+        // Its module was looked up from the directory above, if it is wrong.
+        std::fs::metadata(path).map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
         let Some(root) = &self.root else {
             return Err(format!(
                 "`{}` isn't in a module: there is no `{MOD_FILE}` in its directory or above",
