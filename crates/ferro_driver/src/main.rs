@@ -1,5 +1,8 @@
 //! `ferro` command-line interface.
 
+mod fmt;
+mod test;
+
 use std::ffi::OsStr;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -8,10 +11,9 @@ use std::process::{Command, ExitCode};
 use ferro_diag::{Diagnostic, Severity, SourceMap};
 use ferro_driver::{BuildError, BuildOptions, Program, Timings, interrupt};
 
-mod test;
-
 const USAGE: &str = "\
 usage: ferro <command> [path] [options]
+       ferro fmt [--check] [<file.fe> | <directory> | -]...
 
 The path is a `.fe` file, or a directory whose `.fe` files are one program.
 Without one, it is the current directory.
@@ -21,6 +23,8 @@ commands:
   build    compile to an executable
   check    report errors without compiling
   test     run the tests in the `_test.fe` files of a directory
+  fmt      rewrite source files in the Ferro style: the given ones, or all
+           in the current directory and below; `-` formats stdin to stdout
 
 options:
   --timings      print time spent in each compiler stage
@@ -37,6 +41,9 @@ options for `run` and `build`:
 options for `test`:
   --filter <text>  only run tests with <text> in their names
   --jobs <n>       run at most <n> tests at once (default: one per core)
+
+option for `fmt`, which only takes `--color` besides it:
+  --check        change nothing, and list the files that would change
 
 ferro --help     print this help
 ferro --version  print the version
@@ -227,6 +234,13 @@ fn install_ice_hook() {
 
 fn main() -> ExitCode {
     install_ice_hook();
+    let usage_error = |e: String| {
+        eprintln!("error: {e}\n\n{USAGE}");
+        ExitCode::from(2)
+    };
+    if std::env::args_os().nth(1).is_some_and(|a| a == "fmt") {
+        return fmt::run(std::env::args_os().skip(2)).unwrap_or_else(usage_error);
+    }
     let args = match parse_args() {
         Ok(Request::Compile(a)) => a,
         Ok(Request::Help) => {
@@ -237,10 +251,7 @@ fn main() -> ExitCode {
             print(concat!("ferro ", env!("CARGO_PKG_VERSION"), "\n"));
             return ExitCode::SUCCESS;
         }
-        Err(e) => {
-            eprintln!("error: {e}\n\n{USAGE}");
-            return ExitCode::from(2);
-        }
+        Err(e) => return usage_error(e),
     };
     if args.command == "test" {
         return test::test(&args);
@@ -399,7 +410,18 @@ fn warn(warnings: &[Diagnostic], program: &Program, color: bool) {
 
 /// Prints a failed compile's diagnostics and summary line to stderr.
 fn report(diags: &[Diagnostic], program: &Program, color: bool) -> ExitCode {
-    eprint!("{}", render(diags, &program.sources, color));
+    report_as("compile", diags, &program.sources, &program.name, color)
+}
+
+/// The same for something else that failed: `could not <what>`.
+fn report_as(
+    what: &str,
+    diags: &[Diagnostic],
+    sources: &SourceMap,
+    name: &str,
+    color: bool,
+) -> ExitCode {
+    eprint!("{}", render(diags, sources, color));
     let n = diags
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -409,10 +431,7 @@ fn report(diags: &[Diagnostic], program: &Program, color: bool) -> ExitCode {
     } else {
         "error"
     };
-    eprintln!(
-        "\n{error}: could not compile `{}` due to {n} previous error(s)",
-        program.name
-    );
+    eprintln!("\n{error}: could not {what} `{name}` due to {n} previous error(s)");
     ExitCode::from(1)
 }
 

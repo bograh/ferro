@@ -24,7 +24,7 @@ impl Canvas {
         var sum = 0.0
         for s in &self.shapes {
             sum += match s {
-                Circle(r)  => 3.14159 * r * r
+                Circle(r) => 3.14159 * r * r
                 Rect(w, h) => w * h
             }
         }
@@ -41,7 +41,7 @@ fn parse_size(s: &String) -> Result[i64, String] {
 }
 
 fn main() {
-    let c = Canvas{ shapes: vec[Circle(1.0), Rect(2.0, 3.0)], name: "demo" }
+    let c = Canvas { shapes: vec[Circle(1.0), Rect(2.0, 3.0)], name: "demo" }
     println("{}: {}", c.name, c.total_area())
 
     for text in &vec["3", "-2", "big"] {

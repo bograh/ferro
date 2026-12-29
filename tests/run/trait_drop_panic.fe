@@ -13,6 +13,7 @@ type Endless struct { n: int }
 impl Drop for Endless {
     fn drop(&mut self) { let old = std.mem.replace(self, Endless { n: 0 }) }
 }
+
 fn endless() { let e = Endless { n: 1 } }
 
 fn main() {

@@ -1,12 +1,13 @@
 ---
 title: The ferro tool
-description: "The run, build, check and test commands, their flags and exit statuses."
+description: "The run, build, check, test and fmt commands, their flags and exit statuses."
 sidebar:
   label: 16. The ferro tool
 ---
 
 ```
 ferro <command> [path] [options]
+ferro fmt [--check] [<file.fe> | <directory> | -]...
 ```
 
 | Command | What it does |
@@ -15,6 +16,7 @@ ferro <command> [path] [options]
 | `ferro build` | Compiles to an executable in the current directory, named after the file or directory. |
 | `ferro check` | Reports errors and warnings without generating code. This is the fastest way to check a program. |
 | `ferro test` | Runs the [tests](24-testing.md) in the `_test.fe` files of a directory. |
+| `ferro fmt` | Rewrites source files in the Ferro style: the files and directories given, or everything in the current directory and below ([chapter 22](22-formatting.md)). `ferro fmt --check` only lists the files that would change. |
 
 `ferro --help` prints a summary of all this, and `ferro --version` prints the version.
 
@@ -56,7 +58,7 @@ A file whose name doesn't end in `.fe` is a usage error (exit status 2), so a mi
 
 ## Options
 
-All commands print warnings to stderr. Warnings don't change the exit status.
+`run`, `build`, `check` and `test` print warnings to stderr. Warnings don't change the exit status.
 
 `ferro run` runs the program in the current directory, with the same standard input, output and error, so `printf '1\n2\n' | ferro run sum.fe` feeds it two lines for [`read_line`](15-input-and-files.md#read_line), and [`read_file`](15-input-and-files.md#read_file) finds relative paths from where you ran `ferro`.
 
@@ -85,6 +87,12 @@ And these only for `test`:
 |---|---|
 | `--filter <text>` | Only run the tests with this text in their names. |
 | `--jobs <n>` | Run at most this many tests at once. The default is the number of cores. |
+
+`ferro fmt` takes `--color`, and one of its own:
+
+| Option | Meaning |
+|---|---|
+| `--check` | Change nothing, and list the files that aren't in the style. |
 
 An option for another command is a usage error: `ferro check --emit=c` would write no file.
 
@@ -120,7 +128,7 @@ Breakpoints, stepping and backtraces use `.fe` lines. So do the stack traces in 
 | Status | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | The program has compile errors, a test failed, a file could not be read or written, a directory has no `.fe` files, or the C compiler could not be started |
+| 1 | The program has compile errors, a test failed, a file could not be read or written, a directory has no `.fe` files, or the C compiler could not be started. For `ferro fmt`: a file has syntax errors, or isn't in the style (`--check`) |
 | 2 | Bad command-line usage, including a source file whose name doesn't end in `.fe`, and an option that the command doesn't have |
 | 101 | An internal compiler error (a bug in ferro; please report it), or `ferro run` of a program that panicked |
 | 128 + n | `ferro run` only: the program was killed by signal number `n` (for example 143 for SIGTERM) |

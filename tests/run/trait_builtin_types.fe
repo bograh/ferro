@@ -7,9 +7,11 @@ trait Show {
         v.push(Some(self))
         v
     }
+
     fn drop_it(self) {}
     fn swap_in(&mut self, x: Self) -> Self { std.mem.replace(self, x) }
 }
+
 impl Show for () { fn show(&self) -> String { "unit" } }
 impl Show for bool { fn show(&self) -> String { "bool" } }
 impl Show for char { fn show(&self) -> String { "char" } }
@@ -21,6 +23,7 @@ impl[T: Eq + Show] Show for Ptr[T] { fn show(&self) -> String { "ptr " + (*self.
 type List enum { Nil, Cons(next: Box[List]) }
 impl Show for List { fn show(&self) -> String {
     match self { Nil => ".", Cons(l) => "x" + l.show() } } }
+
 fn all[T: Show + Clone](x: T) {
     println("{}", x.show())
     let v = x.clone().list(1)
@@ -30,6 +33,7 @@ fn all[T: Show + Clone](x: T) {
     let old = y.swap_in(x)
     println("{:?}", old)
 }
+
 fn main() {
     ().show()
     all(())

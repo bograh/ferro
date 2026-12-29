@@ -5,6 +5,7 @@ trait Show { fn show(&self) -> String
     fn unit() -> Self
     fn poke(&mut self) {}
 }
+
 type A struct { s: String }
 impl Show for A {
     fn show(&self) -> String { self.s.clone() }
@@ -12,18 +13,22 @@ impl Show for A {
     fn unit() -> A { A { s: "u" } }
     fn poke(&mut self) { self.s.push('!') }
 }
+
 trait Num {
     fn as_u8(&self) -> u8
     fn len(&self) -> int
 }
+
 impl Num for int {
     fn as_u8(&self) -> u8 { 77 }
     fn len(&self) -> int { 9 }
 }
+
 impl[T] Num for Vec[T] {
     fn as_u8(&self) -> u8 { 78 }
     fn len(&self) -> int { 99 }
 }
+
 type W[T: Show] struct { x: T }
 type Q struct { w: W[A] }
 fn make(s: String) -> A { A { s: s } }
@@ -32,11 +37,13 @@ fn early[T: Show](x: T) -> int {
     let y = { x }
     y.eat() * 100
 }
+
 fn last[T: Show](v: &mut Vec[T]) -> String {
     v[0].poke()
     for x in &mut *v { x.poke() }
     v[0].show()
 }
+
 fn or_unit[T: Show](x: Option[T]) -> T { match x { Some(t) => t, None => T.unit() } }
 fn main() {
     println("{} {}", 300.as_u8(), 5.len())

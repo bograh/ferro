@@ -267,17 +267,17 @@ fn main() {
         "{} {} {}",
         arms(Circle(make(1))),
         arms(Rect(make(2), make(3))),
-        arms(Shape.Empty)
+        arms(Shape.Empty),
     )
     println("{}", arms_without_moves(Rect(make(1), make(2))))
     println(
         "{} {}",
         alternatives(Rect(make(1), make(2))),
-        alternatives(Circle(make(3)))
+        alternatives(Circle(make(3))),
     )
     println(
         "{}",
-        rest_pattern(Pair { a: make(1), b: make(2) }, (make(3), make(4), 5))
+        rest_pattern(Pair { a: make(1), b: make(2) }, (make(3), make(4), 5)),
     )
     println("{} {}", temporary_scrutinee(4), temporary_scrutinee(5))
     println(
@@ -285,14 +285,14 @@ fn main() {
         guarded(Circle(make(20))),
         guarded(Circle(make(5))),
         guarded(Rect(make(2), make(2))),
-        guarded(Rect(make(2), make(3)))
+        guarded(Rect(make(2), make(3))),
     )
     println("{} {}", drain(list(4)), countdown())
     println(
         "{} {} {}",
         if_lets(Rect(make(2), make(3))),
         if_lets(Circle(make(4))),
-        if_lets(Shape.Empty)
+        if_lets(Shape.Empty),
     )
     println("{}", nested())
     var l = list(3)

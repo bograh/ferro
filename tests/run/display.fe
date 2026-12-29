@@ -15,6 +15,7 @@ type Shape enum {
     Line(from: Point, to: Point)
     Named(name: Name, shape: Box[Shape])
 }
+
 impl Display for Shape {
     fn to_string(&self) -> String {
         match self {

@@ -11,23 +11,26 @@ use crate::Interner;
 use crate::token::{Token, TokenKind};
 
 pub fn lex(src: &str, interner: &mut Interner, diags: &mut Diagnostics) -> Vec<Token> {
-    lex_at(src, 0, interner, diags)
+    lex_into(vec![], src, 0, interner, diags)
 }
 
 /// `lex` for a file whose first byte has the position `base` (see
-/// `SourceMap`).
-pub fn lex_at(
+/// `SourceMap`), where the result takes the place of `tokens`: a caller that
+/// reads the same amount of text again saves the memory.
+pub fn lex_into(
+    mut tokens: Vec<Token>,
     src: &str,
     base: u32,
     interner: &mut Interner,
     diags: &mut Diagnostics,
 ) -> Vec<Token> {
+    tokens.clear();
     let mut lexer = Lexer {
         src,
         base,
         bytes: src.as_bytes(),
         pos: 0,
-        tokens: vec![],
+        tokens,
         interner,
         diags,
     };

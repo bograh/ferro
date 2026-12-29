@@ -1,0 +1,124 @@
+//! The examples, the run tests and the programs on the website are in the
+//! style of `ferro fmt`.
+
+use std::path::{Path, PathBuf};
+
+use ferro_diag::SourceFile;
+use ferro_driver::Timings;
+
+/// The files that stay as they were written. `tests/fail` isn't formatted at
+/// all: each error there is expected on a certain line.
+const EXCEPTIONS: &[(&str, &str)] = &[
+    ("tests/run/assert_places.fe", MOVES),
+    ("tests/run/closure_exits.fe", MOVES),
+    ("tests/run/fn_recursive_types.fe", MOVES),
+    ("tests/run/generic_mix.fe", MOVES),
+    ("tests/run/generic_never.fe", MOVES),
+    ("tests/run/trait_never.fe", MOVES),
+];
+
+const MOVES: &str = "formatting moves the panic whose position it expects";
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+/// The files that this is about, by their path in the repository.
+fn files() -> Vec<String> {
+    let mut files = vec![];
+    let mut dirs: Vec<String> = ["examples", "tests/run", "web/src/snippets"]
+        .map(String::from)
+        .into();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(root().join(&dir)).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            let path = format!("{dir}/{name}");
+            if entry.file_type().unwrap().is_dir() {
+                dirs.push(path);
+            } else if name.ends_with(".fe") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+fn read(file: &str) -> String {
+    std::fs::read_to_string(root().join(file)).unwrap()
+}
+
+fn format(file: &str, text: &str) -> String {
+    ferro_driver::format(text).unwrap_or_else(|e| panic!("{file}: {e:?}"))
+}
+
+#[test]
+fn everything_is_formatted() {
+    let files = files();
+    let mut wrong = vec![];
+    for (file, reason) in EXCEPTIONS {
+        if !files.iter().any(|f| f == file) {
+            wrong.push(format!(
+                "{file} is an exception ({reason}), but isn't there"
+            ));
+        }
+    }
+    for file in &files {
+        let text = read(file);
+        let formatted = format(file, &text) == text;
+        let exception = EXCEPTIONS.iter().any(|(f, _)| f == file);
+        if formatted && exception {
+            wrong.push(format!("{file} is formatted, so it needs no exception"));
+        } else if !formatted && !exception {
+            wrong.push(format!("{file} isn't formatted: run `ferro fmt {file}`"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The C for a program, without the positions of the source in it. `None`
+/// if it has errors.
+fn c_without_positions(file: &str, text: &str) -> Option<String> {
+    let name = Path::new(file).file_name().unwrap().to_str().unwrap();
+    let source = SourceFile::new(name, text);
+    let c = ferro_driver::compile_to_c(&source.into(), false, &mut Timings::default()).ok()?;
+    let mut lines = vec![];
+    for line in c.c.lines().filter(|l| !l.starts_with("#line")) {
+        // `a.fe:3:14` becomes `a.fe`.
+        let mut parts = line.split(name);
+        let mut kept = parts.next().unwrap().to_string();
+        for part in parts {
+            kept.push_str(name);
+            kept.push_str(part.trim_start_matches(|c: char| c == ':' || c.is_ascii_digit()));
+        }
+        lines.push(kept);
+    }
+    Some(lines.join("\n"))
+}
+
+/// Formatting changes nothing but positions in the generated C. The files
+/// are formatted already, so their lines are first put in disorder.
+#[test]
+fn formatting_keeps_the_generated_c() {
+    let mut programs = 0;
+    for file in files() {
+        let text = read(&file);
+        let Some(c) = c_without_positions(&file, &text) else {
+            continue;
+        };
+        programs += 1;
+        // A string can have line breaks in it, but not in these files.
+        let untidy: Vec<&str> = text.lines().map(|l| l.trim()).collect();
+        let untidy = format!("\n\n{}", untidy.join(" \n"));
+        for text in [&text, &untidy] {
+            let formatted = format(&file, text);
+            let new = c_without_positions(&file, &formatted);
+            assert!(new.as_ref() == Some(&c), "{file}: the C is different");
+        }
+    }
+    assert!(programs > 150, "only {programs} programs");
+}

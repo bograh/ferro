@@ -8,6 +8,7 @@ impl Display for P {
         s + format("{}", 10 / self.n)
     }
 }
+
 type Pair struct { a: P, b: P }
 impl Display for Pair {
     fn to_string(&self) -> String { format("a = {}, b = {}", self.a, self.b) }

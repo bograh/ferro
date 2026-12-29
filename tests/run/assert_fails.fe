@@ -11,9 +11,9 @@ fn main() {
         true
     })
     assert(
-        (ps[0].x * 2 == 2) && // this holds
+        (ps[0].x * 2 == 2) &&  // this holds
             ps
-                .len() == "a)\n\"%d??/".len(), // and this doesn't
+            .len() == "a)\n\"%d??/".len(),  // and this doesn't
     )
     println("never")
 }

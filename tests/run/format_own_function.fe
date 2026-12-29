@@ -6,13 +6,16 @@ fn format(d: &Date, sep: char) -> String {
     s.push(sep)
     s + d.month.to_string()
 }
+
 impl Date {
     fn to_string(&self, short: bool) -> int { if short { self.day } else { self.month } }
     fn format(&self) -> String { format(self, '-') }
 }
+
 impl Display for Date {
     fn to_string(&self) -> String { format(self, '/') }
 }
+
 fn generic[T: Display](x: &T) -> String { x.to_string() }
 
 fn main() {

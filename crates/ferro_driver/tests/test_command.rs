@@ -417,8 +417,16 @@ fn an_interrupt_leaves_nothing_behind() {
 
     for (args, running) in [(&[][..], "/tests"), (&[&*endless_cc], "tail")] {
         for (name, number) in [("INT", 2), ("TERM", 15)] {
-            let mut cmd = command(&app, args);
-            let mut ferro = cmd.env("TMPDIR", &temp).spawn().unwrap();
+            // A shell starts background jobs with SIGINT ignored. `ferro`
+            // respects that, and would never end if these tests are one.
+            let ferro = command(&app, args);
+            let mut cmd = Command::new("env");
+            cmd.arg("--default-signal=INT")
+                .arg(ferro.get_program())
+                .args(ferro.get_args())
+                .current_dir(ferro.get_current_dir().unwrap())
+                .env("TMPDIR", &temp);
+            let mut ferro = cmd.spawn().unwrap();
             let start = Instant::now();
             while !processes(&app).iter().any(|p| p.contains(running)) {
                 let waited = start.elapsed();

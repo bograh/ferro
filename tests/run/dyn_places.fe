@@ -16,6 +16,7 @@ impl[T: Show] Show for Vec[T] {
         s
     }
 }
+
 impl[T] Cell[T] {
     fn new(v: T) -> Cell[T] { Cell { v: v } }
     fn set(&mut self, v: T) { self.v = v }
@@ -32,15 +33,18 @@ fn early(c: bool) -> Box[dyn Show] {
     let x = b("e")
     x
 }
+
 fn or_error(c: bool) -> Result[Box[dyn Show], Box[dyn Show]] {
     if c { return Ok(a(3)) }
     Err(b("bad"))
 }
+
 fn question(c: bool) -> Result[int, Box[dyn Show]] {
     let x = or_error(c)?
     println("ok {}", x.show())
     if c { Err(a(4)) } else { Ok(1) }
 }
+
 fn call(f: fn(int) -> Box[dyn Show]) -> String { f(5).show() }
 
 fn main() {

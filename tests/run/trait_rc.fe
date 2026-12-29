@@ -4,6 +4,7 @@ trait Show {
     fn show(&self) -> String
     fn twice(&self) -> String { self.show() + self.show() }
 }
+
 trait Total { fn total(&self) -> int }
 trait Take { fn take(self) -> int }
 trait Reset {
@@ -20,6 +21,7 @@ impl Show for String { fn show(&self) -> String { self.clone() } }
 impl[T: Show] Show for Rc[T] {
     fn show(&self) -> String { "rc " + (**self).show() }
 }
+
 impl[T: Show] Show for Noisy[T] {
     fn show(&self) -> String { "<" + self.v.show() + ">" }
 }
@@ -46,6 +48,7 @@ impl[T: Zero] Reset for Rc[T] {
     fn reset(&mut self) { *self = Rc.new(T.zero()) }
     fn count(&self) -> int { Rc.count(self) }
 }
+
 trait Zero { fn zero() -> Self }
 impl Zero for P { fn zero() -> P { P { x: 0 } } }
 impl Zero for int { fn zero() -> int { 0 } }
@@ -108,10 +111,12 @@ trait Set {
     fn set(&mut self, n: int) -> int
     fn together(&self, other: &Self) -> int
 }
+
 impl[T] Set for Rc[T] {
     fn set(&mut self, n: int) -> int { n }
     fn together(&self, other: &Self) -> int { Rc.count(self) + Rc.count(other) }
 }
+
 fn add(a: &Rc[int], n: int) -> int { **a + n }
 
 trait CountOf { fn count_of(&self) -> int }

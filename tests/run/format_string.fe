@@ -29,6 +29,7 @@ impl Display for Dir {
         s
     }
 }
+
 impl Display for Entry {
     fn to_string(&self) -> String {
         match self { File(n) => n.clone(), Sub(d) => format("({})", d) }
@@ -41,10 +42,12 @@ fn say(text: String) -> String {
     println("say {}", text)
     text
 }
+
 fn loud(name: String) -> Loud {
     println("make {}", name)
     Loud { name }
 }
+
 fn tag(s: &String) -> int { s.len() }
 fn early(n: int) -> String {
     let s = format("{} {}", "never made", { if n > 0 { return format("early {}", n) }

@@ -37,15 +37,15 @@ fn letter(c: char) -> bool {
 }
 
 impl Event {
-  fn describe(&self) -> int {
-    match self {
-        Click(Point { x, y: 0 }, _) => x
-        Event.Click(at, b) => at.x + at.y + b.as_int()
-        Key(c) if c == 'q' => -1
-        Key(_) => -2
-        Quit => -3
+    fn describe(&self) -> int {
+        match self {
+            Click(Point { x, y: 0 }, _) => x
+            Event.Click(at, b) => at.x + at.y + b.as_int()
+            Key(c) if c == 'q' => -1
+            Key(_) => -2
+            Quit => -3
+        }
     }
-  }
 }
 
 fn main() {

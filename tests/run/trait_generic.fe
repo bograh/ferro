@@ -11,6 +11,7 @@ impl Monoid for int {
     fn plus(self, other: Self) -> Self { self + other }
     fn times(self, n: int) -> Self { self * n }
 }
+
 impl Monoid for String {
     fn zero() -> Self { "" }
     fn plus(self, other: Self) -> Self { self + other }
@@ -20,6 +21,7 @@ impl Monoid for String {
         all
     }
 }
+
 impl[A: Monoid, B: Monoid] Monoid for (A, B) {
     fn zero() -> Self { (A.zero(), B.zero()) }
     fn plus(self, other: Self) -> Self {
@@ -27,11 +29,13 @@ impl[A: Monoid, B: Monoid] Monoid for (A, B) {
         let (c, d) = other
         (a.plus(c), b.plus(d))
     }
+
     fn times(self, n: int) -> Self {
         let (a, b) = self
         (a.times(n), b.times(n))
     }
 }
+
 impl[T: Monoid] Monoid for Option[T] {
     fn zero() -> Self { None }
     fn plus(self, other: Self) -> Self {
@@ -41,6 +45,7 @@ impl[T: Monoid] Monoid for Option[T] {
             (None, None) => None,
         }
     }
+
     fn times(self, n: int) -> Self {
         match self {
             Some(a) => Some(a.times(n)),
@@ -72,6 +77,7 @@ impl[V: Monoid + Clone, K: Monoid + Clone] Total for Table[K, V] {
         "rows: " + count(&self.rows)
     }
 }
+
 fn count[T](v: &Vec[T]) -> String { if v.is_empty() { "none" } else { "some" } }
 
 // Calls itself with a larger type and takes it apart again: that ends.
@@ -80,11 +86,13 @@ impl Peel for int { fn peel(&self, n: int) -> int { *self + n } }
 impl Peel for String {
     fn peel(&self, n: int) -> int { self.len() + n }
 }
+
 impl[T: Peel + Clone] Peel for Vec[T] {
     fn peel(&self, n: int) -> int {
         if n > 5 { n } else { again(&self[0], n + 1) + self[0].peel(n + 1) }
     }
 }
+
 fn again[T: Peel + Clone](x: &T, n: int) -> int { vec[x.clone()].peel(n) }
 fn wrap[T: Peel + Clone](x: &T, n: int) -> int { vec[x.clone()].peel(n) }
 
@@ -92,10 +100,12 @@ fn wrap[T: Peel + Clone](x: &T, n: int) -> int { vec[x.clone()].peel(n) }
 trait Hop {
     fn hop(self) -> String { "int, " + jump(vec[self]) }
 }
+
 impl Hop for int {}
 impl[T] Hop for Vec[T] {
     fn hop(self) -> String { "vector" }
 }
+
 fn jump[T: Hop](x: T) -> String { x.hop() }
 
 fn main() {
