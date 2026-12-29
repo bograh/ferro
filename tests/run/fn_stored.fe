@@ -12,17 +12,21 @@ fn run(w: &W) -> String {
     for f in &w.more { s = f(s) }
     s
 }
+
 fn maybe(b: bool, f: fn(String) -> String) -> Option[fn(String) -> String] {
     if b { return Some(f) }
     None
 }
+
 fn try_it(b: bool) -> Option[String] {
     let f = maybe(b, up)?
     Some(f("q"))
 }
+
 fn res(n: int) -> Result[fn(int) -> int, String] {
     if n == 0 { Err("none") } else { Ok(dbl) }
 }
+
 fn deep(f: &fn(&fn(int) -> int) -> int) -> int { f(dbl) }
 fn ap3(g: &fn(int) -> int) -> int { g(3) }
 fn takes_mut(v: &mut Vec[fn(String) -> String], f: fn(String) -> String) { v.push(f) }
@@ -53,6 +57,7 @@ fn main() {
     let h = loop { break dbl }
     println("{}", h(1))
 }
+
 fn other(w: &W) -> int { -1 }
 
 // expect:

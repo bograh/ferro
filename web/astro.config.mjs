@@ -87,7 +87,13 @@ export default defineConfig({
         },
         {
           label: 'Reference',
-          items: ['docs/the-ferro-tool', 'docs/testing', 'docs/errors', 'docs/benchmarks'],
+          items: [
+            'docs/the-ferro-tool',
+            'docs/formatting',
+            'docs/testing',
+            'docs/errors',
+            'docs/benchmarks',
+          ],
         },
       ],
     }),

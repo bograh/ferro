@@ -8,11 +8,13 @@ fn map[T, U](v: &Vec[T], f: &mut fn(&T) -> U) -> Vec[U] {
     for x in v { out.push(f(x)) }
     out
 }
+
 fn fold[T, A](v: &Vec[T], start: A, f: &mut fn(A, &T) -> A) -> A {
     var acc = start
     for x in v { acc = f(acc, x) }
     acc
 }
+
 fn filter[T: Clone](v: &Vec[T], keep: &mut fn(&T) -> bool) -> Vec[T] {
     var out: Vec[T] = Vec.new()
     fold(v, 0, fn(n, x) {
@@ -21,18 +23,21 @@ fn filter[T: Clone](v: &Vec[T], keep: &mut fn(&T) -> bool) -> Vec[T] {
     })
     out
 }
+
 fn constant[T: Clone](x: T) -> fn() -> T { fn() => x.clone() }
 fn number[T: Copy](x: T) -> fn() -> T { fn() => x }
 fn last[T](first: T) -> mut fn(T) -> T {
     var held = first
     fn(x) => std.mem.replace(&mut held, x)
 }
+
 fn compose[A, B, C](f: fn(A) -> B, g: fn(B) -> C) -> fn(A) -> C { fn(x) => g(f(x)) }
 fn repeat[T](n: int, f: &mut fn(int) -> T) -> Vec[T] {
     var out: Vec[T] = Vec.new()
     for i in 0..n { out.push(f(i)) }
     out
 }
+
 fn sort[T](v: &mut Vec[T], before: &fn(&T, &T) -> bool) {
     for i in 1..v.len() {
         var j = i
@@ -42,6 +47,7 @@ fn sort[T](v: &mut Vec[T], before: &fn(&T, &T) -> bool) {
         }
     }
 }
+
 fn keep[T](x: T) -> T { x }
 // An instance for each depth, from inside of a closure.
 fn depth[T](x: &T, n: int) -> int {

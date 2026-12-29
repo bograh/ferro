@@ -31,7 +31,7 @@ fn count(v: &Vec[String], c: bool) -> int {
 }
 
 fn first(v: &mut Vec[String]) -> int {
-    match {v} {
+    match { v } {
         r => r.len()
     }
 }

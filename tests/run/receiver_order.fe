@@ -8,6 +8,7 @@ impl P {
         self.n += 1
         self.n
     }
+
     fn go(&mut self) -> int { self.clone().sum(self.bump()) }
 }
 

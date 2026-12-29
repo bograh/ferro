@@ -4,10 +4,10 @@
 //! error was already reported; the caller recovers by skipping to the next
 //! statement (`recover_stmt`) or item (`recover_item`).
 
-use ferro_diag::{Diagnostic, Diagnostics, SourceFile, Span};
+use ferro_diag::{Diagnostic, Diagnostics, FileId, SourceFile, Span};
 
 use crate::ast::*;
-use crate::lexer::lex_at;
+use crate::lexer::lex_into;
 use crate::token::{Token, TokenKind};
 use crate::{Interner, Symbol};
 
@@ -27,7 +27,33 @@ pub fn parse_into(
     interner: &mut Interner,
     diags: &mut Diagnostics,
 ) {
-    let tokens = lex_at(&file.text, file.start(), interner, diags);
+    let tokens = lex_into(vec![], &file.text, file.start(), interner, diags);
+    let origin = Origin {
+        package,
+        file: file.id(),
+    };
+    parse_file(module, origin, &tokens, interner, diags);
+}
+
+/// Parse the tokens of a program of one file, for a caller that needs them
+/// too.
+pub fn parse_tokens(tokens: &[Token], interner: &mut Interner, diags: &mut Diagnostics) -> Module {
+    let mut module = Module::default();
+    let origin = Origin {
+        package: PackageId::ROOT,
+        file: FileId(0),
+    };
+    parse_file(&mut module, origin, tokens, interner, diags);
+    module
+}
+
+fn parse_file(
+    module: &mut Module,
+    origin: Origin,
+    tokens: &[Token],
+    interner: &mut Interner,
+    diags: &mut Diagnostics,
+) {
     let underscore = interner.intern("_");
     let self_value = interner.intern("self");
     let self_type = interner.intern("Self");
@@ -38,10 +64,6 @@ pub fn parse_into(
     let pub_sym = interner.intern("pub");
     let import_sym = interner.intern("import");
     let as_sym = interner.intern("as");
-    let origin = Origin {
-        package,
-        file: file.id(),
-    };
     let parser = Parser {
         tokens,
         pos: 0,
@@ -66,7 +88,7 @@ pub fn parse_into(
 }
 
 struct Parser<'a> {
-    tokens: Vec<Token>,
+    tokens: &'a [Token],
     pos: usize,
     /// The program so far. The items of this file are added to it.
     module: Module,

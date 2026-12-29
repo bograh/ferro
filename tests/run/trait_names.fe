@@ -16,6 +16,7 @@ type Duck struct {}
 impl Shape for Turtle {
     fn name(&self) -> String { "round " + self.shell }
 }
+
 impl Animal for Turtle {
     fn name(&self) -> String { "turtle" }
 }
@@ -25,6 +26,7 @@ impl Duck {
     fn name(&self) -> String { "just a duck" }
     fn legs(&self, wet: bool) -> int { if wet { 0 } else { 2 } }
 }
+
 impl Animal for Duck {
     fn name(&self) -> String { "duck" }
     fn legs(&self) -> int { 2 }
@@ -43,6 +45,7 @@ impl Depth for int { fn depth(&self) -> int { 0 } }
 impl[T: Depth] Depth for Box[T] {
     fn depth(&self) -> int { 1 + (**self).depth() }
 }
+
 trait Inner { fn inner(&self) -> int }
 impl Inner for int { fn inner(&self) -> int { *self } }
 

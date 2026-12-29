@@ -7,9 +7,11 @@ impl Eq for Name {
         self.text.to_lower() == other.text.to_lower()
     }
 }
+
 impl Hash for Name {
     fn hash(&self) -> uint { self.text.to_lower().hash() }
 }
+
 impl Ord for Name {
     fn cmp(&self, other: &Name) -> Ordering {
         println("  {} ? {}", self.text, other.text)
@@ -43,6 +45,7 @@ impl Own {
     fn eq(&self, n: int) -> String { if self.n == n { "own eq" } else { "own ne" } }
     fn hash(&self) -> int { self.n }
 }
+
 impl Eq for Own {}
 impl Hash for Own {}
 
@@ -54,12 +57,14 @@ fn position[T: Eq](v: &Vec[T], x: &T) -> int {
     for i in 0..v.len() { if v[i] == *x { return i } }
     -1
 }
+
 fn largest[T: Ord + Clone](v: &Vec[T]) -> Option[T] {
     if v.is_empty() { return None }
     var best = 0
     for i in 1..v.len() { if v[i] > v[best] { best = i } }
     Some(v[best].clone())
 }
+
 fn sort[T: Ord](v: &mut Vec[T]) {
     for i in 1..v.len() {
         var j = i
@@ -69,6 +74,7 @@ fn sort[T: Ord](v: &mut Vec[T]) {
         }
     }
 }
+
 fn same_hash[T: Hash](a: &T, b: &T) -> bool { a.hash() == b.hash() }
 
 fn main() {

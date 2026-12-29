@@ -9,6 +9,7 @@ trait Shape {
     // A `Self` of a known type becomes a `dyn` for another function.
     fn shown(&self) -> String { text(self) }
 }
+
 type Circle struct { r: f64 }
 type Square struct { side: f64, tag: String }
 type Dot struct {}
@@ -17,6 +18,7 @@ impl Shape for Circle {
     fn grow(&mut self, by: f64) { self.r += by }
     fn twin(&self) -> Box[dyn Shape] { Box.new(self.clone()) }
 }
+
 impl Shape for Square {
     fn area(&self) -> f64 { self.side * self.side }
     fn name(&self) -> String { self.tag.clone() }
@@ -24,16 +26,20 @@ impl Shape for Square {
         self.side += by
         self.tag.push_str(&"+")
     }
+
     fn twin(&self) -> Box[dyn Shape] { Box.new(Square { side: self.side, tag: self.tag.clone() }) }
 }
+
 impl Shape for Dot {
     fn area(&self) -> f64 { 0.0 }
     fn grow(&mut self, by: f64) {}
     fn twin(&self) -> Box[dyn Shape] { Box.new(Dot {}) }
 }
+
 impl Drop for Square {
     fn drop(&mut self) { println("drop {}", self.tag) }
 }
+
 // Built-in types too.
 impl Shape for int {
     fn area(&self) -> f64 { (*self).as_f64() }
@@ -46,6 +52,7 @@ fn bump(s: &mut dyn Shape) {
     s.grow(1.0)
     Shape.grow(s, 1.0)
 }
+
 fn make(n: int) -> Box[dyn Shape] {
     if n == 0 { return Box.new(Dot {}) }
     match n {
@@ -57,6 +64,7 @@ fn make(n: int) -> Box[dyn Shape] {
         _ => Box.new(n),
     }
 }
+
 fn total(shapes: &Vec[Box[dyn Shape]]) -> f64 {
     var sum = 0.0
     for s in shapes { sum += s.area() }

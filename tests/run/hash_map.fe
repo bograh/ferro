@@ -197,7 +197,7 @@ impl Test {
     fn new(spread: int) -> Test {
         Test {
             map: HashMap.new(), model: vec[], keys: Rc.new(()), values: Rc.new(()),
-            spread, random: Random { x: spread }
+            spread, random: Random { x: spread },
         }
     }
 

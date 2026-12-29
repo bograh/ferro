@@ -7,6 +7,7 @@ impl Clone for P {
         P { n: self.n, s: self.s.clone() }
     }
 }
+
 impl Drop for P { fn drop(&mut self) { println("drop {}", self.n) } }
 
 fn main() {

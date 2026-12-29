@@ -226,6 +226,18 @@ fn validate(fir: &FirModule, timings: &mut Timings) {
     }
 }
 
+pub use ferro_fmt::Error as FormatError;
+
+/// The text of a source file in the Ferro style. Nothing but the syntax of
+/// the program is checked.
+pub fn format(text: &str) -> Result<String, FormatError> {
+    on_compiler_stack(|| {
+        stage("format", &mut Timings::default(), || {
+            ferro_fmt::format(text)
+        })
+    })
+}
+
 /// Render diagnostics as plain text, separated by blank lines.
 pub fn render_diagnostics(diags: &[Diagnostic], sources: &SourceMap) -> String {
     render_all(diags, sources, ferro_diag::render)

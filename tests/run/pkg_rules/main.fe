@@ -8,6 +8,7 @@ trait Mine {
     fn balance(&self) -> int { -1 }
     fn hidden(&self) -> int { 2000 }
 }
+
 impl Mine for bank.Account {}
 
 type Audited struct { n: int }
@@ -87,6 +88,7 @@ impl[T: ToInt] Sum for Vec[T] {
         n
     }
 }
+
 trait ToInt { fn to_int(&self) -> int }
 impl ToInt for int { fn to_int(&self) -> int { *self } }
 

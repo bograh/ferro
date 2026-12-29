@@ -17,11 +17,13 @@ impl Account {
     pub fn open(owner: String, balance: int) -> Account {
         Account { owner, balance, log: vec[Entry { amount: balance }] }
     }
+
     pub fn balance(&self) -> int { self.balance }
     pub fn deposit(&mut self, amount: int) {
         self.balance += amount
         self.log.push(Entry { amount })
     }
+
     fn secret(&self) -> int { 7 }
 }
 

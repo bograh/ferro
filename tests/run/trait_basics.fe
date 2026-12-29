@@ -5,6 +5,7 @@ trait Shape {
     fn name(&self) -> String {
         "a shape"
     }
+
     fn describe(&self) -> String {
         self.name() + " with an area"
     }
@@ -35,6 +36,7 @@ impl Shape for Color {
     fn area(&self) -> f64 {
         match self { Red => 0.0, Named(s) => s.len().as_f64() }
     }
+
     fn unit() -> Self { Color.Red }
 }
 
@@ -44,6 +46,7 @@ impl[T: Shape] Shape for Vec[T] {
         for x in self { sum += x.area() }
         sum
     }
+
     fn unit() -> Vec[T] { vec[T.unit()] }
 }
 

@@ -3,7 +3,8 @@ type Id[T] struct { n: int }
 type E[T] enum { A(x: T, y: T), B(b: Box[E[T]]), C }
 type Never2[T] enum { Only(x: Option[P[T]]) }
 fn log[T](x: T, s: &String) -> T { println("log {}", s)
- x }
+    x }
+
 fn ops[T: Eq + Clone](p: P[T], v: &Vec[T], o: Option[T]) -> int {
     var n = 0
     if p.a == *p.b { n += 1 }
@@ -11,13 +12,14 @@ fn ops[T: Eq + Clone](p: P[T], v: &Vec[T], o: Option[T]) -> int {
     if log(p.a.clone(), &"l") == log(p.a.clone(), &"r") { n += 4 }
     if v[v.len() - 1] == p.t.0 && p.a != v[0] { n += 8 }
     match &o { Some(x) if *x == p.a || v.contains(x) => { n += 16 }
-     Some(_) | None => {} }
+        Some(_) | None => {} }
     let e = o.unwrap_or(p.a.clone())
     if (if n > 3 { e } else { p.a.clone() }) == p.a { n += 32 }
     let q = p
     if *q.b.clone() == *q.b.clone() { n += 64 }
     n
 }
+
 fn bx[T: Eq](a: &Box[T], b: &mut Box[T]) -> bool { **a == **b }
 fn swp[T](a: &mut T, b: &mut Box[T], v: &mut Vec[T]) {
     std.mem.swap(a, &mut *b)
@@ -25,38 +27,44 @@ fn swp[T](a: &mut T, b: &mut Box[T], v: &mut Vec[T]) {
     let old = std.mem.replace(&mut **b, v.remove(0))
     v.push(old)
 }
+
 fn ord[T: Ord + Copy](v: &Vec[T], x: T) -> (T, int) {
     var m = x
     var i = 0
     while i < v.len() { if v[i] > m { m = v[i] }
-     let (y, _) = (v[i], 1)
-     if y <= x { i += 1
-      continue }
-     i += 1 }
+        let (y, _) = (v[i], 1)
+        if y <= x { i += 1
+            continue }
+        i += 1 }
     (m, i)
 }
+
 fn guard[T: Eq](e: E[T], w: &T) -> Option[T] {
     match e { A(x, _) | A(_, x) if x == *w => Some(x)
-     A(_, y) => Some(y)
-     B(b) => guard(Box.into_inner(b), w)
-     C => None }
+        A(_, y) => Some(y)
+        B(b) => guard(Box.into_inner(b), w)
+        C => None }
 }
+
 fn chain[T: Clone](v: &Vec[T], i: int) -> Result[T, String] {
     let x = nth(v, i)?
     let y = nth(v, i + 1)?
     if i > 0 { Ok(x) } else { Ok(y) }
 }
+
 fn nth[T: Clone](v: &Vec[T], i: int) -> Result[T, String] { if i < v.len() { Ok(v[i].clone()) } else { Err("no") } }
 fn unusedf[T](x: Never2[T], y: Id[(T, String)], z: Option[Vec[P[u8]]]) -> E[P[T]] { E[P[T]].C }
 fn cond[T](c: bool, x: T, y: T) -> T { var z = x
- if c { z = y }
- let mut2 = z
- mut2 }
+    if c { z = y }
+    let mut2 = z
+    mut2 }
+
 fn drops[T](xs: Vec[T]) { var v = xs
- for i in 0..3 { let x = v.pop()
-  if i == 1 { break }
-  match x { None => {}
-   Some(y) => { let _z = y } } } }
+    for i in 0..3 { let x = v.pop()
+        if i == 1 { break }
+        match x { None => {}
+            Some(y) => { let _z = y } } } }
+
 fn printf[T](printf: T) -> T { printf }
 fn main() {
     println("{}", ops(P { a: 1, b: Box.new(1), t: (2, 0) }, &vec[2, 1, 2], Some(1)))

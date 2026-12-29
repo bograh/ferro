@@ -1,6 +1,5 @@
 import app.log
 
-
 pub type Item struct { pub name: String, extra: Vec[int] }
 pub type Kind enum { One(item: Item), Third }
 pub type Pair[A] struct { pub a: A, pub b: Vec[int] }
