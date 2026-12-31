@@ -159,8 +159,9 @@ impl Checker<'_> {
                                     .primary(span, label)
                                     .note("the goroutine may run after the value it borrows is gone")
                                     .hint(format!(
-                                        "move the value into a closure: `go fn() {{ {text}.{}(..) }}`",
-                                        self.name(name.sym)
+                                        "move the value into a closure: `go fn() {{ {text}.{}({}) }}`",
+                                        self.name(name.sym),
+                                        if args.is_empty() { "" } else { ".." }
                                     )),
                             );
                             return false;
@@ -184,8 +185,9 @@ impl Checker<'_> {
                             )
                             .primary(span, "the goroutine would take it out of its field")
                             .hint(format!(
-                                "move all of it into a closure: `go fn() {{ {text}.{}(..) }}`",
-                                self.name(name.sym)
+                                "move all of it into a closure: `go fn() {{ {text}.{}({}) }}`",
+                                self.name(name.sym),
+                                if args.is_empty() { "" } else { ".." }
                             )),
                         );
                         false
