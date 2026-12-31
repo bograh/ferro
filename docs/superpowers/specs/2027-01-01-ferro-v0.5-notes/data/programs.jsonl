@@ -1,0 +1,13 @@
+{"kind": "base", "true": 0.21, "tcc_v": 0.53, "gcc_v": 0.46, "go_version": 1.67, "ferro_check_fizz": 0.74}
+{"kind": "ferro", "prog": "fannkuch", "tcc": {"parse": 0.06, "typecheck": 0.13, "lower": 0.06, "borrowck": 0.06, "drops": 0.05, "growth": 0.0, "specialize": 0.0, "codegen": 0.15, "cc": 8.31, "total": 8.83, "front": 0.37}, "wall_tcc": 9.49, "wall_gcc": 96.08}
+{"kind": "go", "prog": "fannkuch", "ms": 81.61, "tools": {"compile": 0.0, "link": 50.0}}
+{"kind": "ferro", "prog": "mandelbrot", "tcc": {"parse": 0.04, "typecheck": 0.07, "lower": 0.03, "borrowck": 0.02, "drops": 0.02, "growth": 0.0, "specialize": 0.0, "codegen": 0.07, "cc": 7.62, "total": 7.87, "front": 0.18}, "wall_tcc": 9.98, "wall_gcc": 91.37}
+{"kind": "go", "prog": "mandelbrot", "ms": 91.45, "tools": {"compile": 0.0, "link": 60.0}}
+{"kind": "ferro", "prog": "matmul", "tcc": {"parse": 0.05, "typecheck": 0.14, "lower": 0.06, "borrowck": 0.03, "drops": 0.03, "growth": 0.0, "specialize": 0.0, "codegen": 0.14, "cc": 8.18, "total": 8.64, "front": 0.32}, "wall_tcc": 9.33, "wall_gcc": 97.48}
+{"kind": "go", "prog": "matmul", "ms": 96.93, "tools": {"compile": 10.0, "link": 50.0}}
+{"kind": "ferro", "prog": "sort", "tcc": {"parse": 0.04, "typecheck": 0.13, "lower": 0.05, "borrowck": 0.02, "drops": 0.02, "growth": 0.0, "specialize": 0.0, "codegen": 0.14, "cc": 8.22, "total": 8.61, "front": 0.25}, "wall_tcc": 9.58, "wall_gcc": 100.91}
+{"kind": "go", "prog": "sort", "ms": 102.72, "tools": {"compile": 10.0, "link": 50.0}}
+{"kind": "ferro", "prog": "text", "tcc": {"parse": 0.04, "typecheck": 0.13, "lower": 0.05, "borrowck": 0.03, "drops": 0.03, "growth": 0.0, "specialize": 0.0, "codegen": 0.14, "cc": 8.3, "total": 8.71, "front": 0.27}, "wall_tcc": 9.71, "wall_gcc": 94.39}
+{"kind": "go", "prog": "text", "ms": 98.12, "tools": {"compile": 0.0, "link": 50.0}}
+{"kind": "ferro", "prog": "trees", "tcc": {"parse": 0.04, "typecheck": 0.11, "lower": 0.05, "borrowck": 0.02, "drops": 0.02, "growth": 0.0, "specialize": 0.0, "codegen": 0.12, "cc": 7.86, "total": 8.26, "front": 0.28}, "wall_tcc": 9.06, "wall_gcc": 88.83}
+{"kind": "go", "prog": "trees", "ms": 93.4, "tools": {"compile": 0.0, "link": 50.0}}
