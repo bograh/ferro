@@ -25,8 +25,9 @@
 //!   `g <goroutine> line <n> <filler>` or `main done`, `main done` is
 //!   there, and each goroutine's lines are numbered 0, 1, 2, ... without a
 //!   gap.
-//! - `alone` runs the program after the others, by itself, and with
-//!   `FERRO_TEST_LIMITS` set unless it is built with a sanitizer.
+//! - `alone` runs the program after the others in its pass, while no other
+//!   program of any pass runs, and with `FERRO_TEST_LIMITS` set unless it
+//!   is built with a sanitizer.
 //!
 //! Sanitizer reports fail a test in every pass. The passes: the default C
 //! compiler in debug and release mode, ASan and UBSan, tcc, and
@@ -263,6 +264,10 @@ fn run(exe: &Path, e: &Expect, limits: bool) -> (i32, String, String) {
     (code, stdout, stderr)
 }
 
+/// The passes run at the same time. A program marked `alone` holds this
+/// for writing while it runs, the others for reading.
+static GATE: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 /// Builds and runs one program; `Err` says what went wrong.
 fn run_one(path: &Path, out_dir: &Path, pass: Pass) -> Result<(), String> {
     let name = path.file_name().unwrap().to_string_lossy().into_owned();
@@ -275,7 +280,13 @@ fn run_one(path: &Path, out_dir: &Path, pass: Pass) -> Result<(), String> {
     let e = parse_expect(&src);
     let exe = out_dir.join(path.file_stem().unwrap());
     build(&src, &exe, pass).map_err(|err| format!("{name}: {err}"))?;
-    let (code, stdout, stderr) = run(&exe, &e, e.alone && !pass.sanitized());
+    let (code, stdout, stderr) = if e.alone {
+        let _gate = GATE.write().unwrap_or_else(|e| e.into_inner());
+        run(&exe, &e, !pass.sanitized())
+    } else {
+        let _gate = GATE.read().unwrap_or_else(|e| e.into_inner());
+        run(&exe, &e, false)
+    };
     let mut problems = vec![];
     if code != e.exit {
         problems.push(format!("exit {code}, expected {}", e.exit));

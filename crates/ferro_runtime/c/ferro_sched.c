@@ -201,11 +201,13 @@ static struct {
     int nblocking;        /* goroutines in a blocking call */
     int nidle;            /* workers waiting on `work` */
     int nwaking;          /* of those, signalled and not yet awake */
+    int nspinning;        /* workers looking for work before they sleep */
     int nfiring;          /* workers firing timers */
     int nshare_wait;      /* goroutines waiting on `share` */
     int nrunnext;         /* workers with a `runnext` */
     bool watcher;         /* an idle worker watches the `runnext`s */
     ferro_g *runq_head, *runq_tail;
+    uint64_t runq_len; /* read by spinning workers without the lock */
     ferro_g *all_head, *all_tail;
     worker *workers;
     void (*main_fn)(void);
@@ -220,7 +222,9 @@ static uint64_t next_id = 1;
  * and writable CHUNK_SLOTS slots at a time as they are first used. Slots
  * that are free again wait in a pool. A slot keeps the top KEEP_BYTES of
  * its stack in memory; if it used more, the rest is given back. Beyond
- * POOL_WARM free slots, all of it is. */
+ * POOL_WARM free slots, all of it is. Giving memory back is a system call
+ * that can take several microseconds, so it is done as little as
+ * possible. */
 #define AREA_SLOTS 1024
 #define CHUNK_SLOTS 64
 #define KEEP_BYTES ((uintptr_t)16 << 10)
@@ -283,6 +287,31 @@ done:
     return slot;
 }
 
+static int compare_slots(const void *a, const void *b) {
+    uintptr_t x = (uintptr_t) * (char *const *)a, y = (uintptr_t) * (char *const *)b;
+    return (x > y) - (x < y);
+}
+
+/* Adds `n` slots to the pool. Needs stack_lock. */
+static void pool_add(char **slots, size_t n) {
+    if (pool_len + n > pool_cap) {
+        size_t cap = pool_cap < 64 ? 64 : pool_cap;
+        while (cap < pool_len + n) cap *= 2;
+        char **grown = realloc(pool, cap * sizeof *pool);
+        if (grown == NULL) fatal("out of memory");
+        pool = grown;
+        pool_cap = cap;
+    }
+    memcpy(pool + pool_len, slots, n * sizeof *slots);
+    pool_len += n;
+}
+
+/* Slots beyond POOL_WARM wait here, and are given back in one go, so that
+ * slots next to each other take one system call. */
+#define COLD_BATCH 256
+static char *cold[COLD_BATCH];
+static size_t ncold;
+
 /* Puts a slot back in the pool. The word just below the part that is kept
  * tells whether the stack went deeper: it reads 0 until something writes
  * there. Called in the scheduler context. */
@@ -295,28 +324,37 @@ static void slot_free(char *slot) {
     __asan_unpoison_memory_region(keep, (size_t)(top - keep));
     __asan_unpoison_memory_region(mark, 8);
 #endif
-    bool deep = *mark != 0;
     (void)top;
+    if (*mark != 0) {
 #if FERRO_ASAN
-    if (deep) __asan_unpoison_memory_region(slot, (size_t)(keep - slot));
+        __asan_unpoison_memory_region(slot, (size_t)(keep - slot));
 #endif
-    pthread_mutex_lock(&stack_lock);
-    bool warm = pool_len < POOL_WARM;
-    pthread_mutex_unlock(&stack_lock);
-    if (!warm) {
-        madvise(slot, FERRO_STACK_SIZE, MADV_DONTNEED);
-    } else if (deep) {
         madvise(slot, (size_t)(keep - slot), MADV_DONTNEED);
     }
+    char *batch[COLD_BATCH];
     pthread_mutex_lock(&stack_lock);
-    if (pool_len == pool_cap) {
-        size_t cap = pool_cap < 64 ? 64 : pool_cap * 2;
-        char **grown = realloc(pool, cap * sizeof *pool);
-        if (grown == NULL) fatal("out of memory");
-        pool = grown;
-        pool_cap = cap;
+    if (pool_len < POOL_WARM) {
+        pool_add(&slot, 1);
+        pthread_mutex_unlock(&stack_lock);
+        return;
     }
-    pool[pool_len++] = slot;
+    cold[ncold++] = slot;
+    if (ncold < COLD_BATCH) {
+        pthread_mutex_unlock(&stack_lock);
+        return;
+    }
+    memcpy(batch, cold, sizeof batch);
+    ncold = 0;
+    pthread_mutex_unlock(&stack_lock);
+    qsort(batch, COLD_BATCH, sizeof batch[0], compare_slots);
+    for (size_t i = 0; i < COLD_BATCH;) {
+        size_t j = i + 1;
+        while (j < COLD_BATCH && batch[j] == batch[j - 1] + FERRO_STACK_SIZE) j++;
+        madvise(batch[i], (j - i) * FERRO_STACK_SIZE, MADV_DONTNEED);
+        i = j;
+    }
+    pthread_mutex_lock(&stack_lock);
+    pool_add(batch, COLD_BATCH);
     pthread_mutex_unlock(&stack_lock);
 }
 
@@ -386,12 +424,12 @@ static _Noreturn void lose(void) {
 /* ----- the run queue ------------------------------------------------------
  * All of these need S.lock. */
 
-/* Whether an idle worker should be woken for new work. At most one is
- * on its way at a time: a woken worker that finds more work wakes the next
- * one. The caller signals `S.work` after it unlocks S.lock, so that the
+/* Whether an idle worker should be woken for new work. Not if one is
+ * spinning, since it will find the work. At most one is on its way at a
+ * time: a woken worker that finds more work wakes the next one. The caller signals `S.work` after it unlocks S.lock, so that the
  * woken worker doesn't wait for the lock at once. */
 static bool want_worker(void) {
-    if (S.nidle <= S.nwaking) return false;
+    if (S.nspinning > 0 || S.nidle <= S.nwaking) return false;
     S.nwaking++;
     return true;
 }
@@ -408,6 +446,7 @@ static void runq_push(ferro_g *g) {
         S.runq_head = g;
     }
     S.runq_tail = g;
+    ferro_atomic_store_release(&S.runq_len, S.runq_len + 1);
 }
 
 static ferro_g *runq_pop(void) {
@@ -415,6 +454,7 @@ static ferro_g *runq_pop(void) {
     if (g != NULL) {
         S.runq_head = g->next;
         if (S.runq_head == NULL) S.runq_tail = NULL;
+        ferro_atomic_store_release(&S.runq_len, S.runq_len - 1);
     }
     return g;
 }
@@ -649,8 +689,26 @@ static void wait_until(pthread_cond_t *c, int64_t deadline) {
 
 /* How long a watcher waits before it looks at the `runnext`s again. */
 #define WATCH_NS 1000000
+/* How long a worker without work spins before it sleeps. Waking a thread
+ * can take tens of microseconds, longer than a goroutine often runs. */
+#define SPIN_NS 50000
+
+/* Spins until there may be work: a queued goroutine or a timer that is
+ * due. Without S.lock. */
+static void spin_for_work(void) {
+    int64_t until = now_ns() + SPIN_NS;
+    for (;;) {
+        for (int i = 0; i < 64; i++) {
+            if (ferro_atomic_load_relaxed(&S.runq_len) != 0) return;
+            cpu_relax();
+        }
+        int64_t now = now_ns();
+        if (now >= until || now >= (int64_t)ferro_atomic_load_relaxed(&T.next)) return;
+    }
+}
 
 static _Noreturn void worker_loop(worker *w) {
+    bool spun = false;
     pthread_mutex_lock(&S.lock);
     for (;;) {
         if (ferro_atomic_load_relaxed(&ending) != 0) {
@@ -677,6 +735,7 @@ static _Noreturn void worker_loop(worker *w) {
             }
         }
         if (g != NULL) {
+            spun = false;
             S.nrunning++;
             /* Pass the wake-up on while there is more to do. */
             bool wake = S.runq_head != NULL && S.nrunning < S.nprocs && want_worker();
@@ -692,6 +751,17 @@ static _Noreturn void worker_loop(worker *w) {
             pthread_mutex_unlock(&S.lock);
             report_deadlock();
         }
+        /* One worker at a time spins before it sleeps. */
+        if (!spun && S.nspinning == 0 && S.nshare_wait == 0 && S.nrunning < S.nprocs) {
+            spun = true;
+            S.nspinning++;
+            pthread_mutex_unlock(&S.lock);
+            spin_for_work();
+            pthread_mutex_lock(&S.lock);
+            S.nspinning--;
+            continue;
+        }
+        spun = false;
         int64_t deadline = next;
         bool watching = false;
         if (S.nrunnext > 0 && !S.watcher) {
