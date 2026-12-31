@@ -1,0 +1,87 @@
+// `for v in rx` receives until the channel is closed and empty, and
+// consumes the receiver; `for v in &rx` borrows it.
+
+type Job struct {
+    id: int
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        println("done {}", self.id)
+    }
+}
+
+fn produce(tx: Sender[String], n: int) {
+    for i in 0..n {
+        let _ = tx.send(format("v{}", i))
+    }
+}
+
+fn sum_all(rx: Receiver[int]) -> int {
+    var sum = 0
+    for n in rx {
+        sum += n
+    }
+    sum
+}
+
+fn main() {
+    let (tx, rx) = chan[String](2)
+    go produce(tx, 3)
+    for v in &rx {
+        println("{}", v)
+    }
+    // The channel is closed and empty, so a receive gives `None`.
+    println("{:?}", rx.recv())
+
+    let (tx, rx) = chan[int](0)
+    go fn() {
+        for i in 1..=4 {
+            let _ = tx.send(i)
+        }
+    }()
+    println("{}", sum_all(rx))
+
+    // `break` leaves values in the channel: they are dropped with it.
+    let (tx, rx) = chan[Job](4)
+    for id in 1..=3 {
+        let _ = tx.send(Job { id: id })
+    }
+    std.mem.drop(tx)
+    for job in rx {
+        println("got {}", job.id)
+        if job.id == 1 {
+            break
+        }
+    }
+    println("--")
+
+    // A pattern, and several senders.
+    let (tx, rx) = chan[(int, String)](1)
+    for w in 0..2 {
+        let tx = tx.clone()
+        go fn() {
+            let _ = tx.send((w, "hi"))
+        }()
+    }
+    std.mem.drop(tx)
+    var count = 0
+    for (_, text) in rx {
+        count += text.len()
+    }
+    println("{}", count)
+}
+
+// sanitize: thread
+// expect:
+// v0
+// v1
+// v2
+// None
+// 10
+// got 1
+// done 1
+// done 2
+// done 3
+// --
+// 4

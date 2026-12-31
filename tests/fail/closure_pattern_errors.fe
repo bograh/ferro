@@ -1,0 +1,19 @@
+// A closure parameter written as a pattern must match every value
+// (E0401), needs a type where nothing else tells it (E0237), and follows
+// the rules of `match`: no moving a part out of a `Drop` type (E0312).
+type D struct {
+    s: String
+    n: int
+}
+
+impl Drop for D {
+    fn drop(&mut self) {}
+}
+
+fn main() {
+    let f = fn(Some(n): Option[int]) => n // error: E0401 @ 14
+    let g = fn((a, b)) => a // error: E0237 @ 15
+    let h = fn(D { s, n }: D) => n // error: E0312 @ 16
+    let k = fn(D { n, .. }: D) => n
+    let m = fn((x, x): (int, int)) => x // error: E0406 @ 18
+}

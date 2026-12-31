@@ -1467,7 +1467,11 @@ impl Parser<'_> {
             _ => None,
         };
         let Some(name) = name else {
-            let found = self.peek().describe();
+            let found = match *self.peek() {
+                TokenKind::Ident(sym) if sym == self.underscore => "`_`".to_string(),
+                TokenKind::Ident(_) => "a pattern that isn't a name".to_string(),
+                ref t => t.describe(),
+            };
             self.diags.push(
                 Diagnostic::error("E0101", format!("expected a name after `var`, found {found}"))
                     .primary(self.peek_span(), "")
@@ -2585,6 +2589,16 @@ go + 2"
             body("v.map(fn(x) => P { x: x }).len()"),
             "(block => (method (method v map (closure (x) (struct-lit P (x x)))) len))"
         );
+        // A parameter written as a pattern gets a hidden name, and the body
+        // matches it.
+        assert_eq!(
+            body("fn((k, v), var n) => k"),
+            "(block => (closure (parameter 1 (var n)) (match parameter 1 ((tuple k v) => k))))"
+        );
+        assert_eq!(
+            body("fn(P { var x, y }: P) => x"),
+            "(block => (closure (parameter 1: P) (match parameter 1 ((struct P (x (var x)) (y y)) => x))))"
+        );
     }
 
     #[test]
@@ -2624,7 +2638,14 @@ go + 2"
                 "expected `{` after the closure's result type, found",
             ),
             ("let h = fn(x y) {\n  x\n}", "expected `)`, found"),
-            ("let h = fn(1) => 2", "expected a parameter name, found"),
+            (
+                "let h = fn(var _) => 2",
+                "expected a name after `var`, found",
+            ),
+            (
+                "let h = fn(var (a, b)) => 2",
+                "expected a name after `var`, found",
+            ),
             (
                 "let h = fn(int)",
                 "expected `=>` or `{` after the closure's parameters, found",
@@ -2746,10 +2767,19 @@ go + 2"
             body("for p in &ps { p }"),
             "(block => (for p (& ps) (block => p)))"
         );
-        // A range is only a `for` target; `..=` only a pattern.
+        assert_eq!(
+            body("for i in 0..=n {}"),
+            "(block => (for i (..= 0 n) (block)))"
+        );
+        assert_eq!(
+            body("for (var k, v) in pairs {}"),
+            "(block => (for (tuple (var k) v) pairs (block)))"
+        );
+        // A range is only a `for` target or a pattern.
         assert_eq!(parse_str("fn f() { let r = 0..10 }").1, vec!["E0103"]);
         assert_eq!(parse_str("fn f() { g(1..2) }").1, vec!["E0103"]);
-        assert_eq!(parse_str("fn f() { for i in 0..=9 {} }").1, vec!["E0103"]);
+        assert_eq!(parse_str("fn f() { let r = 0..=9 }").1, vec!["E0103"]);
+        assert_eq!(parse_str("fn f() { for i in 0..= {} }").1, vec!["E0103"]);
         assert_eq!(parse_str("fn f() { for i in 0.. {} }").1, vec!["E0103"]);
         assert_eq!(parse_str("fn f() { for i in ..9 {} }").1, vec!["E0103"]);
         assert_eq!(parse_str("fn f() { for i 0..9 {} }").1, vec!["E0101"]);

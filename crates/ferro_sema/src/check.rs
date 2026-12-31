@@ -2487,13 +2487,28 @@ fn main() {}");
             ),
             ["E0310", "E0302"]
         );
-        // Only ranges and references to vectors are iterable.
-        assert_eq!(body_codes("let v = vec[1]\n for x in v {}"), ["E0239"]);
+        // Ranges, vectors and receivers are iterable, by value or through
+        // a reference; a vector in a box only through a reference.
+        assert_eq!(
+            body_codes("let v = vec[1]\n for x in v {}"),
+            [] as [&str; 0]
+        );
+        assert_eq!(body_codes("for x in 0..=3 {}"), [] as [&str; 0]);
+        assert_eq!(
+            body_codes(
+                "let (tx, rx) = chan[int](1)\n for x in &rx { let _: int = x }\n for x in rx {}"
+            ),
+            [] as [&str; 0]
+        );
+        assert_eq!(
+            body_codes("let (tx, rx) = chan[int](1)\n for x in tx {}"),
+            ["E0239"]
+        );
         assert_eq!(body_codes("for x in 3 {}"), ["E0239"]);
         assert_eq!(body_codes("for x in &\"ab\" {}"), ["E0239"]);
         assert_eq!(body_codes("for x in 'a'..'c' {}"), ["E0239"]);
         assert_eq!(body_codes("for x in Box.new(vec[1]) {}"), ["E0239"]);
-        let t = texts("fn main() { let names = vec[\"a\"]\n for n in names {} }");
+        let t = texts("fn main() { let names = Box.new(vec[\"a\"])\n for n in names {} }");
         assert!(t.contains("iterate over `&names` or `&mut names`"), "{t}");
         // `break` in a `for` has no value; the pattern can't fail.
         assert_eq!(body_codes("for i in 0..2 { break i }"), ["E0210"]);

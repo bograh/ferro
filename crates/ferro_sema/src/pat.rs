@@ -806,6 +806,19 @@ impl Checker<'_> {
         if !report.missing.is_empty() {
             let span = self.span(scrut);
             let list = witness_list(&report.missing);
+            // The `match` the parser made for a closure parameter written
+            // as a pattern, on its hidden name.
+            let param = matches!(self.m.expr(scrut).kind,
+                ExprKind::Name(sym) if self.name(sym).contains(' '));
+            if param {
+                let msg = format!("refutable pattern in a closure parameter: {list} not covered");
+                self.err(
+                    Diagnostic::error("E0401", msg)
+                        .primary(span, "this pattern doesn't match every value")
+                        .hint("take the parameter whole, and use `match` or `if let` in the body"),
+                );
+                return;
+            }
             let msg = format!("non-exhaustive patterns: {list} not covered");
             self.err(
                 Diagnostic::error("E0401", msg)
