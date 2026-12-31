@@ -5,9 +5,9 @@ sidebar:
   label: Overview
 ---
 
-Ferro is a compiled language that takes Go's readability and fast builds and combines them with Rust's guarantees: ownership without a garbage collector, enums with data, and `Result`/`Option` instead of nil.
+Ferro is a compiled language that takes Go's readability, fast builds and goroutines and combines them with Rust's guarantees: ownership without a garbage collector, enums with data, `Result`/`Option` instead of nil, and no data races.
 
-This guide describes **what works in the compiler today**. Features that are designed but not built yet are listed under [Roadmap](#roadmap) and are marked in the text as *planned*. For the full design, see the design specs of [v0.1](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md), [v0.2](../../../../../docs/superpowers/specs/2026-12-24-ferro-v0.2-design.md) and [v0.3](../../../../../docs/superpowers/specs/2026-12-27-ferro-v0.3-design.md).
+This guide describes **what works in the compiler today**. Features that are designed but not built yet are listed under [Roadmap](#roadmap) and are marked in the text as *planned*. For the full design, see the design specs of [v0.1](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md), [v0.2](../../../../../docs/superpowers/specs/2026-12-24-ferro-v0.2-design.md), [v0.3](../../../../../docs/superpowers/specs/2026-12-27-ferro-v0.3-design.md) and [v0.4](../../../../../docs/superpowers/specs/2026-12-31-ferro-v0.4-design.md).
 
 ## A first program
 
@@ -30,7 +30,7 @@ $ ferro run fib.fe
 0 1 1 2 3 5 8 13 21 34
 ```
 
-For longer programs, see the [examples](../../../../../examples/README.md): FizzBuzz, a binary search tree, a JSON tokenizer, a hash map, a word counter in two packages and more.
+For longer programs, see the [examples](../../../../../examples/README.md): FizzBuzz, a binary search tree, a JSON tokenizer, a hash map, a word counter in two packages that counts on every core, a prime sieve made of goroutines, a worker pool and more.
 
 ## Chapters
 
@@ -103,18 +103,22 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 | `ferro fmt`: one style, which never changes what a program means | Implemented |
 | Example programs in `examples/` | Implemented |
 | Compile-speed benchmark in [`bench/`](../../../../../bench/README.md) | Implemented |
+| Goroutines: `go`, `Task[T]` and `join`, stacks that are checked, panics in goroutines, `FERRO_THREADS` | Implemented |
 | Channels: `chan[T](capacity)`, `Sender[T]`, `Receiver[T]`, closing by dropping, the deadlock report | Implemented |
-| Goroutines | Planned (v0.4) |
+| `select`, with `default` and timeouts; `std.time`: `sleep_ms`, `after_ms`, `now_ms` | Implemented |
+| `Mutex[T]`, and `Rc` shared between goroutines | Implemented |
+| Programs without goroutines start no threads and compile no scheduler | Implemented |
 | Native backend (debug builds faster than `go build`) | Planned (v0.5) |
 
 ## What a release is checked against
 
-Each version has a list of things that must hold before it is finished: section 6 of the [v0.1 design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#6-v01-definition-of-done), section 9 of the [v0.2 design spec](../../../../../docs/superpowers/specs/2026-12-24-ferro-v0.2-design.md#9-definition-of-done) and section 8 of the [v0.3 design spec](../../../../../docs/superpowers/specs/2026-12-27-ferro-v0.3-design.md#8-definition-of-done). In short:
+Each version has a list of things that must hold before it is finished: section 6 of the [v0.1 design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#6-v01-definition-of-done), section 9 of the [v0.2 design spec](../../../../../docs/superpowers/specs/2026-12-24-ferro-v0.2-design.md#9-definition-of-done), section 8 of the [v0.3 design spec](../../../../../docs/superpowers/specs/2026-12-27-ferro-v0.3-design.md#8-definition-of-done) and section 9 of the [v0.4 design spec](../../../../../docs/superpowers/specs/2026-12-31-ferro-v0.4-design.md#9-definition-of-done). In short:
 
-- **The example programs print what they should.** `cargo test -p ferro_tests` builds and runs every program in [`examples/`](../../../../../examples/) and `tests/run/`, and compares its output with the `// expect:` block in it. v0.3's finish line is [`wordcount`](../../../../../examples/wordcount/), a program of two packages with tests.
-- **Every program that worked still works.** The tests of v0.2 run with the same code and print the same.
+- **The example programs print what they should.** `cargo test -p ferro_tests` builds and runs every program in [`examples/`](../../../../../examples/) and `tests/run/`, and compares its output with the `// expect:` block in it. v0.4's finish line is [`wordcount`](../../../../../examples/wordcount/), a program of two packages with tests that counts words on every core.
+- **Every program that worked still works.** The tests of v0.3 run with the same code and print the same. A program that never says `go` compiles to the same C as before.
 - **Every rule has a test that breaks it.** Each file in `tests/fail/` must produce exactly the errors that its `// error:` comments list.
 - **No memory errors.** Every run test also runs under AddressSanitizer and UndefinedBehaviorSanitizer, with gcc and with clang. Any report fails the test.
+- **No data races.** The goroutine tests and examples also run under ThreadSanitizer, built with clang.
 - **`ferro check` stays fast.** It takes under 50 ms on each example. `python3 bench/run.py` measures it; see [`bench/`](../../../../../bench/README.md).
 
 Two things to know about the compiler as it is:
@@ -124,4 +128,4 @@ Two things to know about the compiler as it is:
 
 ## Roadmap
 
-v0.3 is done: [packages](23-packages.md), [`ferro test`](24-testing.md) and [`ferro fmt`](22-formatting.md), as described in the [v0.3 design spec](../../../../../docs/superpowers/specs/2026-12-27-ferro-v0.3-design.md). Next is v0.4, with goroutines and channels. For the versions after that, see §7 of the [v0.1 design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#7-roadmap-beyond-this-spec).
+v0.4 is done: [goroutines](25-goroutines.md), [channels and `select`](26-channels.md) and [`Mutex`](27-mutex.md), as described in the [v0.4 design spec](../../../../../docs/superpowers/specs/2026-12-31-ferro-v0.4-design.md). Next is v0.5, with a native backend that doesn't need a C compiler. For the versions after that, see §7 of the [v0.1 design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#7-roadmap-beyond-this-spec).

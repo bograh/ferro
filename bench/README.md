@@ -76,7 +76,7 @@ It checks that all versions of each program print the same thing, times them, ti
 
 ## Goroutines and channels against Go
 
-`compare/concurrency/` holds four programs written the same way in Ferro and Go: starting 100,000 goroutines, a million channel round trips between two goroutines, a pipeline of 1,000 goroutines, and a parallel word count. The word count is the program of section 1 of the [v0.4 design](../docs/superpowers/specs/2026-12-31-ferro-v0.4-design.md), which reads about 100 MB of text from standard input; the script writes that text once, with a fixed seed, to `bench/out/words.txt`. This needs `go` on `PATH`:
+`compare/concurrency/` holds four programs written the same way in Ferro and Go: starting 100,000 goroutines, a million channel round trips between two goroutines, a pipeline of 1,000 goroutines, and a parallel word count. The word count is [`examples/wordcount`](../examples/wordcount/) itself, the finish line of the [v0.4 design](../docs/superpowers/specs/2026-12-31-ferro-v0.4-design.md), against `concurrency/wordcount.go`, the same program in Go. It counts about 100 MB of text, whose path it reads from standard input; the script writes that text once, with a fixed seed, to `bench/out/words.txt`. This needs `go` on `PATH`:
 
 ```console
 $ python3 bench/compare/concurrency.py

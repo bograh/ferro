@@ -1,0 +1,12 @@
+error[E0301]: use of moved value `hits`
+ --> race.fe:4:5
+  |
+3 |     let t = go fn() { hits.push(1) }
+  |                       ---- value moved into the closure here
+4 |     hits.push(2)
+  |     ^^^^ value used here after move
+  = note: `hits` has type `Vec[i64]`, which is moved, not copied
+  = note: a goroutine owns everything it is given
+  = hint: to use both, give the goroutine a copy, made before it: `let x = hits.clone()`, or share the value through an `Rc`
+
+error: could not compile `race.fe` due to 1 previous error(s)

@@ -1,8 +1,13 @@
 // Word frequencies, as `examples/wordfreq.fe` counts them, in two packages:
-// this one, and a hash map that knows nothing about words.
+// this one, and a hash map that knows nothing about words. The words are
+// counted on every core: the file is read once and split into words, which
+// four goroutines count in batches, each in a map of its own. Their maps are
+// merged at the end, so the program prints what one goroutine would.
 //
 // Shows a module with its `ferro.mod`, `import`, a package with a public and
-// a private side, and tests in `_test.fe` files.
+// a private side, and tests in `_test.fe` files; and goroutines that share
+// what they only read through `Rc`, get their work from a channel, and give
+// back their results through `Task`.
 //
 // Run it from the repository root. Like `wordfreq.fe`, it asks on standard
 // error which file to count: press Enter for the sample text.
@@ -69,6 +74,25 @@ fn count_lines(text: &String) -> int {
     n
 }
 
+// What a worker counted: how often each word was used, and how many words
+// there were.
+type Counted struct {
+    uses: hashmap.Map[String, int]
+    words: int
+}
+
+// Counts the words of `words` from position `from` up to `to` into
+// `counted`.
+fn count_words(words: &Vec[String], from: int, to: int, counted: &mut Counted) {
+    for i in from..to {
+        let word = normalize(&words[i])
+        if !word.is_empty() {
+            counted.words += 1
+            counted.uses.update(word, 0, fn(n) { *n += 1 })
+        }
+    }
+}
+
 fn main() {
     // The file to read: a path given on standard input, or the sample.
     eprintln("file to count (press Enter for examples/wordfreq.txt):")
@@ -84,18 +108,59 @@ fn main() {
         }
     }
 
+    // How many goroutines count words, one per core on a machine with four,
+    // and how many words go to one at a time. Big batches mean that the
+    // workers rarely wait for the channel.
+    let workers = 4
+    let batch_size = 32768
+
+    // The lines are counted by a goroutine of their own, while the words
+    // are split and counted. The text is shared with it through an `Rc`,
+    // which nobody can change, so nothing is copied.
+    let text = Rc.new(text)
+    let shared = text.clone()
+    let lines = go fn() -> int { count_lines(&shared) }
+
+    // The words are split once, and shared with the workers through an
+    // `Rc`: they read them and never change them. A channel hands each
+    // worker a batch at a time, as the range of positions it covers. Each
+    // worker counts in a map of its own, so the workers never wait for each
+    // other; their maps are merged at the end.
+    let all = Rc.new(text.split_whitespace())
+    std.mem.drop(text)
+    let (tx, rx) = chan[(int, int)](workers * 2)
+    var tasks: Vec[Task[Counted]] = Vec.new()
+    for _ in 0..workers {
+        let rx = rx.clone()
+        let all = all.clone()
+        tasks.push(go fn() -> Counted {
+            var counted = Counted { uses: hashmap.Map.new(), words: 0 }
+            while let Some((from, to)) = rx.recv() {
+                count_words(&all, from, to, &mut counted)
+            }
+            counted
+        })
+    }
+    std.mem.drop(rx)
+
+    var from = 0
+    while from < all.len() {
+        let to = if from + batch_size < all.len() { from + batch_size } else { all.len() }
+        tx.send((from, to))
+        from = to
+    }
+    std.mem.drop(tx)  // the last sender is gone: the workers' recv() gives None
+
     var uses: hashmap.Map[String, int] = hashmap.Map.new()
     var words = 0
-    for w in &text.split_whitespace() {
-        let word = normalize(w)
-        if !word.is_empty() {
-            words += 1
-            uses.update(word, 0, fn(n) { *n += 1 })
-        }
+    while let Some(task) = tasks.pop() {
+        let Counted { uses: theirs, words: n } = task.join()
+        uses.merge(theirs, fn(total, more) { *total += more })
+        words += n
     }
     var counts = uses.into_entries()
     counts.sort_by(before)
-    println("{} lines, {} words, {} distinct", count_lines(&text), words, counts.len())
+    println("{} lines, {} words, {} distinct", lines.join(), words, counts.len())
 
     let top = 5
     for i in 0..top {

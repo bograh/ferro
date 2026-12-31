@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "ferro_borrowck"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ferro_diag",
  "ferro_fir",
@@ -14,7 +14,7 @@ dependencies = [
 
 [[package]]
 name = "ferro_codegen_c"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ferro_diag",
  "ferro_fir",
@@ -25,14 +25,14 @@ dependencies = [
 
 [[package]]
 name = "ferro_diag"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "unicode-width",
 ]
 
 [[package]]
 name = "ferro_driver"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ferro_borrowck",
  "ferro_codegen_c",
@@ -46,7 +46,7 @@ dependencies = [
 
 [[package]]
 name = "ferro_fir"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ferro_diag",
  "ferro_sema",
@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "ferro_fmt"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ferro_diag",
  "ferro_syntax",
@@ -63,11 +63,11 @@ dependencies = [
 
 [[package]]
 name = "ferro_runtime"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "ferro_sema"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ferro_diag",
  "ferro_syntax",
@@ -75,14 +75,14 @@ dependencies = [
 
 [[package]]
 name = "ferro_syntax"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ferro_diag",
 ]
 
 [[package]]
 name = "ferro_tests"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ferro_diag",
  "ferro_driver",

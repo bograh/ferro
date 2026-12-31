@@ -40,6 +40,7 @@ total: 7
 - **Loop with `while let`.** `while let Some(line) = read_line() { ... }` runs once per line and stops at the end of the input. Each `line` is a new `String` that the loop body owns: it can be kept, moved into a vector, or dropped.
 - **Whitespace is kept.** Only the line ending is removed. Use `line.trim()` to drop spaces around the text, and `line.split_whitespace()` to split it into words.
 - **Prompts show up.** Before it waits for input, `read_line` writes out anything printed so far, so `print("name? ")` followed by `read_line()` shows the prompt first.
+- **Goroutines get whole lines.** When several [goroutines](25-goroutines.md) call `read_line` at once, each line goes to one of them, whole. While one waits for input, the others go on running. `read_file` doesn't stop them either.
 - **Invalid UTF-8.** A `String` always holds UTF-8. Bytes in the input that aren't valid UTF-8 are replaced with U+FFFD (`�`), as Rust's `String::from_utf8_lossy` does.
 - **Errors.** If standard input can't be read at all (for example, it is closed), `read_line` returns `None`, as at the end of the input.
 

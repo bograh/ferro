@@ -16,7 +16,9 @@ Small, complete Ferro programs, most of them in one file. Each one starts with a
 | [`hashmap.fe`](hashmap.fe) | A generic hash map with `insert`, `get`, `remove` and growth: `Hash` and `Eq` as bounds and for your own keys, `update` and `each` with closures |
 | [`search.fe`](search.fe) | The cheapest way through a map and the riddle of the two jugs: one search for any type of state, told what to do by closures, with paths that share steps through `Rc` |
 | [`pipeline.fe`](pipeline.fe) | A chain of text filters put together at run time: `Box[dyn Step]` in a vector, a `&mut dyn` parameter, a struct with a function in it |
-| [`wordcount/`](wordcount/main.fe) | `wordfreq.fe` split into packages: `ferro.mod`, `import`, `pub`, a hash map that other projects can copy, and tests |
+| [`wordcount/`](wordcount/main.fe) | `wordfreq.fe` split into packages and counting on every core: `ferro.mod`, `import`, `pub`, a hash map that other projects can copy, tests, and goroutines that share the words through `Rc`, take batches from a channel and give back their counts through `Task` |
+| [`sieve.fe`](sieve.fe) | The prime sieve that Go made famous: a chain of 500 goroutines joined by channels, one filter per prime, that ends on its own when its last receiver is dropped |
+| [`workers.fe`](workers.fe) | A pool of workers that fetch pages: jobs and answers on channels, `select` with a deadline from `std.time.after_ms`, and a count in `Rc[Mutex[int]]` |
 
 Run them from the repository root, because `wordfreq.fe` and `wordcount` read `examples/wordfreq.txt` by that path:
 
@@ -40,7 +42,7 @@ The tests of `wordcount` run in its directory:
 $ cd examples/wordcount
 $ ferro test
 ok    wordcount           2 tests
-ok    wordcount.hashmap   6 tests
+ok    wordcount.hashmap   8 tests
 ```
 
 The [language guide](../web/src/content/docs/docs/index.md) explains every feature the examples use.

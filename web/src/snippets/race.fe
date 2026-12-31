@@ -1,0 +1,6 @@
+fn main() {
+    var hits = vec[0]
+    let t = go fn() { hits.push(1) }
+    hits.push(2)
+    t.join()
+}

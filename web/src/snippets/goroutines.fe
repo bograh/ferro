@@ -1,0 +1,24 @@
+fn main() {
+    let (tx, rx) = chan[int](8)
+    var workers: Vec[Task[int]] = Vec.new()
+    for _ in 0..4 {
+        let rx = rx.clone()
+        workers.push(go fn() -> int {
+            var sum = 0
+            while let Some(n) = rx.recv() {
+                sum += n * n
+            }
+            sum
+        })
+    }
+    for n in 1..1001 {
+        tx.send(n)
+    }
+    std.mem.drop(tx)
+
+    var total = 0
+    while let Some(w) = workers.pop() {
+        total += w.join()
+    }
+    println("{}", total)
+}

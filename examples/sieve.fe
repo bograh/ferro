@@ -1,0 +1,85 @@
+// The prime sieve that Go made famous, as a chain of goroutines. One
+// goroutine sends 2, 3, 4, and so on. The first number to come out of the
+// chain is a prime, and a new goroutine joins the end of the chain to drop
+// its multiples. So every number goes through one filter per prime below
+// it, and the filters all work at the same time.
+//
+// Shows `go`, channels of capacity 0 that hand each value straight over,
+// `send` that fails once nobody receives, and a chain that ends on its own
+// when its last receiver is dropped.
+
+// Sends 2, 3, 4, ... until nobody wants the numbers any more. Returns the
+// first number that nobody took.
+fn generate(out: Sender[int]) -> int {
+    var n = 2
+    while out.send(n).is_ok() {
+        n += 1
+    }
+    n
+}
+
+// Passes on the numbers that `prime` doesn't divide. When the next filter
+// is gone, so is this one: it returns and drops `input`, and the filter
+// before it finds out at its next `send`.
+fn filter(input: Receiver[int], out: Sender[int], prime: int) {
+    while let Some(n) = input.recv() {
+        if n % prime != 0 && out.send(n).is_err() {
+            return
+        }
+    }
+}
+
+// The first `count` primes, from a chain of `count` filters.
+fn primes(count: int) -> Vec[int] {
+    let (tx, rx) = chan[int](0)
+    let numbers = go generate(tx)
+    var input = rx
+    var filters: Vec[Task[()]] = Vec.new()
+    var found: Vec[int] = Vec.new()
+    while found.len() < count {
+        let prime = input.recv().unwrap()
+        found.push(prime)
+        let (tx, next) = chan[int](0)
+        filters.push(go filter(input, tx, prime))
+        input = next
+    }
+
+    // Dropping the end of the chain ends it, one filter after the other,
+    // back to the generator.
+    std.mem.drop(input)
+    while let Some(f) = filters.pop() {
+        f.join()
+    }
+    let stopped = numbers.join()
+    if stopped <= found[count - 1] {
+        panic("the generator stopped too early, at {}", stopped)
+    }
+    found
+}
+
+fn main() {
+    let found = primes(500)
+    println("the primes below 100:")
+    var line = String.new()
+    for i in 0..found.len() {
+        if found[i] > 100 {
+            break
+        }
+        line += if found[i] < 10 { "  " } else { " " }
+        line += format("{}", found[i])
+        if i % 10 == 9 {
+            println("{}", line)
+            line = String.new()
+        }
+    }
+    println("{}", line)
+    println("the 500th prime is {}, from a chain of 500 goroutines", found[499])
+}
+
+// sanitize: thread
+// expect:
+// the primes below 100:
+//   2  3  5  7 11 13 17 19 23 29
+//  31 37 41 43 47 53 59 61 67 71
+//  73 79 83 89 97
+// the 500th prime is 3571, from a chain of 500 goroutines

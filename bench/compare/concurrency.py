@@ -9,8 +9,10 @@
    memory.
 3. Writes the medians to `web/src/data/concurrency.json`.
 
-The word count reads a text of about 100 MB from standard input. The script
-writes it once, with a fixed seed, to `bench/out/words.txt`.
+The word count is `examples/wordcount`, against the same program written in
+Go. It counts a text of about 100 MB, whose path it reads from standard
+input. The script writes the text once, with a fixed seed, to
+`bench/out/words.txt`.
 """
 
 import argparse
@@ -56,14 +58,14 @@ def write_words(path: Path, size: int = 100_000_000) -> None:
             written += len(line)
 
 
+def stdin_for(name: str) -> str:
+    """What a program reads: the path of the text, for the word count."""
+    return f"{WORDS}\n" if name == "wordcount" else ""
+
+
 def execute(exe: Path, name: str) -> subprocess.CompletedProcess:
-    """Runs one program, with the text on stdin for the word count."""
-    stdin = WORDS.open("rb") if name == "wordcount" else subprocess.DEVNULL
-    try:
-        result = subprocess.run([exe], stdin=stdin, capture_output=True, text=True)
-    finally:
-        if name == "wordcount":
-            stdin.close()
+    """Runs one program, with the path of the text on stdin for the word count."""
+    result = subprocess.run([exe], input=stdin_for(name), capture_output=True, text=True)
     if result.returncode != 0:
         sys.exit(f"{exe} failed with {result.returncode}:\n{result.stderr[:3000]}")
     return result
@@ -80,19 +82,16 @@ def peak_mb(exe: Path, name: str) -> float | None:
     gnu_time = Path("/usr/bin/time")
     if not gnu_time.exists():
         return None
-    stdin = WORDS.open("rb") if name == "wordcount" else subprocess.DEVNULL
-    try:
-        result = subprocess.run([gnu_time, "-f", "%M", exe], stdin=stdin, text=True,
-                                capture_output=True)
-    finally:
-        if name == "wordcount":
-            stdin.close()
+    result = subprocess.run([gnu_time, "-f", "%M", exe], input=stdin_for(name), text=True,
+                            capture_output=True)
     return round(int(result.stderr.split()[-1]) / 1024, 1)
 
 
 def build(lang: str, name: str, out: Path) -> None:
     if lang == "ferro":
-        cmd = [FERRO, "build", "--release", PROGRAMS / f"{name}.fe", "-o", out]
+        # The word count is the example itself, a module of two packages.
+        source = ROOT / "examples" / "wordcount" if name == "wordcount" else PROGRAMS / f"{name}.fe"
+        cmd = [FERRO, "build", "--release", source, "-o", out]
     else:
         cmd = ["go", "build", "-o", out, PROGRAMS / f"{name}.go"]
     result = subprocess.run([str(c) for c in cmd], cwd=ROOT, text=True, capture_output=True)
