@@ -1,0 +1,79 @@
+// An unbuffered channel is a rendezvous: `send` waits for a receiver, and
+// `recv` for a sender. A log channel records the order of events; a step
+// that comes after a rendezvous is logged after the other side has
+// arrived, however long that side takes.
+
+fn sender(tx: Sender[int], started: Sender[int], log: Sender[String]) {
+    for i in 0..3 {
+        let _ = started.send(i)
+        let _ = tx.send(i * 10)
+        let _ = log.send(format("sent {}", i))
+    }
+}
+
+fn receiver(rx: Receiver[String], log: Sender[String]) -> int {
+    std.time.sleep_ms(20)
+    let _ = log.send("receiver takes")
+    match rx.recv() {
+        Some(s) => s.len()
+        None => 0
+    }
+}
+
+fn drain(rx: Receiver[String]) {
+    while let Some(line) = rx.recv() {
+        println("{}", line)
+    }
+}
+
+fn main() {
+    // A goroutine sends; `main` takes its time before it receives. The
+    // goroutine's `sent` comes after `main` started to receive.
+    let (log, lines) = chan[String](100)
+    let (tx, rx) = chan[int](0)
+    let (started, starts) = chan[int](1)
+    let t = go sender(tx, started, log.clone())
+    for _ in 0..3 {
+        let i = starts.recv().unwrap_or(-1)
+        std.time.sleep_ms(10)
+        let _ = log.send(format("main receives {}", i))
+        println("got {:?}", rx.recv())
+    }
+    t.join()
+    println("{:?}", rx.recv())
+
+    // `main` sends to a goroutine that only receives after a while.
+    let (tx, rx) = chan[String](0)
+    let r = go receiver(rx, log.clone())
+    let _ = tx.send("hello")
+    let _ = log.send("main has sent")
+    println("length {}", r.join())
+
+    // `recv` waits for a goroutine that only sends after a while.
+    let (tx, rx) = chan[bool](0)
+    let s = go fn() {
+        std.time.sleep_ms(20)
+        let _ = tx.send(true)
+    }
+    println("{:?}", rx.recv())
+    s.join()
+    std.mem.drop(log)
+    drain(lines)
+}
+
+// sanitize: thread
+// expect:
+// got Some(0)
+// got Some(10)
+// got Some(20)
+// None
+// length 5
+// Some(true)
+// main receives 0
+// sent 0
+// main receives 1
+// sent 1
+// main receives 2
+// sent 2
+// receiver takes
+// main has sent
