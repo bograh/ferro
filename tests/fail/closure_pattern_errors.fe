@@ -11,9 +11,9 @@ impl Drop for D {
 }
 
 fn main() {
-    let f = fn(Some(n): Option[int]) => n // error: E0401 @ 14
-    let g = fn((a, b)) => a // error: E0237 @ 15
-    let h = fn(D { s, n }: D) => n // error: E0312 @ 16
+    let f = fn(Some(n): Option[int]) => n  // error: E0401 @ 14
+    let g = fn((a, b)) => a                // error: E0237 @ 15
+    let h = fn(D { s, n }: D) => n         // error: E0312 @ 16
     let k = fn(D { n, .. }: D) => n
-    let m = fn((x, x): (int, int)) => x // error: E0406 @ 18
+    let m = fn((x, x): (int, int)) => x  // error: E0406 @ 18
 }

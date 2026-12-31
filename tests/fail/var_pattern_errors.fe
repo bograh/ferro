@@ -8,15 +8,15 @@ type P struct {
 
 fn main() {
     let p = P { name: "a", n: 1 }
-    if let P { var name, n } = &p {} // error: E0302 @ 11
+    if let P { var name, n } = &p {}  // error: E0302 @ 11
     var q = P { name: "b", n: 2 }
     match &mut q {
-        P { name: var s, .. } => {} // error: E0302 @ 14
+        P { name: var s, .. } => {}  // error: E0302 @ 14
     }
     let ps = vec[P { name: "c", n: 3 }]
-    for P { var name, .. } in &ps { // error: E0302 @ 17
+    for P { var name, .. } in &ps {  // error: E0302 @ 17
     }
-    let f = fn(P { var name, .. }: &P) => 1 // error: E0302 @ 19
+    let f = fn(P { var name, .. }: &P) => 1  // error: E0302 @ 19
     // Copy parts are copied, so `var` is allowed on them.
     for P { var n, .. } in &ps {
         n += 1
@@ -24,5 +24,5 @@ fn main() {
     // Only the binding with `var` is mutable.
     let (var a, b) = (1, 2)
     a += 1
-    b += 1 // error: E0208 @ 27
+    b += 1  // error: E0208 @ 27
 }

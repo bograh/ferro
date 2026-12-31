@@ -2047,9 +2047,12 @@ impl Parser<'_> {
             .primary(span, "ranges aren't values")
             .hint("loop over it with `for i in a..b { ... }`, or use a `while` loop")
         } else {
-            Diagnostic::error("E0103", "an inclusive range `a..=b` can only be a pattern")
-                .primary(span, "not allowed in an expression")
-                .hint("a `for` loop takes a half-open range `a..b`, which stops before `b`")
+            Diagnostic::error(
+                "E0103",
+                "an inclusive range `a..=b` can only be a pattern or the target of a `for` loop",
+            )
+            .primary(span, "not allowed in an expression")
+            .hint("loop over it with `for i in a..=b { ... }`, or use a `while` loop")
         };
         self.diags.push(d);
     }

@@ -5,10 +5,10 @@ fn main() {
     for s in v {
         println("{}", s)
     }
-    println("{}", v.len()) // error: E0301 @ 8
+    println("{}", v.len())  // error: E0301 @ 8
     let w = vec[1]
     for i in 0..2 {
-        for x in w { // error: E0301 @ 11
+        for x in w {  // error: E0301 @ 11
             println("{}", x)
         }
     }
@@ -16,7 +16,7 @@ fn main() {
     for n in rx {
         println("{}", n)
     }
-    let _ = rx.recv() // error: E0301 @ 19
+    let _ = rx.recv()  // error: E0301 @ 19
     // Through a reference, the receiver stays usable.
     let (tx2, rx2) = chan[int](1)
     for n in &rx2 {
