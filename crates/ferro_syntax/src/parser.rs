@@ -59,6 +59,7 @@ fn parse_file(
     let self_type = interner.intern("Self");
     let mut_sym = interner.intern("mut");
     let vec_sym = interner.intern("vec");
+    let go_sym = interner.intern("go");
     let trait_sym = interner.intern("trait");
     let dyn_sym = interner.intern("dyn");
     let pub_sym = interner.intern("pub");
@@ -74,6 +75,7 @@ fn parse_file(
         self_type,
         mut_sym,
         vec_sym,
+        go_sym,
         trait_sym,
         dyn_sym,
         pub_sym,
@@ -102,6 +104,9 @@ struct Parser<'a> {
     mut_sym: Symbol,
     /// The symbol for `vec`: `vec[` always starts a vector literal.
     vec_sym: Symbol,
+    /// The symbol for `go`, which starts a goroutine only where a name or
+    /// `fn` follows it on the same line: elsewhere it is a name.
+    go_sym: Symbol,
     /// The symbols for `trait` and `dyn`, which are names everywhere but at
     /// the start of an item and of a type.
     trait_sym: Symbol,
@@ -1967,6 +1972,12 @@ impl Parser<'_> {
                 })?;
                 return Some(self.alloc(ExprKind::VecLit(elems), span.to(end)));
             }
+            TokenKind::Ident(sym) if sym == self.go_sym && self.at_go() => {
+                self.bump();
+                let operand = self.parse_postfix()?;
+                let span = span.to(self.span_of(operand));
+                return Some(self.alloc(ExprKind::Go(operand), span));
+            }
             TokenKind::Fn => return self.parse_closure(),
             TokenKind::Ident(_) if self.at_mut_fn() => return self.parse_closure(),
             TokenKind::Pipe | TokenKind::OrOr => {
@@ -2038,6 +2049,16 @@ impl Parser<'_> {
             return self.parse_struct_lit(expr);
         }
         Some(expr)
+    }
+
+    /// At `go` that starts a goroutine: a name or `fn` follows on the same
+    /// line, which can't follow a variable called `go`. A line break would
+    /// be a `Newline` token.
+    fn at_go(&self) -> bool {
+        matches!(
+            self.peek_at(1),
+            TokenKind::Ident(_) | TokenKind::Fn | TokenKind::SelfValue | TokenKind::SelfType
+        )
     }
 
     /// `fn(x) => expr` or `fn(x) -> T { ... }`: a closure. In brackets,
@@ -2331,6 +2352,27 @@ mod tests {
             body("v[fn(x) { x }]"),
             "(block => (index v (closure (x) (block => x))))"
         );
+    }
+
+    #[test]
+    fn go() {
+        assert_eq!(body("go f(x, y)"), "(block => (go (call f x y)))");
+        assert_eq!(
+            body("let t = go fn() -> int { 6 * 7 }"),
+            "(block (let t (go (closure () -> int (block => (* 6 7))))))"
+        );
+        assert_eq!(
+            body("go s.run(1).join()"),
+            "(block => (go (method (method s run 1) join)))"
+        );
+        assert_eq!(body("go self.f()"), "(block => (go (method self f)))");
+        // Elsewhere `go` is a name.
+        assert_eq!(body("let go = 1
+go + 2"), "(block (let go 1) => (+ go 2))");
+        assert_eq!(body("go(1)"), "(block => (call go 1))");
+        assert_eq!(body("go.f()"), "(block => (method go f))");
+        assert_eq!(body("go\nf()"), "(block go; => (call f))");
+        assert_eq!(body("x = go"), "(block => (= x go))");
     }
 
     #[test]

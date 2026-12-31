@@ -415,6 +415,10 @@ pub enum ExprKind {
     Closure(Closure),
     /// `vec[a, b, c]`: a new vector holding the elements.
     VecLit(Vec<ExprId>),
+    /// `go f(x)` or `go fn() { ... }`: starts a goroutine. The parser takes
+    /// any postfix expression; the type checker wants a call or a closure
+    /// without parameters.
+    Go(ExprId),
     /// `if cond { then } else <else>` where `else` is a `Block` or `If` expr.
     If(ExprId, Block, Option<ExprId>),
     /// `if let pat = scrutinee { then } else <else>`
