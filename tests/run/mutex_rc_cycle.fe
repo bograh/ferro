@@ -1,0 +1,34 @@
+// A value in a mutex can be changed to hold a handle to that same mutex:
+// an `Rc` cycle. Its memory is never freed, which is safe. A program that
+// uses a mutex ends without dropping what is left, so no leak is reported.
+type Node struct {
+    name: String
+    next: Option[Rc[Mutex[Node]]]
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        println("drop {}", self.name)
+    }
+}
+
+fn main() {
+    let a = Rc.new(Mutex.new(Node { name: "a", next: None }))
+    let to_a = a.clone()
+    a.lock(fn(n) { n.next = Some(to_a) })
+    println("{}", Rc.count(&a))
+    std.mem.drop(a)
+    println("a is still alive, and never dropped")
+
+    // Without the cycle, the node is dropped with its last handle.
+    let b = Rc.new(Mutex.new(Node { name: "b", next: None }))
+    std.mem.drop(b)
+    println("end")
+}
+
+// sanitize: thread
+// expect:
+// 2
+// a is still alive, and never dropped
+// drop b
+// end

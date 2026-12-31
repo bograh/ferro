@@ -1,0 +1,75 @@
+// A pool of workers takes jobs from one channel and counts what it did in
+// a shared `Mutex`. The boss collects results with `select`, and gives up
+// on a slow job after a timeout.
+type Job struct {
+    id: int
+    work_ms: int
+}
+
+fn worker(jobs: Receiver[Job], results: Sender[int], done: Rc[Mutex[Vec[int]]]) {
+    while let Some(job) = jobs.recv() {
+        std.time.sleep_ms(job.work_ms)
+        done.lock(fn(ids) { ids.push(job.id) })
+        results.send(job.id * job.id)
+    }
+}
+
+fn main() {
+    let (jobs_tx, jobs) = chan[Job](10)
+    let (results_tx, results) = chan[int](10)
+    let done: Rc[Mutex[Vec[int]]] = Rc.new(Mutex.new(Vec.new()))
+    var workers: Vec[Task[()]] = Vec.new()
+    for _ in 0..3 {
+        workers.push(go worker(jobs.clone(), results_tx.clone(), done.clone()))
+    }
+    std.mem.drop(jobs)
+    std.mem.drop(results_tx)
+
+    for id in 1..7 {
+        jobs_tx.send(Job { id: id, work_ms: 1 })
+    }
+    var sum = 0
+    var got = 0
+    let timeout = std.time.after_ms(10000)
+    while got < 6 {
+        select {
+            r = results.recv() => {
+                sum += r.unwrap()
+                got += 1
+            }
+            _ = timeout.recv() => {
+                println("timed out")
+                break
+            }
+        }
+    }
+    println("sum {}", sum)
+
+    // A job that takes too long: the boss stops waiting for it.
+    jobs_tx.send(Job { id: 10, work_ms: 300 })
+    let slow = std.time.after_ms(20)
+    let answer = select {
+        r = results.recv() => format("result {:?}", r)
+        _ = slow.recv() => "gave up"
+    }
+    println("{}", answer)
+
+    // Closing the jobs channel ends the workers, and then the results.
+    std.mem.drop(jobs_tx)
+    while let Some(t) = workers.pop() {
+        t.join()
+    }
+    println("late {:?} then {:?}", results.recv(), results.recv())
+    let ids = done.lock(fn(ids) {
+        ids.sort_by(fn(a, b) => a < b)
+        ids.clone()
+    })
+    println("{:?}", ids)
+}
+
+// sanitize: thread
+// expect:
+// sum 91
+// gave up
+// late Some(100) then None
+// [1, 2, 3, 4, 5, 6, 10]

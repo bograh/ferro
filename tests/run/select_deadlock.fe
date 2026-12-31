@@ -1,0 +1,29 @@
+// Every goroutine waits in a `select` that nothing can wake: the program
+// stops and says where each one waits. The goroutine holds a mutex while
+// it waits; nobody else wants it.
+fn main() {
+    let (tx, rx) = chan[int](0)
+    let (tx2, rx2) = chan[String](0)
+    let rx3 = rx2.clone()
+    let t = go fn() -> int {
+        let m = Mutex.new(0)
+        m.lock(fn(n) {
+            select {
+                v = rx3.recv() => println("{:?}", v)
+            }
+            *n
+        })
+    }
+    std.time.sleep_ms(10)
+    select {
+        v = rx.recv() => println("{:?}", v)
+        s = rx2.recv() => println("{:?}", s)
+    }
+    println("{:?} {:?} {}", tx, tx2, t.join())
+}
+
+// sanitize: thread
+// expect-exit: 101
+// expect-stderr: deadlock: every goroutine is waiting
+// expect-stderr:   goroutine 0 (main)  select at select_deadlock.fe:18:5
+// expect-stderr:   goroutine 1         select at select_deadlock.fe:11:13

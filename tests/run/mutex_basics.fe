@@ -1,0 +1,126 @@
+// `Mutex[T]`: made, locked, emptied and printed; behind an `Rc`, in a
+// struct, a vector and generic code; shared by goroutines that wait for
+// each other.
+type Noisy struct {
+    name: String
+}
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("drop {}", self.name)
+    }
+}
+
+type Account struct {
+    owner: String
+    balance: Mutex[int]
+}
+
+fn add_all[T](m: &Mutex[Vec[T]], items: Vec[T]) -> int {
+    m.lock(fn(v) {
+        var items = items
+        while let Some(x) = items.pop() {
+            v.push(x)
+        }
+        v.len()
+    })
+}
+
+fn main() {
+    // The value goes in, is changed, and comes out.
+    let m = Mutex.new(vec["a"])
+    let extra = "b"
+    let n = m.lock(fn(v) {
+        v.push(extra)  // a closure written here may move what it captured
+        v.len()
+    })
+    println("{} {:?}", n, m)
+    println("{:?}", Mutex.into_inner(m))
+
+    // What `lock` returns is what the function returns.
+    let total = Mutex.new(10)
+    let text = total.lock(fn(t) -> String {
+        *t *= 2
+        format("now {}", *t)
+    })
+    println("{}", text)
+    let doubled = total.lock(fn(t) => *t * 2)
+    println("{} {}", doubled, Mutex.into_inner(total))
+
+    // In a struct, and with a type written out.
+    let acct = Account { owner: "ada", balance: Mutex[int].new(5) }
+    acct.balance.lock(fn(b) { *b -= 2 })
+    println("{} {}", acct.owner, acct.balance.lock(fn(b) => *b))
+    println("{:?}", acct)
+
+    // Generic code, and a vector of mutexes.
+    let words: Mutex[Vec[String]] = Mutex.new(Vec.new())
+    println("{}", add_all(&words, vec["x", "y"]))
+    var ms: Vec[Mutex[u8]] = Vec.new()
+    for i in 0..3 {
+        ms.push(Mutex.new(i.as_u8()))
+    }
+    for mu in &ms {
+        mu.lock(fn(x) { *x += 10 })
+    }
+    println("{}", ms[2].lock(fn(x) => *x))
+
+    // Values in a mutex are dropped with it, and when they are replaced.
+    let noisy = Mutex.new(Noisy { name: "first" })
+    noisy.lock(fn(x) { *x = Noisy { name: "second" } })
+    std.mem.drop(noisy)
+    println("dropped")
+
+    // Shared through an `Rc` by goroutines: one at a time changes it.
+    let hits = Rc.new(Mutex.new(0))
+    var tasks: Vec[Task[()]] = Vec.new()
+    for _ in 0..8 {
+        let hits = hits.clone()
+        tasks.push(go fn() {
+            for i in 0..200 {
+                hits.lock(fn(n) { *n += 1 })
+                if i % 50 == 0 {
+                    std.time.sleep_ms(1)
+                }
+            }
+        })
+    }
+    while let Some(t) = tasks.pop() {
+        t.join()
+    }
+    println("{}", hits.lock(fn(n) => *n))
+
+    // One goroutine holds it while it sleeps; the other waits.
+    let log = Rc.new(Mutex.new(vec["start"]))
+    let held = log.clone()
+    let (locked_tx, locked) = chan[()](1)
+    let t = go fn() {
+        held.lock(fn(v) {
+            locked_tx.send(())
+            std.time.sleep_ms(30)
+            v.push("held")
+        })
+    }
+    locked.recv()
+    log.lock(fn(v) { v.push("waited") })
+    t.join()
+    println("{:?}", log.lock(fn(v) => v.clone()))
+    println("{:?}", log)
+}
+
+// sanitize: thread
+// expect:
+// 2 Mutex[Vec[String]]
+// ["a", "b"]
+// now 20
+// 40 20
+// ada 3
+// Account { owner: "ada", balance: Mutex[int] }
+// 2
+// 12
+// drop first
+// drop second
+// dropped
+// 1600
+// ["start", "held", "waited"]
+// Mutex[Vec[String]]
