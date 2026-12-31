@@ -779,12 +779,12 @@ impl FnGen<'_> {
                 let (ok, err) = (BuiltinEnum::OK, BuiltinEnum::ERR);
                 let unwrap = box_inner_fn(self.m, arg_ty);
                 format!(
-                    "if (*ferro_rc_count({a}) == 1) {dest} = (({result}){{ .tag = {ok}, .u.v{ok} = {{ {unwrap}({a}) }} }}); \
+                    "if (ferro_rc_take_unique({a})) {dest} = (({result}){{ .tag = {ok}, .u.v{ok} = {{ {unwrap}({a}) }} }}); \
                      else {dest} = (({result}){{ .tag = {err}, .u.v{err} = {{ {a} }} }});"
                 )
             }
             RcFn::PtrEq => format!("{dest} = {} == {};", data(a), data(&args[1])),
-            RcFn::Count => format!("{dest} = (int64_t)*ferro_rc_count({});", data(a)),
+            RcFn::Count => format!("{dest} = (int64_t)ferro_rc_load({});", data(a)),
         };
         let _ = writeln!(self.out, "    {line}");
     }

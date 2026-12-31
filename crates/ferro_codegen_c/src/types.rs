@@ -802,7 +802,7 @@ fn emit_clone_fn(m: &FirModule, ty: Ty, out: &mut String) {
         body.push(format!("{t} *r = ferro_alloc(sizeof({t}));"));
         body.push(format!("*r = {};", clone_value(m, "(**p)", inner)));
     } else if m.tcx.rc_inner(ty).is_some() {
-        body.push(format!("++*ferro_rc_count({});", heap_ptr(m, ty)));
+        body.push(format!("ferro_rc_inc({});", heap_ptr(m, ty)));
         body.push(format!("{name} r = *p;"));
     } else if let Some(elem) = m.tcx.vec_elem(ty) {
         let t = c_type(m, elem);
@@ -860,7 +860,7 @@ fn emit_drop_fn(m: &FirModule, ty: Ty, out: &mut String) {
         body.push(format!("ferro_free({});", heap_ptr(m, ty)));
     } else if let Some(inner) = m.tcx.rc_inner(ty) {
         let data = heap_ptr(m, ty);
-        body.push(format!("if (--*ferro_rc_count({data}) > 0) return;"));
+        body.push(format!("if (!ferro_rc_dec_is_last({data})) return;"));
         body.extend(drop_contents(inner));
         body.push(format!("ferro_rc_free({data});"));
     } else if let Some(elem) = m.tcx.vec_elem(ty) {

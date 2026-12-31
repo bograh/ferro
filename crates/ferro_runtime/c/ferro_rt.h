@@ -42,17 +42,46 @@ void ferro_free(void *p);
 /* ----- Rc ---------------------------------------------------------------------
  * A handle points at the shared value itself. The number of handles is in
  * a header just before the value, in the same allocation; its size keeps
- * the alignment that malloc gives. The count isn't atomic: a program has
- * one thread. It can't overflow, since every handle takes up memory. */
+ * the alignment that malloc gives. It can't overflow, since every handle
+ * takes up memory.
+ *
+ * The count is read and written only by the four functions below, in the
+ * runtime and in generated C. Today they are plain code: a program has one
+ * thread. A program with goroutines will make them atomic, with these
+ * orderings:
+ *   ferro_rc_inc          atomic add, relaxed
+ *   ferro_rc_dec_is_last  atomic subtract, release; the last one also
+ *                         takes an acquire fence before the value is dropped
+ *   ferro_rc_take_unique  compare and swap from 1 to 0, acquire
+ *   ferro_rc_load         atomic load, acquire */
 enum { FERRO_RC_HEADER = 16 };
 
 /* Memory for a value of `size` bytes, with one handle. */
 void *ferro_rc_alloc(size_t size);
 /* Frees the memory of `value`, which must have been moved out or dropped. */
 void ferro_rc_free(void *value);
-/* Where the number of handles to `value` is. */
-static inline uint64_t *ferro_rc_count(void *value) {
+/* Where the number of handles to `value` is. Only the functions below and
+ * ferro_rc_alloc, before the value is shared, use it. */
+static inline uint64_t *ferro_rc_count(const void *value) {
     return (uint64_t *)(void *)((char *)value - FERRO_RC_HEADER);
+}
+/* A new handle to `value`: clone. */
+static inline void ferro_rc_inc(const void *value) { ++*ferro_rc_count(value); }
+/* Drops one handle to `value`. True if it was the last one, so the caller
+ * drops the value and frees it. */
+static inline bool ferro_rc_dec_is_last(const void *value) {
+    return --*ferro_rc_count(value) == 0;
+}
+/* The number of handles to `value`: Rc.count. */
+static inline uint64_t ferro_rc_load(const void *value) { return *ferro_rc_count(value); }
+/* True if `value` has one handle, which the caller now owns alone: the
+ * count is set to 0 and the caller moves the value out and frees it.
+ * False, with nothing changed, if there are more: Rc.try_unwrap. */
+static inline bool ferro_rc_take_unique(const void *value) {
+    uint64_t *count = ferro_rc_count(value);
+    if (*count != 1) return false;
+    *count = 0;
+    return true;
 }
 void ferro_write_str(FILE *f, const char *s, size_t len);
 void ferro_write_i64(FILE *f, int64_t v);
