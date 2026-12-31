@@ -60,7 +60,7 @@ Four programs written the same way in Ferro and Go, each run with one thread per
 
 <ConcurrencyTable show="setup" />
 
-Before v0.4's scheduler gave each thread its own queue of goroutines, the same machine took 3.4 seconds for the pipeline, and the word count was 4.7 times slower than Go. To run these yourself, you need Go and Python 3:
+Before v0.4's scheduler gave each thread its own queue of goroutines, the same machine took 3.5 seconds for the pipeline, 3.5 times as long as Go, and the word count took 3.0 times as long as Go's. To run these yourself, you need Go and Python 3:
 
 ```console
 $ python3 bench/compare/concurrency.py
