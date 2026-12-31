@@ -159,6 +159,8 @@ fn callee_ops(tcx: &TyCtx, f: &FirFn, callee: &Callee, args: &[Operand]) -> Vec<
         // What `std.mem` does to the value moves it. The functions of `Rc`
         // move the value or leave it alone; dropping a handle is a
         // statement like any other drop.
+        // A channel drops the values left in it, as a dropped handle
+        // says.
         // A function value is called like one of the program, which does its
         // operations itself.
         Callee::Fn(..)
@@ -172,6 +174,8 @@ fn callee_ops(tcx: &TyCtx, f: &FirFn, callee: &Callee, args: &[Operand]) -> Vec<
         | Callee::MemTake
         | Callee::String(_)
         | Callee::Rc(_)
+        | Callee::ChanNew
+        | Callee::Chan(..)
         | Callee::ReadLine
         | Callee::ReadFile => vec![],
     }

@@ -86,6 +86,9 @@ pub enum Builtin {
     /// `read_file(path: &String) -> Result[String, String]`: the whole
     /// file, or an error message.
     ReadFile,
+    /// `chan[T](capacity) -> (Sender[T], Receiver[T])`: a new channel.
+    /// Panics if `capacity` is negative.
+    Chan,
 }
 
 impl Builtin {
@@ -98,7 +101,7 @@ impl Builtin {
             | Builtin::Panic
             | Builtin::AssertEq => ArgUse::Borrowed,
             Builtin::ReadLine => ArgUse::None,
-            Builtin::ReadFile | Builtin::Assert => ArgUse::Params,
+            Builtin::ReadFile | Builtin::Assert | Builtin::Chan => ArgUse::Params,
         }
     }
 }
@@ -203,6 +206,9 @@ pub enum MethodRes {
     BoxInner,
     /// `Rc.new(x)`, `Rc.count(&r)` and the other functions of `Rc`.
     Rc(RcFn),
+    /// `tx.send(v)` or `rx.recv()`. The receiver is borrowed (through any
+    /// references and boxes).
+    Chan(ChanMethod),
     /// `std.mem.swap(a, b)`: exchanges the values behind two `&mut T`.
     MemSwap,
     /// `std.mem.replace(dest, v)`: stores `v` behind the `&mut T` `dest`
@@ -261,7 +267,9 @@ impl MethodRes {
             MethodRes::Op(op, _) => Some(op.receiver()),
             MethodRes::String(m) => Some(m.receiver()),
             MethodRes::Vec(m) => Some(m.receiver()),
-            MethodRes::Clone | MethodRes::IsVariant(_) => Some(ReceiverKind::Ref),
+            MethodRes::Clone | MethodRes::IsVariant(_) | MethodRes::Chan(_) => {
+                Some(ReceiverKind::Ref)
+            }
             // Its field is only borrowed.
             MethodRes::Field { mutable: false, .. } => Some(ReceiverKind::Ref),
             MethodRes::Field { mutable: true, .. } => Some(ReceiverKind::RefMut),
@@ -298,6 +306,7 @@ impl MethodRes {
             | MethodRes::Vec(_)
             | MethodRes::EnumFn(_)
             | MethodRes::VecFn(_)
+            | MethodRes::Chan(_)
             | MethodRes::Field { .. } => ArgUse::Params,
             MethodRes::BoxNew | MethodRes::BoxInner | MethodRes::UnwrapOr | MethodRes::MemDrop => {
                 ArgUse::Owned
@@ -310,6 +319,43 @@ impl MethodRes {
             | MethodRes::IsVariant(_)
             | MethodRes::Unwrap
             | MethodRes::VariantToOption(_) => ArgUse::None,
+        }
+    }
+}
+
+/// The methods of `Sender[T]` and `Receiver[T]`. Both borrow the handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChanMethod {
+    /// `tx.send(v: T) -> Result[(), T]`: waits for room and moves `v` into
+    /// the channel, or gives it back in an `Err` if every receiver is gone.
+    Send,
+    /// `rx.recv() -> Option[T]`: waits for a value, or `None` once every
+    /// sender is gone and the channel is empty.
+    Recv,
+}
+
+impl ChanMethod {
+    pub fn name(self) -> &'static str {
+        match self {
+            ChanMethod::Send => "send",
+            ChanMethod::Recv => "recv",
+        }
+    }
+
+    /// The method `name` of a handle of the end `end`.
+    pub fn named(end: crate::ChanEnd, name: &str) -> Option<ChanMethod> {
+        match (end, name) {
+            (crate::ChanEnd::Sender, "send") => Some(ChanMethod::Send),
+            (crate::ChanEnd::Receiver, "recv") => Some(ChanMethod::Recv),
+            _ => None,
+        }
+    }
+
+    /// How the source shows the call, for the deadlock report: `send(..)`.
+    pub fn shown(self) -> &'static str {
+        match self {
+            ChanMethod::Send => "send(..)",
+            ChanMethod::Recv => "recv()",
         }
     }
 }

@@ -186,6 +186,9 @@ impl Checker<'_> {
         if self.t.tcx.vec_elem(self_ty).is_some() {
             return self.vec_method(e, recv, self_ty, name, args, expected);
         }
+        if self.t.tcx.chan_of(self_ty).is_some() {
+            return self.chan_method(e, self_ty, name, args);
+        }
         self.check_args_only(args);
         let msg = format!(
             "no method named `{method}` found for type `{}`",

@@ -9,7 +9,7 @@ use ferro_syntax::ast::*;
 
 use crate::check::Checker;
 use crate::expr::PlaceMut;
-use crate::{BuiltinEnum, EnumFn, StringMethod, Ty, TyKind, VecFn, VecMethod};
+use crate::{BuiltinEnum, ChanMethod, EnumFn, StringMethod, Ty, TyKind, VecFn, VecMethod};
 
 /// The built-in types, by name, as candidates for a misspelt type. `Rc`
 /// is so short that it would be suggested for too many names.
@@ -19,7 +19,7 @@ const BUILTIN_TYPES: [&str; 19] = [
 ];
 
 /// The functions every program can call.
-const BUILTIN_FNS: [&str; 9] = [
+const BUILTIN_FNS: [&str; 10] = [
     "print",
     "println",
     "eprintln",
@@ -29,6 +29,7 @@ const BUILTIN_FNS: [&str; 9] = [
     "assert_eq",
     "read_line",
     "read_file",
+    "chan",
 ];
 
 /// The number of single-character insertions, deletions and
@@ -171,6 +172,12 @@ impl Checker<'_> {
                 _ if methods.contains(&name) => Some(0),
                 _ if EnumFn::named(which, name).is_some() => Some(1),
                 _ => None,
+            };
+        }
+        if let Some((end, _)) = self.t.tcx.chan_of(ty) {
+            return match ChanMethod::named(end, name)? {
+                ChanMethod::Send => Some(1),
+                ChanMethod::Recv => Some(0),
             };
         }
         let id = self.usable_method_of(ty, sym)?;

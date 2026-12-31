@@ -531,6 +531,7 @@ impl Checker<'_> {
                 | TyKind::Box(_)
                 | TyKind::Vec(_)
                 | TyKind::Rc(_)
+                | TyKind::Chan(..)
                 | TyKind::Env(_) => {}
             }
             // The contents of a box, an `Rc` or a reference are the place for

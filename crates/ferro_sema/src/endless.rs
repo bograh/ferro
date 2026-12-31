@@ -320,6 +320,7 @@ impl TyCtx {
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
             | TyKind::Rc(_)
+            | TyKind::Chan(..)
             | TyKind::Dyn(_)
             | TyKind::Never
             | TyKind::Error => vec![],

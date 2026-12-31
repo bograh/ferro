@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use ferro_diag::Span;
 pub use ferro_sema::{
-    AdtDef, EnumFn, FloatTy, FmtPiece, IntTy, ParamId, RcFn, StringMethod, TraitId, Ty, TyCtx,
-    TyKind, VecFn, VecMethod,
+    AdtDef, ChanEnd, ChanMethod, EnumFn, FloatTy, FmtPiece, IntTy, ParamId, RcFn, StringMethod,
+    TraitId, Ty, TyCtx, TyKind, VecFn, VecMethod,
 };
 pub use ferro_sema::{Bound, Op};
 pub use ferro_syntax::ast::PackageId;
@@ -323,6 +323,15 @@ pub enum Callee {
     /// A function of `Rc`. `new` and `try_unwrap` take their argument by
     /// value; `ptr_eq` and `count` take `&Rc[T]`s.
     Rc(RcFn),
+    /// `chan[T](capacity)`: a new channel, as a `(Sender[T], Receiver[T])`.
+    /// The argument is the capacity, an `int`; a negative one panics at
+    /// the call's location.
+    ChanNew,
+    /// `tx.send(v)` or `rx.recv()`. The first argument is the handle, a
+    /// `&Sender[T]` or `&Receiver[T]`; `send` takes the value after it.
+    /// Both may wait. The span is that of the handle in the source, which
+    /// the deadlock report shows with the call: `rx.recv()`.
+    Chan(ChanMethod, Span),
     /// `read_line()`: the next line of standard input as an
     /// `Option[String]`, without its line ending; `None` at the end of the
     /// input.
@@ -351,6 +360,8 @@ impl Callee {
             | Callee::Vec(_)
             | Callee::VecFn(_)
             | Callee::Rc(_)
+            | Callee::ChanNew
+            | Callee::Chan(..)
             | Callee::ReadLine
             | Callee::ReadFile => None,
         }
@@ -373,6 +384,8 @@ impl Callee {
             | Callee::Vec(_)
             | Callee::VecFn(_)
             | Callee::Rc(_)
+            | Callee::ChanNew
+            | Callee::Chan(..)
             | Callee::ReadLine
             | Callee::ReadFile => &mut [],
         }
@@ -579,6 +592,12 @@ pub struct DynSig {
 }
 
 impl FirModule {
+    /// Whether the program needs the scheduler of the runtime: whether it
+    /// has channels. Its `main` then runs as a goroutine.
+    pub fn uses_scheduler(&self) -> bool {
+        self.tcx.has_chan()
+    }
+
     /// The function of the program that defines `op` for `ty`, if one
     /// does. Everything that generates code for an operation asks this.
     pub fn user_op(&self, op: Op, ty: Ty) -> Option<&FirFn> {

@@ -459,6 +459,7 @@ impl Checker<'_> {
                 _ => false,
             },
             TyKind::Rc(_) => matches!(b, TyKind::Rc(_)),
+            TyKind::Chan(a, _) => matches!(b, TyKind::Chan(b, _) if a == b),
             TyKind::Adt(_) => {
                 matches!(b, TyKind::Adt(_)) && self.decl_of(declared) == self.decl_of(found)
             }
