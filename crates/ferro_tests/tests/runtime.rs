@@ -133,7 +133,10 @@ fn glob_matches_stars() {
     assert!(glob("a*c", "abbbc"));
     assert!(glob("a*", "a"));
     assert!(glob("*", ""));
-    assert!(glob("panic in goroutine * at x", "panic in goroutine 12 at x"));
+    assert!(glob(
+        "panic in goroutine * at x",
+        "panic in goroutine 12 at x"
+    ));
     assert!(!glob("a*c", "abcd"));
     assert!(!glob("abc", "abcd"));
     assert!(!glob("a*b*c", "acb"));
@@ -162,7 +165,10 @@ fn check_whole_lines(stdout: &str) -> Result<(), String> {
         }
         let want = next.entry(words[1]).or_insert(0);
         if n != *want {
-            return Err(format!("goroutine {} skipped from line {want} to {n}", words[1]));
+            return Err(format!(
+                "goroutine {} skipped from line {want} to {n}",
+                words[1]
+            ));
         }
         *want += 1;
     }
@@ -429,8 +435,14 @@ fn scheduler_is_iso_c11() {
     let files = [
         (ferro_runtime::HEADER_NAME, ferro_runtime::HEADER),
         (ferro_runtime::SOURCE_NAME, ferro_runtime::SOURCE),
-        (ferro_runtime::SCHED_HEADER_NAME, ferro_runtime::SCHED_HEADER),
-        (ferro_runtime::SCHED_SOURCE_NAME, ferro_runtime::SCHED_SOURCE),
+        (
+            ferro_runtime::SCHED_HEADER_NAME,
+            ferro_runtime::SCHED_HEADER,
+        ),
+        (
+            ferro_runtime::SCHED_SOURCE_NAME,
+            ferro_runtime::SCHED_SOURCE,
+        ),
     ];
     for (name, text) in files {
         std::fs::write(dir.join(name), text).unwrap();
@@ -438,7 +450,12 @@ fn scheduler_is_iso_c11() {
     let mut failures = vec![];
     for name in [ferro_runtime::SOURCE_NAME, ferro_runtime::SCHED_SOURCE_NAME] {
         let output = Command::new(&cc)
-            .args(["-std=c11", "-pedantic-errors", "-fsyntax-only", "-DFERRO_SCHED=1"])
+            .args([
+                "-std=c11",
+                "-pedantic-errors",
+                "-fsyntax-only",
+                "-DFERRO_SCHED=1",
+            ])
             .arg(dir.join(name))
             .output()
             .unwrap();

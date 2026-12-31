@@ -29,7 +29,9 @@ mod tests {
 
     #[test]
     fn the_marker_must_be_a_line_of_its_own() {
-        assert!(uses_scheduler("#define FERRO_SCHED 1\n#include \"ferro_rt.h\"\n"));
+        assert!(uses_scheduler(
+            "#define FERRO_SCHED 1\n#include \"ferro_rt.h\"\n"
+        ));
         assert!(uses_scheduler("int x;\r\n#define FERRO_SCHED 1\r\n"));
         assert!(!uses_scheduler("// #define FERRO_SCHED 1\n"));
         assert!(!uses_scheduler("#define FERRO_SCHED 10\n"));

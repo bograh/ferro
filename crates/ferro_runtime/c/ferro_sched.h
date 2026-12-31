@@ -18,7 +18,8 @@
  *         int main(void) { return ferro_sched_main(ferro_main); }
  *
  *   - Every function starts with `FERRO_STACK_CHECK(loc)`, or
- *     `FERRO_STACK_CHECK_FRAME(size, loc)` when its locals may be large.
+ *     `FERRO_STACK_CHECK_FRAME(size, loc)` when its locals may be large;
+ *     all but C's `main`, which runs on the thread's own stack.
  *
  *   - Every blocking call takes `what` and `loc`: what the source says,
  *     such as "rx.recv()", and its position, "main.fe:12:9". The deadlock
@@ -34,7 +35,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* ----- sanitizers -------------------------------------------------------- */
+/* ----- sanitizers --------------------------------------------------------- */
 
 #if defined(__SANITIZE_ADDRESS__)
 #define FERRO_ASAN 1
@@ -61,7 +62,7 @@
 #define FERRO_TSAN 0
 #endif
 
-/* ----- atomics ------------------------------------------------------------
+/* ----- atomics ---------------------------------------------------------------
  * On 64-bit words. gcc and clang use their built-ins; tcc uses a few lines
  * of assembly, which on x86-64 give the same orderings: every `lock`
  * instruction is a full barrier, and plain loads and stores already have
@@ -161,7 +162,7 @@ static inline bool ferro_threads_started(void) {
     return ferro_atomic_load_relaxed(&ferro_threads_started_flag) != 0;
 }
 
-/* ----- stacks -------------------------------------------------------------
+/* ----- stacks ----------------------------------------------------------------
  * Each goroutine, `main` included, runs on a slot of FERRO_STACK_SIZE
  * bytes, aligned to its size. Only the pages it touches take memory. The
  * goroutine's record is at the top of the slot and its stack grows down
@@ -220,7 +221,7 @@ int64_t ferro_goroutine_id(void);
  * thread for good. */
 void ferro_sched_panic_claim(void);
 
-/* ----- goroutines and tasks -------------------------------------------- */
+/* ----- goroutines and tasks ----------------------------------------------- */
 
 typedef struct ferro_task ferro_task;
 
@@ -238,7 +239,7 @@ void ferro_task_join(ferro_task *t, void *out, const char *what, const char *loc
 /* Drops the handle without joining. The goroutine goes on alone. */
 void ferro_task_release(ferro_task *t);
 
-/* ----- channels -----------------------------------------------------------
+/* ----- channels --------------------------------------------------------------
  * A channel of values of `elem_size` bytes, which are copied in and out
  * with memcpy. Handles are counted: senders and receivers separately. When
  * the last sender is released, receivers get what is left and then
@@ -278,7 +279,7 @@ typedef struct ferro_select_arm {
 int ferro_select(ferro_select_arm *arms, int n, bool has_default, const char *what,
                  const char *loc);
 
-/* ----- mutexes ------------------------------------------------------------
+/* ----- mutexes ---------------------------------------------------------------
  * A mutex of goroutines: one that waits lets others run. Held by a
  * goroutine, not a thread. Zero-initialized memory is an unlocked mutex.
  * The fields are the runtime's. */
@@ -297,7 +298,7 @@ void ferro_mutex_lock(ferro_mutex *m, const char *what, const char *loc);
  * gets it next. */
 void ferro_mutex_unlock(ferro_mutex *m);
 
-/* ----- time ---------------------------------------------------------------- */
+/* ----- time --------------------------------------------------------------- */
 
 /* Waits `ms` milliseconds while other goroutines run. */
 void ferro_sleep_ms(int64_t ms);
@@ -307,7 +308,7 @@ ferro_chan *ferro_after_ms(int64_t ms);
 /* Milliseconds on a clock that never goes back. */
 int64_t ferro_now_ms(void);
 
-/* ----- blocking calls ------------------------------------------------------
+/* ----- blocking calls --------------------------------------------------------
  * Around a call that may block the thread, such as reading stdin: the
  * thread hands its share of the goroutines to another thread until the
  * call returns. No other runtime function may be called in between. */

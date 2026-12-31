@@ -48,7 +48,7 @@ void __tsan_switch_to_fiber(void *fiber, unsigned flags);
 
 uint64_t ferro_threads_started_flag;
 
-/* ----- the switch ----------------------------------------------------------
+/* ----- the switch ------------------------------------------------------------
  * `ferro_ctx_switch(&save, to)` pushes the registers the C calling
  * convention says a function keeps (rbx, rbp, r12 to r15, and the control
  * words of SSE and x87), stores the stack pointer in `save`, loads `to`
@@ -91,7 +91,7 @@ __asm__(".pushsection .text\n"
  * (0x1F80) and x87 (0x037F). */
 #define INITIAL_CONTROL_WORDS ((uint64_t)0x1F80 | ((uint64_t)0x037F << 32))
 
-/* ----- small things ---------------------------------------------------------- */
+/* ----- small things ------------------------------------------------------- */
 
 static void cpu_relax(void) { __asm__ volatile("pause" : : : "memory"); }
 
@@ -124,7 +124,7 @@ static _Noreturn void fatal(const char *msg) {
     _Exit(101);
 }
 
-/* ----- goroutines -------------------------------------------------------- */
+/* ----- goroutines --------------------------------------------------------- */
 
 typedef struct worker worker;
 typedef struct ferro_g ferro_g;
@@ -216,7 +216,7 @@ static struct {
 static uint64_t ending;
 static uint64_t next_id = 1;
 
-/* ----- stack slots ------------------------------------------------------------
+/* ----- stack slots -----------------------------------------------------------
  * Areas of AREA_SLOTS slots are reserved without access, and made readable
  * and writable CHUNK_SLOTS slots at a time as they are first used. Slots
  * that are free again wait in a pool. A slot keeps the top KEEP_BYTES of
@@ -425,7 +425,7 @@ static _Noreturn void lose(void) {
     for (;;) pause();
 }
 
-/* ----- the run queue ------------------------------------------------------
+/* ----- the run queue ---------------------------------------------------------
  * All of these need S.lock. */
 
 /* Whether an idle worker should be woken for new work. Not if one is
@@ -504,7 +504,7 @@ static void steal_stale(void) {
     }
 }
 
-/* ----- timers ---------------------------------------------------------------
+/* ----- timers ----------------------------------------------------------------
  * One heap, ordered by time and then by when they were added. A timer
  * wakes a goroutine (`sleep_ms`) or sends on a channel (`after_ms`). */
 
@@ -823,7 +823,7 @@ static int threads_from_env(void) {
     return n < 1 ? 1 : n > 1024 ? 1024 : (int)n;
 }
 
-/* ----- goroutines ----------------------------------------------------------- */
+/* ----- goroutines --------------------------------------------------------- */
 
 /* A goroutine on a fresh stack, not yet queued. */
 static ferro_g *g_new(const char *loc) {
@@ -873,7 +873,7 @@ int64_t ferro_goroutine_id(void) {
     return in_slot(sp) ? slot_g(sp)->id : -1;
 }
 
-/* ----- tasks ------------------------------------------------------------------ */
+/* ----- tasks -------------------------------------------------------------- */
 
 struct ferro_task {
     uint64_t refs; /* the handle and the goroutine */
@@ -965,7 +965,7 @@ static void g_entry(void) {
     fatal("a goroutine ran after it ended");
 }
 
-/* ----- waiting in queues ------------------------------------------------------- */
+/* ----- waiting in queues -------------------------------------------------- */
 
 /* A `select` that waits on several channels. The first to claim it wins. */
 typedef struct select_state {
@@ -1028,7 +1028,7 @@ static bool claim(waiter *w) {
     return w->sel == NULL || ferro_atomic_cas_acquire(&w->sel->done, 0, 1);
 }
 
-/* ----- channels ---------------------------------------------------------------- */
+/* ----- channels ----------------------------------------------------------- */
 
 struct ferro_chan {
     uint64_t lock;
@@ -1254,7 +1254,7 @@ void ferro_chan_release_sender(ferro_chan *c) { chan_release_sender(c, cur_g()->
 
 void ferro_chan_release_receiver(ferro_chan *c) { chan_release_receiver(c, cur_g()->worker); }
 
-/* ----- select --------------------------------------------------------------------- */
+/* ----- select ------------------------------------------------------------- */
 
 static void lock_all(uint64_t **locks, int n) {
     for (int i = 0; i < n; i++) spin_lock(locks[i]);
@@ -1349,7 +1349,7 @@ int ferro_select(ferro_select_arm *arms, int n, bool has_default, const char *wh
     return fired;
 }
 
-/* ----- mutexes ------------------------------------------------------------------------ */
+/* ----- mutexes ------------------------------------------------------------ */
 
 void ferro_mutex_init(ferro_mutex *m) { memset(m, 0, sizeof *m); }
 
@@ -1391,7 +1391,7 @@ void ferro_mutex_unlock(ferro_mutex *m) {
     if (next != NULL) ready(next, g->worker);
 }
 
-/* ----- time ------------------------------------------------------------------------------ */
+/* ----- time --------------------------------------------------------------- */
 
 int64_t ferro_now_ms(void) { return now_ns() / 1000000; }
 
@@ -1425,7 +1425,7 @@ ferro_chan *ferro_after_ms(int64_t ms) {
     return c;
 }
 
-/* ----- blocking calls ------------------------------------------------------------------- */
+/* ----- blocking calls ----------------------------------------------------- */
 
 void ferro_block_enter(void) {
     worker *w = cur_g()->worker;
@@ -1468,7 +1468,7 @@ void ferro_block_exit(void) {
     wake_worker(wake);
 }
 
-/* ----- ending ---------------------------------------------------------------------------- */
+/* ----- ending ------------------------------------------------------------- */
 
 /* Whether this is the first thing to end the program. */
 static bool claim_ending(void) { return ferro_atomic_cas_acquire(&ending, 0, 1); }
@@ -1558,7 +1558,7 @@ static _Noreturn void report_deadlock(void) {
     _Exit(101);
 }
 
-/* ----- starting -------------------------------------------------------------------------- */
+/* ----- starting ----------------------------------------------------------- */
 
 int ferro_sched_main(void (*main_fn)(void)) {
     pthread_condattr_t a;
