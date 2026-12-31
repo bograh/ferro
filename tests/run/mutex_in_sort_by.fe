@@ -1,0 +1,25 @@
+// A generated helper that runs code of the program while a mutex is
+// held. The function of `sort_by` runs while the vector being sorted is
+// half moved. It locks the mutex that holds that vector. That code
+// locks the mutex again, which this goroutine holds: a panic, not a race.
+type Probe struct {
+    home: Rc[Mutex[Vec[Probe]]]
+}
+
+fn main() {
+    let home: Rc[Mutex[Vec[Probe]]] = Rc.new(Mutex.new(Vec.new()))
+    home.lock(fn(v) {
+        v.push(Probe { home: home.clone() })
+        v.push(Probe { home: home.clone() })
+    })
+    println("{} probes", home.lock(fn(v) => v.len()))
+    home.lock(fn(v) {
+        v.sort_by(fn(a, b) => home.lock(fn(w) => w.len()) > 1)
+    })
+    println("never")
+}
+
+// expect:
+// 2 probes
+// expect-exit: 101
+// expect-stderr: panic at mutex_in_sort_by.fe:17:31: mutex already locked by this goroutine
