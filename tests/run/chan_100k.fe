@@ -1,0 +1,50 @@
+// A hundred thousand goroutines that each send one value and end. Nobody
+// joins them: `main` receives every value, and the channel closes when
+// the last of them is gone.
+
+fn main() {
+    let (tx, rx) = chan[int](0)
+    for i in 0..100000 {
+        let tx = tx.clone()
+        go fn() {
+            let _ = tx.send(i)
+        }
+    }
+    std.mem.drop(tx)
+    var count = 0
+    var sum = 0
+    var seen: Vec[bool] = Vec.new()
+    for _ in 0..100000 {
+        seen.push(false)
+    }
+    var twice = 0
+    while let Some(i) = rx.recv() {
+        count += 1
+        sum += i
+        if seen[i] {
+            twice += 1
+        }
+        seen[i] = true
+    }
+    println("{} values, sum {}, {} twice", count, sum, twice)
+
+    // The same through a buffered channel, with each goroutine's value
+    // built where it runs.
+    let (tx, rx) = chan[String](64)
+    for i in 0..100000 {
+        go fn(tx: Sender[String], i: int) {
+            let _ = tx.send(format("{}", i % 10))
+        }(tx.clone(), i)
+    }
+    std.mem.drop(tx)
+    var digits = 0
+    while let Some(s) = rx.recv() {
+        digits += s.len()
+    }
+    println("{} digits", digits)
+}
+
+// sanitize: thread
+// expect:
+// 100000 values, sum 4999950000, 0 twice
+// 100000 digits

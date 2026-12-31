@@ -1,0 +1,91 @@
+// Channels that carry tasks. Joiners on several goroutines share one
+// channel of tasks, a task can give back another task, and a task that
+// is never joined, dropped with what is left in a channel, lets its
+// goroutine go on alone.
+
+fn slow_square(n: int) -> int {
+    std.time.sleep_ms(n % 3)
+    n * n
+}
+
+fn joiner(tasks: Receiver[Task[int]]) -> (int, int) {
+    var count = 0
+    var sum = 0
+    while let Some(t) = tasks.recv() {
+        sum += t.join()
+        count += 1
+    }
+    (count, sum)
+}
+
+// Starts a goroutine that waits for a value, and gives back its task.
+fn later(rx: Receiver[int]) -> Task[int] {
+    go fn() -> int { rx.recv().unwrap_or(0) * 2 }
+}
+
+fn main() {
+    // Four joiners take tasks from one channel. Each task is joined once.
+    let (tx, rx) = chan[Task[int]](2)
+    var joiners: Vec[Task[(int, int)]] = Vec.new()
+    for _ in 0..4 {
+        joiners.push(go joiner(rx.clone()))
+    }
+    std.mem.drop(rx)
+    for i in 1..201 {
+        let _ = tx.send(go slow_square(i))
+    }
+    std.mem.drop(tx)
+    var count = 0
+    var sum = 0
+    while let Some(j) = joiners.pop() {
+        let (c, s) = j.join()
+        count += c
+        sum += s
+    }
+    println("{} joined, sum {}", count, sum)
+
+    // A task whose result is a task: the inner goroutine waits for a
+    // value that `main` sends after the outer one has ended.
+    let (vtx, vrx) = chan[int](0)
+    let outer = go later(vrx)
+    let inner = outer.join()
+    let _ = vtx.send(21)
+    println("{}", inner.join())
+
+    // Tasks left in a channel are dropped with it; their goroutines go on
+    // and still send what they report.
+    let (report, reports) = chan[int](0)
+    let (tx, rx) = chan[Task[()]](3)
+    for i in 0..3 {
+        let report = report.clone()
+        let _ = tx.send(go fn() {
+            let _ = report.send(i)
+        })
+    }
+    std.mem.drop(report)
+    std.mem.drop(tx)
+    std.mem.drop(rx)
+    var got: Vec[int] = Vec.new()
+    while let Some(i) = reports.recv() {
+        got.push(i)
+    }
+    got.sort_by(fn(a, b) => a < b)
+    println("{:?}", got)
+
+    // A task sent to a goroutine that is already waiting for it.
+    let (tx, rx) = chan[Task[String]](0)
+    let waiter = go fn() -> String {
+        let t = rx.recv().unwrap()
+        format("joined {}", t.join())
+    }
+    std.time.sleep_ms(10)
+    let _ = tx.send(go fn() -> String { "late".to_string() })
+    println("{}", waiter.join())
+}
+
+// sanitize: thread
+// expect:
+// 200 joined, sum 2686700
+// 42
+// [0, 1, 2]
+// joined late
