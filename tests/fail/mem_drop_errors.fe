@@ -1,0 +1,16 @@
+// Misusing `std.mem.drop`: a borrow can't be moved in (E0310), and it
+// takes one argument (E0203). E0301 needs a program without other
+// errors, see `mem_drop_moves.fe`.
+type File struct { fd: int }
+
+fn borrowed(r: &File) {
+    std.mem.drop(r)  // error: E0310 @ 7
+}
+
+fn main() {
+    var f = File { fd: 1 }
+    std.mem.drop(&f)      // error: E0310 @ 12
+    std.mem.drop(&mut f)  // error: E0310 @ 13
+    std.mem.drop()        // error: E0203 @ 14
+    std.mem.drop(f, 1)    // error: E0203 @ 15
+}

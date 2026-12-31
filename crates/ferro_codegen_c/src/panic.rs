@@ -83,11 +83,12 @@ fn emit_fn(m: &FirModule, n: usize, pieces: &[FmtPiece], tys: &[Ty], out: &mut S
         "static _Noreturn FERRO_COLD void {}(const char *loc{params}) {{",
         fn_name(n)
     );
+    let _ = writeln!(out, "    ferro_buf ferro_b;");
     let strings = user_strings(m, pieces, &values, out);
-    let _ = writeln!(out, "    ferro_panic_start(loc);");
-    write_pieces(m, "stderr", pieces, &values, &strings, out);
+    let _ = writeln!(out, "    ferro_panic_start(&ferro_b, loc);");
+    write_pieces(m, "&ferro_b", pieces, &values, &strings, out);
     drop_strings(&strings, out);
-    let _ = writeln!(out, "    ferro_panic_end();\n}}");
+    let _ = writeln!(out, "    ferro_panic_end(&ferro_b);\n}}");
 }
 
 /// The condition of an `assert` for its message, on one line. `written` is

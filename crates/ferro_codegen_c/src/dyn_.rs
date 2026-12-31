@@ -91,7 +91,7 @@ pub(crate) fn emit_types(m: &FirModule, out: &mut String) {
         let _ = writeln!(out, "struct {vt} {{");
         // Null if there is nothing to do.
         let _ = writeln!(out, "    void (*drop)(void *p);");
-        let _ = writeln!(out, "    void (*debug)(FILE *f, void *p);");
+        let _ = writeln!(out, "    void (*debug)(ferro_buf *f, void *p);");
         for (member, ret, params) in members(m, d) {
             let params: String = params
                 .iter()
@@ -138,7 +138,7 @@ fn emit_table(m: &FirModule, d: Ty, held: Ty, out: &mut String) {
     }
     let _ = writeln!(
         out,
-        "static void {name}_debug(FILE *f, void *p) {{\n    {value}\n    {}\n}}",
+        "static void {name}_debug(ferro_buf *f, void *p) {{\n    {value}\n    {}\n}}",
         write_value(m, "f", "(*v)", held, true)
     );
     entries.push(format!("{name}_debug"));
@@ -151,8 +151,8 @@ fn emit_table(m: &FirModule, d: Ty, held: Ty, out: &mut String) {
             (Some(Bound::Display), _) => match user_string(m, "(*v)", held) {
                 Some(text) => format!("{value}\n    return {text};"),
                 None => format!(
-                    "{value}\n    ferro_text t;\n    FILE *f = ferro_text_open(&t);\n    {}\n    return ferro_text_close(&t);",
-                    write_value(m, "f", "(*v)", held, false)
+                    "{value}\n    ferro_buf b;\n    ferro_buf_init(&b);\n    {}\n    return ferro_buf_string(&b);",
+                    write_value(m, "&b", "(*v)", held, false)
                 ),
             },
             (Some(Bound::Hash), _) => {

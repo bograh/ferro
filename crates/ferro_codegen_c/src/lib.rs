@@ -242,11 +242,11 @@ fn drop_strings(strings: &[Option<String>], out: &mut String) {
     }
 }
 
-/// Writes `pieces` to `stream`, with `values` in the placeholders, or
-/// the strings made for them.
+/// Writes `pieces` to the `ferro_buf *` `buf`, with `values` in the
+/// placeholders, or the strings made for them.
 fn write_pieces(
     m: &FirModule,
-    stream: &str,
+    buf: &str,
     pieces: &[FmtPiece],
     values: &[(String, Ty)],
     strings: &[Option<String>],
@@ -257,12 +257,12 @@ fn write_pieces(
         let line = match piece {
             FmtPiece::Lit(s) => {
                 let text = c_string(s);
-                format!("ferro_write_str({stream}, {text}, {});", s.len())
+                format!("ferro_write_str({buf}, {text}, {});", s.len())
             }
             FmtPiece::Arg { debug } => {
                 match args.next().expect("placeholder count checked by sema") {
-                    (_, Some(s)) => write_value(m, stream, s, Ty::STRING, false),
-                    ((v, ty), None) => write_value(m, stream, v, *ty, *debug),
+                    (_, Some(s)) => write_value(m, buf, s, Ty::STRING, false),
+                    ((v, ty), None) => write_value(m, buf, v, *ty, *debug),
                 }
             }
         };
@@ -820,10 +820,36 @@ impl FnGen<'_> {
         let _ = writeln!(self.out, "    ferro_panic({}, {loc});", c_string(&text));
     }
 
+    /// Writes `pieces` with `values` to `stream`, in one call: the text is
+    /// built first. The program's `to_string`s run before that.
+    fn print(&mut self, stream: &str, pieces: &[FmtPiece], newline: bool, values: &[(String, Ty)]) {
+        let mut pieces = pieces.to_vec();
+        if newline {
+            match pieces.last_mut() {
+                Some(FmtPiece::Lit(s)) => s.push('\n'),
+                _ => pieces.push(FmtPiece::Lit("\n".to_string())),
+            }
+        }
+        match pieces.as_slice() {
+            [] => return,
+            [FmtPiece::Lit(s)] => {
+                let text = c_string(s);
+                let _ = writeln!(self.out, "    ferro_print_str({stream}, {text}, {});", s.len());
+                return;
+            }
+            _ => {}
+        }
+        let strings = user_strings(self.m, &pieces, values, self.out);
+        let _ = writeln!(self.out, "    {{ ferro_buf ferro_b; ferro_buf_init(&ferro_b);");
+        write_pieces(self.m, "&ferro_b", &pieces, values, &strings, self.out);
+        let _ = writeln!(self.out, "    ferro_buf_print(&ferro_b, {stream}); }}");
+        drop_strings(&strings, self.out);
+    }
+
     /// Stores the `String` that `pieces` give with `values` in `dest`.
     fn format(&mut self, pieces: &[FmtPiece], values: &[(String, Ty)], dest: &Place) {
         let dest = self.place(dest);
-        // Text that is there already needs no stream.
+        // Text that is there already needs no buffer.
         let whole = match (pieces, values) {
             ([], _) => Some("ferro_string_new()".to_string()),
             ([FmtPiece::Lit(s)], _) => {
@@ -840,10 +866,9 @@ impl FnGen<'_> {
             return;
         }
         let strings = user_strings(self.m, pieces, values, self.out);
-        let _ = writeln!(self.out, "    {{ ferro_text ferro_t;");
-        let _ = writeln!(self.out, "    FILE *ferro_f = ferro_text_open(&ferro_t);");
-        write_pieces(self.m, "ferro_f", pieces, values, &strings, self.out);
-        let _ = writeln!(self.out, "    {dest} = ferro_text_close(&ferro_t); }}");
+        let _ = writeln!(self.out, "    {{ ferro_buf ferro_b; ferro_buf_init(&ferro_b);");
+        write_pieces(self.m, "&ferro_b", pieces, values, &strings, self.out);
+        let _ = writeln!(self.out, "    {dest} = ferro_buf_string(&ferro_b); }}");
         drop_strings(&strings, self.out);
     }
 
@@ -934,12 +959,7 @@ impl FnGen<'_> {
                     } => {
                         let stream = if *stderr { "stderr" } else { "stdout" };
                         let values = self.values(args);
-                        let strings = user_strings(self.m, pieces, &values, self.out);
-                        write_pieces(self.m, stream, pieces, &values, &strings, self.out);
-                        if *newline {
-                            let _ = writeln!(self.out, "    ferro_write_newline({stream});");
-                        }
-                        drop_strings(&strings, self.out);
+                        self.print(stream, pieces, *newline, &values);
                         let _ = writeln!(self.out, "    {} = 0;", self.place(dest));
                     }
                     Callee::Format { pieces } => self.format(pieces, &self.values(args), dest),

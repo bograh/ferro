@@ -531,7 +531,7 @@ pub(crate) fn emit_helper_prototypes(m: &FirModule, types: &GenTypes, out: &mut 
     for &ty in &types.printed {
         let _ = writeln!(
             out,
-            "static void {}(FILE *f, {} v);",
+            "static void {}(ferro_buf *f, {} v);",
             debug_fn(m, ty),
             c_type(m, ty)
         );
@@ -906,9 +906,9 @@ fn emit_enum_body(m: &FirModule, def: &AdtDef, out: &mut String) {
     let _ = writeln!(out, "    }} u;");
 }
 
-fn write_lit(stream: &str, s: &str) -> String {
+fn write_lit(buf: &str, s: &str) -> String {
     format!(
-        "ferro_write_str({stream}, {}, {});",
+        "ferro_write_str({buf}, {}, {});",
         crate::c_string(s),
         s.len()
     )
@@ -917,7 +917,7 @@ fn write_lit(stream: &str, s: &str) -> String {
 fn emit_debug_fn(m: &FirModule, ty: Ty, out: &mut String) {
     let _ = writeln!(
         out,
-        "static void {}(FILE *f, {} v) {{",
+        "static void {}(ferro_buf *f, {} v) {{",
         debug_fn(m, ty),
         c_type(m, ty)
     );
@@ -1008,28 +1008,28 @@ pub(crate) fn user_string(m: &FirModule, v: &str, ty: Ty) -> Option<String> {
     }
 }
 
-/// A C statement that prints the C expression `v` of type `ty` to
-/// `stream`, with `{}` (`debug: false`) or `{:?}` formatting.
-pub(crate) fn write_value(m: &FirModule, stream: &str, v: &str, ty: Ty, debug: bool) -> String {
+/// A C statement that writes the C expression `v` of type `ty` to the
+/// `ferro_buf *` `buf`, with `{}` (`debug: false`) or `{:?}` formatting.
+pub(crate) fn write_value(m: &FirModule, buf: &str, v: &str, ty: Ty, debug: bool) -> String {
     match m.tcx.kind(ty) {
-        TyKind::Int(it) if it.signed() => format!("ferro_write_i64({stream}, (int64_t){v});"),
-        TyKind::Int(_) => format!("ferro_write_u64({stream}, (uint64_t){v});"),
-        TyKind::Float(FloatTy::F64) => format!("ferro_write_f64({stream}, {v}, {debug});"),
-        TyKind::Float(FloatTy::F32) => format!("ferro_write_f32({stream}, {v}, {debug});"),
-        TyKind::Char => format!("ferro_write_char({stream}, {v}, {debug});"),
-        TyKind::Bool => format!("ferro_write_bool({stream}, {v});"),
-        TyKind::Unit | TyKind::Never | TyKind::Error => write_lit(stream, "()"),
-        TyKind::String => format!("ferro_write_string({stream}, {v}, {debug});"),
+        TyKind::Int(it) if it.signed() => format!("ferro_write_i64({buf}, (int64_t){v});"),
+        TyKind::Int(_) => format!("ferro_write_u64({buf}, (uint64_t){v});"),
+        TyKind::Float(FloatTy::F64) => format!("ferro_write_f64({buf}, {v}, {debug});"),
+        TyKind::Float(FloatTy::F32) => format!("ferro_write_f32({buf}, {v}, {debug});"),
+        TyKind::Char => format!("ferro_write_char({buf}, {v}, {debug});"),
+        TyKind::Bool => format!("ferro_write_bool({buf}, {v});"),
+        TyKind::Unit | TyKind::Never | TyKind::Error => write_lit(buf, "()"),
+        TyKind::String => format!("ferro_write_string({buf}, {v}, {debug});"),
         TyKind::Tuple(_) | TyKind::Adt(_) | TyKind::Vec(_) => {
-            format!("{}({stream}, {v});", debug_fn(m, ty))
+            format!("{}({buf}, {v});", debug_fn(m, ty))
         }
         // References, boxes and `Rc`s print what they point to, as in Rust.
         TyKind::Ref(_, inner) | TyKind::Box(inner) | TyKind::Rc(inner) => {
-            write_value(m, stream, &contents(m, v, *inner), *inner, debug)
+            write_value(m, buf, &contents(m, v, *inner), *inner, debug)
         }
         // `{}` is up to `user_string`.
-        TyKind::Dyn(_) => format!("{v}.vt->debug({stream}, {v}.data);"),
-        TyKind::Fn { .. } | TyKind::FnRef { .. } => write_lit(stream, "<fn>"),
+        TyKind::Dyn(_) => format!("{v}.vt->debug({buf}, {v}.data);"),
+        TyKind::Fn { .. } | TyKind::FnRef { .. } => write_lit(buf, "<fn>"),
         TyKind::Env(_) => unreachable!("no program can print an environment"),
         TyKind::Param(_) => unreachable!("a type parameter in C"),
     }
