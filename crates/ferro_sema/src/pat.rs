@@ -622,7 +622,15 @@ impl Checker<'_> {
         self.scopes.push(HashMap::new());
         self.bind_pat(pat, scrut_ty, false);
         self.check_let_cond(pat, scrut_ty, "if let", "use `let` instead");
-        let then_ty = self.block(then, expected);
+        // Without `else`, the block gives `()`.
+        let then_ty = self.block(
+            then,
+            if els.is_none() {
+                Some(Ty::UNIT)
+            } else {
+                expected
+            },
+        );
         self.scopes.pop();
         self.if_else_ty(then, then_ty, els, expected)
     }

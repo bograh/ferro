@@ -1,6 +1,6 @@
 ---
 title: Channels
-description: "chan[T](capacity), Sender[T] and Receiver[T]: values that go in at one end and come out at the other, in order."
+description: "chan[T](capacity), Sender[T] and Receiver[T]: values that go in at one end and come out at the other, in order. select waits on several at once."
 sidebar:
   label: 26. Channels
 ---
@@ -35,7 +35,7 @@ The type of the values comes from the type argument, or from the type that is ex
 
 Both methods only borrow the handle, so a handle can stay where it is while it is used: in a struct field, or behind an [`Rc`](18-rc.md).
 
-Ignoring what `send` returns is allowed, and drops a value that is given back. The last expression of a block is the block's value, though, so a `send` there is ignored with `let _ =`:
+Ignoring what `send` returns is allowed, and drops a value that is given back. That holds on the last line of a block whose value is `()` too, such as a function without a result or a loop body: a call there is a statement like on any other line.
 
 ```ferro
 type Log struct {
@@ -44,7 +44,7 @@ type Log struct {
 
 impl Log {
     fn write(&self, line: String) {
-        let _ = self.out.send(line)
+        self.out.send(line)
     }
 }
 
@@ -118,6 +118,70 @@ deadlock: every goroutine is waiting
 
 The program's `main` is goroutine 0.
 
+## Waiting on several channels: `select`
+
+`select` waits until one of several receivers has a value, and runs the arm of that one:
+
+```ferro
+fn main() {
+    let (numbers_tx, numbers) = chan[int](1)
+    let (words_tx, words) = chan[String](1)
+    words_tx.send("hello")
+    select {
+        n = numbers.recv() => println("number {:?}", n)
+        w = words.recv() => println("word {:?}", w)  // word Some("hello")
+    }
+    println("{:?}", numbers_tx)
+}
+```
+
+An arm is `pattern = rx.recv() => body`. The pattern gets what `recv()` gives, an `Option[T]`, and must match every value of it: `None` means the channel is closed, which counts as ready. So the pattern is a name or `_`, and the arm matches on it if it needs to:
+
+```ferro
+loop {
+    select {
+        msg = rx.recv() => match msg {
+            Some(m) => println("got {}", m)
+            None => break
+        }
+        _ = quit.recv() => break
+    }
+}
+```
+
+- **The receivers are worked out first**, in order, and then `select` waits. Each is borrowed until an arm is picked, like the arguments of one call, so an arm head can't move another arm's receiver (E0303). The body of the arm that runs may do anything with them.
+- **When several arms are ready, one is picked at random.** No channel can keep the others waiting by always being ready first.
+- **`default => body` runs when no channel is ready**, so `select` doesn't wait at all. There is at most one `default`.
+- **`select` is an expression**, like `match`: every arm gives a value of the same type, and that is the value of the `select`.
+- A value that the `select` didn't take stays in its channel.
+
+An arm can only receive. One that sends, a second `default`, and a pattern that doesn't match every value, such as `Some(v) = rx.recv()`, are E0603.
+
+When every goroutine waits and nothing can wake them, a waiting `select` is shown as `select` in the deadlock report.
+
+### Timeouts
+
+`std.time.after_ms(n)` gives a `Receiver[()]` that gets one `()` after `n` milliseconds, and is closed after it. As an arm of a `select`, it gives up on the others:
+
+```ferro
+fn main() {
+    let (tx, rx) = chan[String](1)
+    let timeout = std.time.after_ms(100)
+    let answer = select {
+        r = rx.recv() => format("got {:?}", r)
+        _ = timeout.recv() => "too slow"
+    }
+    println("{}", answer)  // too slow
+    println("{:?}", tx)
+}
+```
+
+The timer starts when `after_ms` is called. Make it once, before a loop, to give the whole loop a deadline, and in the loop to give each round one.
+
+### `select` is also a name
+
+`select` is only a keyword where `{` follows it and it starts a statement, or stands after the `=` of a `let`, `var` or assignment, after `=>`, or after `return`. Anywhere else it is a name, so `if select { .. }`, `while select { .. }` and `match select { .. }` work on a variable called `select`, as they did before.
+
 ## A channel that holds its own sender
 
 A channel can carry a sender of itself. Then it has a sender as long as the value is in it, so it never closes, and it is never freed:
@@ -130,7 +194,7 @@ type Node struct {
 
 fn main() {
     let (tx, rx) = chan[Node](1)
-    let _ = tx.send(Node { name: "loop", inbox: tx.clone() })
+    tx.send(Node { name: "loop", inbox: tx.clone() })
     // `rx` and `tx` are dropped here, but the channel keeps the clone of `tx`.
 }
 ```
@@ -139,6 +203,6 @@ This leaks memory, which is safe, as in Rust. The same goes for a sender in an `
 
 ## The names
 
-`chan` is a built-in function like `format`, and `Sender` and `Receiver` are built-in types like `Rc`. None of them is reserved: a function called `chan`, or a type called `Sender` or `Receiver`, of your program wins, and the built-in one is out of reach.
+`chan` is a built-in function like `format`, and `Sender` and `Receiver` are built-in types like `Rc`. `std.time.after_ms` is described [with the other functions of `std.time`](25-goroutines.md#time). None of them is reserved: a function called `chan`, or a type called `Sender` or `Receiver`, of your program wins, and the built-in one is out of reach.
 
 `Sender` and `Receiver` take one type argument: `Sender` alone is E0236. So does `chan`: `chan[int, bool](1)` is E0236. `send` on a `Receiver` and `recv` on a `Sender` are E0225.

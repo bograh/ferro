@@ -1,0 +1,36 @@
+// `select` arms that aren't `pattern = rx.recv()` or `default`.
+fn main() {
+    let (tx, rx) = chan[int](1)
+    let (tx2, rx2) = chan[String](1)
+    select {
+        v = rx.recv() => println("{:?}", v)
+        tx.send(1) => println("sent")  // error: E0603 @ 7
+    }
+    select {
+        rx.recv() => println("no name")  // error: E0603 @ 10
+    }
+    select {
+        Some(v) = rx.recv() => println("{}", v)  // error: E0603 @ 13
+    }
+    select {
+        v = rx.recv() => println("{:?}", v)
+        default => println("one")
+        default => println("two")  // error: E0603 @ 18
+    }
+    select {
+        v = Some(3) => println("{:?}", v)  // error: E0603 @ 21
+    }
+    let n: int = select {
+        v = rx.recv() => 1
+        s = rx2.recv() => "two"  // error: E0202 @ 25
+    }
+    select {
+        v = tx2.recv() => println("{:?}", v)  // error: E0225 @ 28
+    }
+    select {
+        v = rx.recv() => {
+            let w: String = v  // error: E0202 @ 32
+        }
+    }
+    println("{:?} {:?}", tx, n)
+}

@@ -1,0 +1,19 @@
+// A `select` borrows each receiver until it has picked an arm, like the
+// arguments of one call.
+fn pass(r: Receiver[int]) -> Receiver[int] {
+    r
+}
+
+fn main() {
+    let (tx, rx) = chan[int](1)
+    select {
+        a = rx.recv() => println("{:?}", a)
+        b = pass(rx).recv() => println("{:?}", b)  // error: E0303 @ 11
+    }
+    let (tx2, rx2) = chan[int](1)
+    select {
+        // The arm runs after the wait: it may move the receiver.
+        a = rx2.recv() => std.mem.drop(rx2)
+    }
+    println("{:?} {:?}", tx, tx2)
+}

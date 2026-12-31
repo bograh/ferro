@@ -407,6 +407,20 @@ impl Dumper<'_> {
                 }
                 format!("({})", parts.join(" "))
             }
+            ExprKind::Select(arms) => {
+                let mut parts = vec!["select".to_string()];
+                for arm in arms {
+                    let head = match &arm.kind {
+                        SelectArmKind::Recv(p, e) => {
+                            format!("{} = {}", self.pat(*p), self.expr(*e))
+                        }
+                        SelectArmKind::Default => "default".to_string(),
+                        SelectArmKind::Other(e) => self.expr(*e),
+                    };
+                    parts.push(format!("({head} => {})", self.expr(arm.body)));
+                }
+                format!("({})", parts.join(" "))
+            }
             ExprKind::While(c, body) => format!("(while {} {})", self.expr(*c), self.block(body)),
             ExprKind::Loop(body) => format!("(loop {})", self.block(body)),
             ExprKind::Block(b) => self.block(b),

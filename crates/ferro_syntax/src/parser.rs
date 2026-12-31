@@ -60,6 +60,8 @@ fn parse_file(
     let mut_sym = interner.intern("mut");
     let vec_sym = interner.intern("vec");
     let go_sym = interner.intern("go");
+    let select_sym = interner.intern("select");
+    let default_sym = interner.intern("default");
     let trait_sym = interner.intern("trait");
     let dyn_sym = interner.intern("dyn");
     let pub_sym = interner.intern("pub");
@@ -76,6 +78,8 @@ fn parse_file(
         mut_sym,
         vec_sym,
         go_sym,
+        select_sym,
+        default_sym,
         trait_sym,
         dyn_sym,
         pub_sym,
@@ -107,6 +111,12 @@ struct Parser<'a> {
     /// The symbol for `go`, which starts a goroutine only where a name or
     /// `fn` follows it on the same line: elsewhere it is a name.
     go_sym: Symbol,
+    /// The symbol for `select`, which starts a `select` only where `{`
+    /// follows it and it starts a statement or stands after `=`, `=>` or
+    /// `return` (see `at_select`): elsewhere it is a name. In its arms,
+    /// `default` before `=>` is the arm that runs when nothing is ready.
+    select_sym: Symbol,
+    default_sym: Symbol,
     /// The symbols for `trait` and `dyn`, which are names everywhere but at
     /// the start of an item and of a type.
     trait_sym: Symbol,
@@ -1622,6 +1632,111 @@ impl Parser<'_> {
         Some(self.alloc(ExprKind::Match(scrut, arms), start.to(end)))
     }
 
+    /// Whether `select` at the current token starts a `select`: `{`
+    /// follows it, and it starts a statement or stands right after `=`,
+    /// `=>` or `return`. So `if select { .. }`, `while select { .. }` and
+    /// `match select { .. }` keep their meaning for a variable `select`.
+    fn at_select(&self) -> bool {
+        if self.peek_at(1) != &TokenKind::LBrace {
+            return false;
+        }
+        let prev = match self.pos.checked_sub(1) {
+            Some(i) => &self.tokens[i].kind,
+            None => return false,
+        };
+        matches!(
+            prev,
+            TokenKind::LBrace
+                | TokenKind::Newline
+                | TokenKind::Semi
+                | TokenKind::Eq
+                | TokenKind::FatArrow
+                | TokenKind::Return
+        )
+    }
+
+    /// `select { arms }`; arms are separated by newlines or commas, as in
+    /// a `match`.
+    fn parse_select(&mut self) -> Option<ExprId> {
+        let start = self.bump().span; // select
+        self.expect(TokenKind::LBrace)?;
+        let arms = self.with_struct_lits(true, |p| {
+            let mut arms = vec![];
+            loop {
+                while p.eat(&TokenKind::Newline) || p.eat(&TokenKind::Comma) {}
+                if p.at(&TokenKind::RBrace) {
+                    break;
+                }
+                let arm = p.pos;
+                let Some(parsed) = p.parse_select_arm() else {
+                    if p.at(&TokenKind::Eof) {
+                        break;
+                    }
+                    p.skip_to_end(arm, &[TokenKind::Newline, TokenKind::Comma]);
+                    continue;
+                };
+                arms.push(parsed);
+                if !matches!(
+                    p.peek(),
+                    TokenKind::Newline | TokenKind::Comma | TokenKind::RBrace
+                ) {
+                    p.error_expected("a newline, `,` or `}` after the select arm");
+                }
+            }
+            Some(arms)
+        })?;
+        let end = self.expect(TokenKind::RBrace)?;
+        Some(self.alloc(ExprKind::Select(arms), start.to(end)))
+    }
+
+    /// `pat = expr => body`, `default => body`, or `expr => body`, which
+    /// the type checker reports.
+    fn parse_select_arm(&mut self) -> Option<SelectArm> {
+        let start = self.peek_span();
+        let kind = match self.peek() {
+            TokenKind::Ident(sym)
+                if *sym == self.default_sym && self.peek_at(1) == &TokenKind::FatArrow =>
+            {
+                self.bump();
+                SelectArmKind::Default
+            }
+            _ if self.arm_has_eq() => {
+                let pat = self.parse_pattern()?;
+                self.expect(TokenKind::Eq)?;
+                SelectArmKind::Recv(pat, self.parse_binary(1)?)
+            }
+            _ => SelectArmKind::Other(self.parse_binary(1)?),
+        };
+        let head = start.to(self.prev_span());
+        self.expect(TokenKind::FatArrow)?;
+        self.skip_newlines();
+        let body = self.parse_expr()?;
+        Some(SelectArm { kind, body, head })
+    }
+
+    /// Whether `=` comes before `=>` in the arm that starts here, outside
+    /// any brackets.
+    fn arm_has_eq(&self) -> bool {
+        let mut depth = 0usize;
+        for tok in &self.tokens[self.pos..] {
+            match tok.kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => match depth {
+                    0 => return false,
+                    _ => depth -= 1,
+                },
+                TokenKind::Eq if depth == 0 => return true,
+                TokenKind::FatArrow | TokenKind::Newline | TokenKind::Comma | TokenKind::Eof
+                    if depth == 0 =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// `pat [if guard] => body`
     fn parse_arm(&mut self) -> Option<Arm> {
         let pat = self.parse_pattern()?;
@@ -1977,6 +2092,9 @@ impl Parser<'_> {
                 let operand = self.parse_postfix()?;
                 let span = span.to(self.span_of(operand));
                 return Some(self.alloc(ExprKind::Go(operand), span));
+            }
+            TokenKind::Ident(sym) if sym == self.select_sym && self.at_select() => {
+                return self.parse_select();
             }
             TokenKind::Fn => return self.parse_closure(),
             TokenKind::Ident(_) if self.at_mut_fn() => return self.parse_closure(),

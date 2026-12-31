@@ -48,10 +48,12 @@ mod chan;
 mod closure;
 mod for_loop;
 mod go;
+mod mutex;
 mod option;
 mod panic;
 mod pat;
 mod rc;
+mod select;
 mod string;
 mod vec;
 
@@ -416,8 +418,9 @@ impl<'a> FnLowerer<'a> {
             self.pop_scope(span);
         }
         match b.tail {
-            Some(tail) if self.t.go_stmts.contains(&tail) => {
-                // A `go` statement: its task is dropped at its end.
+            Some(tail) if self.t.stmt_tails.contains(&tail) => {
+                // A statement: its value, such as the task of a `go`, is
+                // dropped at its end.
                 self.push_scope(ScopeKind::Temps);
                 let tmp = self.temp(self.t.value_ty(tail));
                 self.lower_into(&tmp, tail);
@@ -904,6 +907,7 @@ impl<'a> FnLowerer<'a> {
                 MethodRes::String(m) => self.lower_string_method(dest, m, *recv, args, span),
                 MethodRes::Rc(f) => self.lower_rc_fn(dest, f, args, span),
                 MethodRes::Chan(m) => self.lower_chan_method(dest, m, *recv, args, span),
+                MethodRes::Mutex(f) => self.lower_mutex_fn(dest, f, e, *recv, args, span),
                 MethodRes::VecNew => self.assign(dest, Rvalue::Vec(self.t.ty(e), vec![]), span),
                 MethodRes::Vec(m) => self.lower_vec_method(dest, m, *recv, args, span),
                 MethodRes::BoxInner => {
@@ -988,6 +992,7 @@ impl<'a> FnLowerer<'a> {
                 self.switch_to(join);
             }
             ExprKind::Match(scrut, arms) => self.lower_match(dest, *scrut, arms),
+            ExprKind::Select(arms) => self.lower_select(dest, arms, span),
             ExprKind::IfLet(pat, scrut, then, els) => {
                 self.lower_if_let(dest, *pat, *scrut, then, *els)
             }

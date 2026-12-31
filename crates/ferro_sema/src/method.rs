@@ -65,6 +65,10 @@ impl Checker<'_> {
             self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
             return self.rc_call(e, name, args, None, expected);
         }
+        if self.is_mutex_name(recv) {
+            self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
+            return self.mutex_call(e, name, args, None, expected);
+        }
         if let Some(owner) = self.type_ref(recv) {
             self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
             return self.type_call(e, owner, name, args, expected);
@@ -196,6 +200,9 @@ impl Checker<'_> {
         if self.t.tcx.chan_of(self_ty).is_some() {
             return self.chan_method(e, self_ty, name, args);
         }
+        if self.t.tcx.mutex_inner(self_ty).is_some() {
+            return self.mutex_method(e, self_ty, name, args);
+        }
         self.check_args_only(args);
         let msg = format!(
             "no method named `{method}` found for type `{}`",
@@ -310,6 +317,22 @@ impl Checker<'_> {
             return false;
         }
         if let Some(part) = self.t.tcx.never_cloned(ty)
+            && self.t.tcx.mutex_inner(part).is_some()
+        {
+            let text = self.ty_name(ty);
+            let label = match part == ty {
+                true => "a mutex can't be cloned".to_string(),
+                false => format!("a `{text}` holds a mutex, which can't be cloned"),
+            };
+            self.err(
+                Diagnostic::error("E0241", format!("`{text}` doesn't implement `Clone`"))
+                    .primary(name.span, label)
+                    .note("a clone would read the value without locking it")
+                    .hint("share one mutex through an `Rc`: `Rc.new(Mutex.new(v))`"),
+            );
+            return false;
+        }
+        if let Some(part) = self.t.tcx.never_cloned(ty)
             && self.t.tcx.dyn_of(part).is_none()
         {
             let text = self.ty_name(ty);
@@ -402,6 +425,9 @@ impl Checker<'_> {
         if self.t.tcx.rc_inner(ty).is_some() {
             return self.rc_call(e, name, args, Some(ty), expected);
         }
+        if self.t.tcx.mutex_inner(ty).is_some() {
+            return self.mutex_call(e, name, args, Some(ty), expected);
+        }
         // On an enum, a name that isn't an associated function is a
         // variant (and E0234 if it doesn't exist either).
         if let Some((_, def)) = self.t.tcx.adt_of(ty)
@@ -422,6 +448,7 @@ impl Checker<'_> {
             "new" if tcx.vec_elem(ty).is_some() || tcx.box_inner(ty).is_some() => true,
             "into_inner" if tcx.box_inner(ty).is_some() => true,
             name if tcx.rc_inner(ty).is_some() => RcFn::named(name).is_some(),
+            "new" | "into_inner" if tcx.mutex_inner(ty).is_some() => true,
             _ => tcx.adt_of(ty).is_some_and(variant) || self.usable_method_of(ty, sym).is_some(),
         }
     }
@@ -587,12 +614,16 @@ impl Checker<'_> {
             self.err(
                 Diagnostic::error("E0225", msg)
                     .primary(name.span, "not found in `std.time`")
-                    .hint("`std.time` has `sleep_ms(n)` and `now_ms()`"),
+                    .hint("`std.time` has `sleep_ms(n)`, `after_ms(n)` and `now_ms()`"),
             );
             return Ty::ERROR;
         };
         self.t.method.insert(e, MethodRes::Time(f));
-        let (params, ret) = f.sig();
+        if f == TimeFn::AfterMs {
+            let rx = TyKind::Chan(crate::ChanEnd::Receiver, Ty::UNIT);
+            self.t.tcx.intern(rx);
+        }
+        let (params, ret) = f.sig(&self.t.tcx);
         let what = format!("function `std.time.{method}`");
         self.check_call_args(e, &what, params, args);
         ret

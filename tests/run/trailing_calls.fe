@@ -1,0 +1,67 @@
+// A call on the last line of a block whose value is `()` is a statement,
+// as on any other line: what it returns is dropped.
+type Noisy struct {
+    name: String
+}
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("drop {}", self.name)
+    }
+}
+
+fn make(name: String) -> Noisy {
+    Noisy { name: name }
+}
+
+fn log(v: &mut Vec[String], s: String) -> int {
+    v.push(s)
+    v.len()
+}
+
+fn shrink(v: &mut Vec[int]) {
+    v.pop()
+}
+
+fn main() {
+    var v = vec[1, 2, 3, 4]
+    while v.len() > 2 {
+        v.pop()
+    }
+    shrink(&mut v)
+    println("{:?}", v)
+
+    let (tx, rx) = chan[String](4)
+    for i in 0..3 {
+        tx.send(format("m{}", i))
+    }
+    std.mem.drop(tx)
+    while let Some(m) = rx.recv() {
+        println("{}", m)
+    }
+
+    var lines: Vec[String] = Vec.new()
+    if lines.is_empty() {
+        log(&mut lines, "first")
+    }
+    if let Some(n) = Some(2) {
+        log(&mut lines, format("second {}", n))
+    }
+    for i in 0..1 {
+        make("loop")
+    }
+    let f = fn() {
+        make("closure")
+    }
+    f()
+    println("{:?}", lines)
+}
+
+// expect:
+// [1]
+// m0
+// m1
+// m2
+// drop loop
+// drop closure
+// ["first", "second 2"]

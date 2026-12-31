@@ -1,0 +1,46 @@
+// Nothing reachable from the `&mut T` that `lock` gives can leave the
+// function, and the function can't move, drop or replace the mutex.
+type Holder struct {
+    keep: Option[int]
+}
+
+fn main() {
+    let m = Rc.new(Mutex.new(1))
+    let r = m.lock(fn(n) => n)  // error: E0310 @ 9
+    var refs: Vec[&mut int] = Vec.new()  // error: E0310 @ 10
+    m.lock(fn(n) {
+        let later = fn() => *n + 1  // error: E0310 @ 12
+    })
+    m.lock(fn(n) {
+        go fn() {
+            *n += 1  // error: E0601 @ 16
+        }
+    })
+    m.lock(fn(n) {
+        let b = Box.new(n)  // error: E0310 @ 20
+    })
+    let inner = Mutex.new(&1)  // error: E0310 @ 22
+    m.lock(fn(n) {
+        std.mem.drop(m)  // error: E0303 @ 24
+    })
+    m.lock(fn(n) {
+        let moved = m  // error: E0303 @ 27
+    })
+    var v = Mutex.new(vec[1])
+    v.lock(fn(x) {
+        v = Mutex.new(vec[2])  // error: E0303 @ 31
+    })
+    v.lock(fn(x) {
+        let all = Mutex.into_inner(v)  // error: E0303 @ 34
+    })
+    let copy = v.clone()  // error: E0241 @ 36
+    let h = Holder { keep: None }
+    let mh = Mutex.new(h)
+    let hs = (mh, 1).clone()  // error: E0241 @ 39
+    *m = Mutex.new(5)  // error: E0302 @ 40
+    v.lock(fn(x) {  // error: E0203 @ 41
+        x.push(1)
+    }, 2)
+    v.unlock()  // error: E0225 @ 44
+    let none = Mutex.new()  // error: E0203 @ 45
+}

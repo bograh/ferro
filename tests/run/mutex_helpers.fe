@@ -1,0 +1,68 @@
+// Generated helpers on values in a mutex that run no code of the program
+// that could reach it, and code that holds the last handles to a mutex
+// while it is locked.
+type Probe struct {
+    home: Rc[Mutex[Vec[Probe]]]
+    n: int
+}
+
+fn main() {
+    let home: Rc[Mutex[Vec[Probe]]] = Rc.new(Mutex.new(Vec.new()))
+    home.lock(fn(v) {
+        v.push(Probe { home: home.clone(), n: 2 })
+        v.push(Probe { home: home.clone(), n: 1 })
+    })
+    let other = Mutex.new(0)
+    home.lock(fn(v) {
+        // `{:?}` prints a mutex without locking it.
+        println("{:?}", v)
+        // Code that locks another mutex is fine.
+        v.sort_by(fn(a, b) {
+            other.lock(fn(calls) { *calls += 1 })
+            a.n < b.n
+        })
+        println("{:?}", v.map(fn(p) => p.n))
+        // A clone of a handle and its drop leave the contents alone.
+        let h = v[0].home.clone()
+        std.mem.drop(h)
+        // Breaking the cycle drops the probes, and their handles.
+        v.clear()
+    })
+    println("{} {}", other.lock(fn(c) => *c > 0), Rc.count(&home))
+
+    // The function may take the last other handle away: the call still
+    // holds the one it locks through.
+    let only = Rc.new(Mutex.new(vec["kept"]))
+    let alias = only.clone()
+    only.clone().lock(fn(v) {
+        std.mem.drop(only)
+        v.push("still here")
+    })
+    println("{} {:?}", Rc.count(&alias), alias.lock(fn(v) => v.clone()))
+
+    // While one goroutine sorts a vector in a mutex, another one that
+    // wants it waits.
+    let shared = Rc.new(Mutex.new(vec[5, 3, 9, 1]))
+    let (started_tx, started) = chan[()](1)
+    let sorter = shared.clone()
+    let t = go fn() {
+        sorter.lock(fn(v) {
+            started_tx.send(())
+            v.sort_by(fn(a, b) {
+                std.time.sleep_ms(1)
+                a < b
+            })
+        })
+    }
+    started.recv()
+    println("{:?}", shared.lock(fn(v) => v.clone()))
+    t.join()
+}
+
+// sanitize: thread
+// expect:
+// [Probe { home: Mutex[Vec[Probe]], n: 2 }, Probe { home: Mutex[Vec[Probe]], n: 1 }]
+// [1, 2]
+// true 1
+// 1 ["kept", "still here"]
+// [1, 3, 5, 9]

@@ -45,6 +45,8 @@ pub(crate) fn c_type(m: &FirModule, ty: Ty) -> String {
         }
         TyKind::Dyn(_) => unreachable!("a `dyn` value without a pointer to it"),
         TyKind::Task(_) => "ferro_task *".to_string(),
+        // The runtime's mutex, with the value right after it.
+        TyKind::Mutex(_) => "ferro_mutex *".to_string(),
         TyKind::String => "ferro_string".to_string(),
         TyKind::Vec(_) => format!("ferro_vec{}", type_num(ty)),
         TyKind::Fn { .. } => format!("ferro_fn{}", type_num(one_fn_ty(m, ty))),
@@ -94,6 +96,7 @@ fn type_ident(m: &FirModule, ty: Ty) -> String {
         TyKind::Box(_) => format!("ferro_box{}", type_num(ty)),
         TyKind::Rc(_) => format!("ferro_rc{}", type_num(ty)),
         TyKind::Task(_) => format!("ferro_task{}", type_num(ty)),
+        TyKind::Mutex(_) => format!("ferro_mutex{}", type_num(ty)),
         TyKind::Chan(..) => format!("ferro_chan{}", type_num(ty)),
         _ => c_type(m, ty),
     }
@@ -318,7 +321,7 @@ pub(crate) fn empty_value(m: &FirModule, ty: Ty) -> String {
 pub(crate) fn const_ptr(m: &FirModule, ty: Ty, name: &str) -> String {
     match m.tcx.kind(ty) {
         // `const T **` would make the pointee const, not the pointer.
-        TyKind::Box(_) | TyKind::Rc(_) | TyKind::Chan(..) => {
+        TyKind::Box(_) | TyKind::Rc(_) | TyKind::Chan(..) | TyKind::Mutex(_) => {
             format!("{} const *{name}", c_type(m, ty))
         }
         _ => format!("const {} *{name}", c_type(m, ty)),
@@ -356,9 +359,9 @@ impl GenTypes {
             .copied()
             .filter(|&ty| !is_fn(m, ty) && !is_env(m, ty));
         let printed = printed.collect();
-        // A task has only a drop function.
+        // A task and a mutex have only a drop function.
         let tasks: Vec<Ty> = c_types(m)
-            .filter(|&ty| m.tcx.task_result(ty).is_some())
+            .filter(|&ty| m.tcx.task_result(ty).is_some() || m.tcx.mutex_inner(ty).is_some())
             .collect();
         let all: Vec<Ty> = compound
             .iter()
@@ -908,6 +911,16 @@ fn emit_drop_fn(m: &FirModule, ty: Ty, out: &mut String) {
     } else if m.tcx.task_result(ty).is_some() {
         // The goroutine goes on alone.
         body.push("ferro_task_release(*p);".to_string());
+    } else if let Some(inner) = m.tcx.mutex_inner(ty) {
+        // Nobody else has it, so it isn't locked.
+        if m.tcx.needs_drop(inner) {
+            body.push(format!(
+                "{}({});",
+                drop_fn(m, inner),
+                mutex_value(m, "*p", inner)
+            ));
+        }
+        body.push("ferro_free(*p);".to_string());
     } else {
         let work = |t| m.tcx.needs_drop(t);
         per_part(m, ty, &mut body, work, |lvalue, t| {
@@ -941,6 +954,13 @@ fn shown_name(m: &FirModule, ty: Ty) -> String {
     }
     out.pop();
     out
+}
+
+/// A pointer to the value of type `inner` in the mutex `mutex`, a C
+/// expression of type `ferro_mutex *`. The value comes right after the
+/// runtime's mutex, which is aligned for any value.
+pub(crate) fn mutex_value(m: &FirModule, mutex: &str, inner: Ty) -> String {
+    format!("(({} *)({mutex} + 1))", c_type(m, inner))
 }
 
 /// The runtime's name for the end `end` of a channel, in its functions.
@@ -1127,6 +1147,8 @@ pub(crate) fn write_value(m: &FirModule, buf: &str, v: &str, ty: Ty, debug: bool
         TyKind::Fn { .. } | TyKind::FnRef { .. } => write_lit(buf, "<fn>"),
         // Without waiting for it.
         TyKind::Task(_) => write_lit(buf, &shown_name(m, ty)),
+        // Without locking it.
+        TyKind::Mutex(_) => write_lit(buf, &shown_name(m, ty)),
         // `Sender[int]`: a channel's values can't be seen without taking
         // them out.
         TyKind::Chan(..) => write_lit(buf, &shown_name(m, ty)),

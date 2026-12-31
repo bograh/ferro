@@ -1,0 +1,16 @@
+// Locking a mutex that the same goroutine holds panics, also through
+// another handle to it.
+fn main() {
+    let m = Rc.new(Mutex.new(1))
+    let same = m.clone()
+    m.lock(fn(a) {
+        println("locked {}", *a)
+        same.lock(fn(b) { *b += 1 })
+    })
+    println("never")
+}
+
+// expect:
+// locked 1
+// expect-exit: 101
+// expect-stderr: panic at mutex_relock.fe:8:9: mutex already locked by this goroutine

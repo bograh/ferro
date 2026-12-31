@@ -19,7 +19,8 @@ use ferro_syntax::ast::*;
 use crate::check::{Checker, Generic};
 use crate::expr::PlaceMut;
 use crate::{
-    ArgUse, BuiltinEnum, Capture, CaptureBy, ClosureMode, LocalId, MethodRes, RcFn, Res, Ty, TyKind,
+    ArgUse, BuiltinEnum, Capture, CaptureBy, ClosureMode, LocalId, MethodRes, MutexFn, RcFn, Res,
+    Ty, TyKind,
 };
 
 /// Where a type is written, for the E0310 checks.
@@ -310,6 +311,10 @@ impl Checker<'_> {
                 }
                 reported
             }
+            ExprKind::Select(arms) => arms.iter().fold(false, |r, arm| {
+                let head = arm.kind.head().is_some_and(|h| self.escapes_in(h, false));
+                head | self.escapes_in(arm.body, false) | r
+            }),
             ExprKind::While(cond, body) => {
                 self.escapes_in(*cond, false) | self.escapes_in_block(body)
             }
@@ -340,6 +345,7 @@ impl Checker<'_> {
         match self.t.method.get(&e)? {
             MethodRes::BoxNew => Some("a `Box` can't hold a reference"),
             MethodRes::Rc(RcFn::New) => Some("an `Rc` can't hold a reference"),
+            MethodRes::Mutex(MutexFn::New) => Some("a `Mutex` can't hold a reference"),
             // Dropping a reference does nothing: it is a mistake.
             MethodRes::MemDrop => Some("`std.mem.drop` takes a value, not a reference"),
             MethodRes::Rc(RcFn::TryUnwrap | RcFn::PtrEq | RcFn::Count)
@@ -366,7 +372,8 @@ impl Checker<'_> {
             | MethodRes::VariantToOption(_)
             | MethodRes::EnumFn(_)
             | MethodRes::VecFn(_)
-            | MethodRes::Chan(_) => None,
+            | MethodRes::Chan(_)
+            | MethodRes::Mutex(MutexFn::IntoInner | MutexFn::Lock) => None,
         }
     }
 
@@ -962,6 +969,14 @@ impl MoveCheck<'_, '_> {
                         self.consumed(g);
                         self.guard.truncate(outer);
                     }
+                    self.consumed(arm.body);
+                }
+            }
+            ExprKind::Select(arms) => {
+                for head in arms.iter().filter_map(|a| a.kind.head()) {
+                    self.consumed(head);
+                }
+                for arm in arms {
                     self.consumed(arm.body);
                 }
             }

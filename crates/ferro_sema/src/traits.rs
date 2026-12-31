@@ -194,6 +194,7 @@ pub enum TyCtor {
     Box,
     Rc,
     Task,
+    Mutex,
     Vec,
     Chan(ChanEnd),
     /// A struct or enum without type parameters.
@@ -328,6 +329,7 @@ impl TyCtx {
             TyKind::Box(_) => Some(TyCtor::Box),
             TyKind::Rc(_) => Some(TyCtor::Rc),
             TyKind::Task(_) => Some(TyCtor::Task),
+            TyKind::Mutex(_) => Some(TyCtor::Mutex),
             TyKind::Chan(end, _) => Some(TyCtor::Chan(*end)),
             TyKind::Vec(_) => Some(TyCtor::Vec),
             TyKind::Adt(id) => Some(match &self.adt(*id).generic {
@@ -523,6 +525,8 @@ impl TyCtx {
                 TyKind::Dyn(_) => return missing(ty),
                 // Only one goroutine may join it.
                 TyKind::Task(_) => return missing(ty),
+                // A clone would read the contents without locking them.
+                TyKind::Mutex(_) => return missing(ty),
                 TyKind::Tuple(_)
                 | TyKind::Adt(_)
                 | TyKind::Box(_)
@@ -570,6 +574,7 @@ impl TyCtx {
             TyKind::Param(_)
             | TyKind::Ref(..)
             | TyKind::Task(_)
+            | TyKind::Mutex(_)
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
             | TyKind::Dyn(_)
@@ -595,6 +600,7 @@ impl TyCtx {
             | TyKind::Param(_)
             | TyKind::Ref(..)
             | TyKind::Task(_)
+            | TyKind::Mutex(_)
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
             | TyKind::Dyn(_)
@@ -620,6 +626,7 @@ impl TyCtx {
             | TyKind::Param(_)
             | TyKind::Ref(..)
             | TyKind::Task(_)
+            | TyKind::Mutex(_)
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
             | TyKind::Dyn(_)
@@ -654,6 +661,7 @@ impl TyCtx {
             | TyKind::Box(_)
             | TyKind::Rc(_)
             | TyKind::Task(_)
+            | TyKind::Mutex(_)
             | TyKind::Chan(..)
             | TyKind::Vec(_)
             | TyKind::Fn { .. }
@@ -721,7 +729,10 @@ impl TyCtx {
             // ends. A clone of a channel end is another handle. The values
             // still in a channel are dropped with it; it can't be compared,
             // hashed or printed with `{}`.
-            TyKind::Task(inner) | TyKind::Chan(_, inner) => match op {
+            // A mutex is dropped with its contents, and nothing else
+            // looks inside: no clone, no comparison, and `{:?}` prints
+            // only the type.
+            TyKind::Task(inner) | TyKind::Chan(_, inner) | TyKind::Mutex(inner) => match op {
                 Op::Drop => vec![*inner],
                 Op::Clone | Op::Eq | Op::Ord | Op::Hash | Op::Display => vec![],
             },

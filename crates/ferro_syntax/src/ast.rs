@@ -359,6 +359,35 @@ pub struct Arm {
     pub body: ExprId,
 }
 
+/// An arm of a `select`.
+#[derive(Debug)]
+pub struct SelectArm {
+    pub kind: SelectArmKind,
+    pub body: ExprId,
+    /// What stands before `=>`.
+    pub head: Span,
+}
+
+#[derive(Debug)]
+pub enum SelectArmKind {
+    /// `pat = expr`, where `expr` should be `rx.recv()`.
+    Recv(PatId, ExprId),
+    /// `default`: runs when no receiver is ready.
+    Default,
+    /// Something else before `=>`, such as `tx.send(v)` (E0603).
+    Other(ExprId),
+}
+
+impl SelectArmKind {
+    /// The expression before `=>`, if there is one.
+    pub fn head(&self) -> Option<ExprId> {
+        match *self {
+            SelectArmKind::Recv(_, e) | SelectArmKind::Other(e) => Some(e),
+            SelectArmKind::Default => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Expr {
     pub kind: ExprKind,
@@ -430,6 +459,10 @@ pub enum ExprKind {
     For(PatId, ForTarget, Block),
     /// `match scrutinee { arms }`
     Match(ExprId, Vec<Arm>),
+    /// `select { pat = rx.recv() => body ... default => body }`: waits
+    /// for one of the receivers. The parser takes any arm with `=` before
+    /// its `=>`; the type checker wants a receive (E0603).
+    Select(Vec<SelectArm>),
     Loop(Block),
     Block(Block),
     Break(Option<ExprId>),

@@ -1,0 +1,31 @@
+// A generated helper that runs code of the program while a mutex is
+// held. `<` on vectors calls the `cmp` of each element. That code
+// locks the mutex again, which this goroutine holds: a panic, not a race.
+type Probe struct {
+    home: Rc[Mutex[Vec[Probe]]]
+}
+
+impl Ord for Probe {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.home.lock(fn(v) => v.len())
+        Ordering.Equal
+    }
+}
+
+fn main() {
+    let home: Rc[Mutex[Vec[Probe]]] = Rc.new(Mutex.new(Vec.new()))
+    home.lock(fn(v) {
+        v.push(Probe { home: home.clone() })
+        v.push(Probe { home: home.clone() })
+    })
+    println("{} probes", home.lock(fn(v) => v.len()))
+    home.lock(fn(v) {
+        let less = *v < *v
+    })
+    println("never")
+}
+
+// expect:
+// 2 probes
+// expect-exit: 101
+// expect-stderr: panic at mutex_in_ord.fe:10:9: mutex already locked by this goroutine

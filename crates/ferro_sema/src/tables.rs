@@ -209,6 +209,8 @@ pub enum MethodRes {
     /// `tx.send(v)` or `rx.recv()`. The receiver is borrowed (through any
     /// references and boxes).
     Chan(ChanMethod),
+    /// `Mutex.new(v)`, `Mutex.into_inner(m)` or `m.lock(f)`.
+    Mutex(MutexFn),
     /// `std.mem.swap(a, b)`: exchanges the values behind two `&mut T`.
     MemSwap,
     /// `std.mem.replace(dest, v)`: stores `v` behind the `&mut T` `dest`
@@ -272,9 +274,10 @@ impl MethodRes {
             MethodRes::Op(op, _) => Some(op.receiver()),
             MethodRes::String(m) => Some(m.receiver()),
             MethodRes::Vec(m) => Some(m.receiver()),
-            MethodRes::Clone | MethodRes::IsVariant(_) | MethodRes::Chan(_) => {
-                Some(ReceiverKind::Ref)
-            }
+            MethodRes::Clone
+            | MethodRes::IsVariant(_)
+            | MethodRes::Chan(_)
+            | MethodRes::Mutex(MutexFn::Lock) => Some(ReceiverKind::Ref),
             // Its field is only borrowed.
             MethodRes::Field { mutable: false, .. } => Some(ReceiverKind::Ref),
             MethodRes::Field { mutable: true, .. } => Some(ReceiverKind::RefMut),
@@ -290,6 +293,7 @@ impl MethodRes {
             | MethodRes::BoxNew
             | MethodRes::BoxInner
             | MethodRes::Rc(_)
+            | MethodRes::Mutex(MutexFn::New | MutexFn::IntoInner)
             | MethodRes::MemSwap
             | MethodRes::MemReplace
             | MethodRes::MemTake
@@ -315,10 +319,13 @@ impl MethodRes {
             | MethodRes::EnumFn(_)
             | MethodRes::VecFn(_)
             | MethodRes::Chan(_)
+            | MethodRes::Mutex(MutexFn::Lock)
             | MethodRes::Field { .. } => ArgUse::Params,
-            MethodRes::BoxNew | MethodRes::BoxInner | MethodRes::UnwrapOr | MethodRes::MemDrop => {
-                ArgUse::Owned
-            }
+            MethodRes::BoxNew
+            | MethodRes::BoxInner
+            | MethodRes::UnwrapOr
+            | MethodRes::MemDrop
+            | MethodRes::Mutex(MutexFn::New | MutexFn::IntoInner) => ArgUse::Owned,
             MethodRes::Rc(f) => f.args(),
             MethodRes::Cast(_)
             | MethodRes::Clone
@@ -328,6 +335,30 @@ impl MethodRes {
             | MethodRes::IsVariant(_)
             | MethodRes::Unwrap
             | MethodRes::VariantToOption(_) => ArgUse::None,
+        }
+    }
+}
+
+/// The functions of `Mutex[T]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MutexFn {
+    /// `Mutex.new(v: T) -> Mutex[T]`: a new mutex that holds `v`.
+    New,
+    /// `Mutex.into_inner(m: Mutex[T]) -> T`: takes the value out.
+    IntoInner,
+    /// `m.lock(f: &mut fn(&mut T) -> R) -> R`: waits for the mutex, calls
+    /// `f` with its value, and lets go. The receiver is borrowed (through
+    /// any references, boxes and `Rc`s). Locking a mutex that the same
+    /// goroutine holds panics.
+    Lock,
+}
+
+impl MutexFn {
+    pub fn name(self) -> &'static str {
+        match self {
+            MutexFn::New => "new",
+            MutexFn::IntoInner => "into_inner",
+            MutexFn::Lock => "lock",
         }
     }
 }
@@ -481,15 +512,19 @@ pub enum TimeFn {
     SleepMs,
     /// `now_ms() -> int`: milliseconds on a clock that never goes back.
     NowMs,
+    /// `after_ms(n: int) -> Receiver[()]`: a channel that gets one `()`
+    /// after `n` milliseconds.
+    AfterMs,
 }
 
 impl TimeFn {
-    pub const ALL: [TimeFn; 2] = [TimeFn::SleepMs, TimeFn::NowMs];
+    pub const ALL: [TimeFn; 3] = [TimeFn::SleepMs, TimeFn::NowMs, TimeFn::AfterMs];
 
     pub fn name(self) -> &'static str {
         match self {
             TimeFn::SleepMs => "sleep_ms",
             TimeFn::NowMs => "now_ms",
+            TimeFn::AfterMs => "after_ms",
         }
     }
 
@@ -497,11 +532,17 @@ impl TimeFn {
         TimeFn::ALL.into_iter().find(|f| f.name() == name)
     }
 
-    /// The parameters, and the result.
-    pub fn sig(self) -> (&'static [crate::Ty], crate::Ty) {
+    /// The parameters, and the result. The `Receiver[()]` of `after_ms`
+    /// is made by sema when it checks a call.
+    pub fn sig(self, tcx: &crate::TyCtx) -> (&'static [crate::Ty], crate::Ty) {
         match self {
             TimeFn::SleepMs => (&[crate::Ty::I64], crate::Ty::UNIT),
             TimeFn::NowMs => (&[], crate::Ty::I64),
+            TimeFn::AfterMs => {
+                let rx = crate::TyKind::Chan(crate::ChanEnd::Receiver, crate::Ty::UNIT);
+                let rx = tcx.lookup(&rx).unwrap_or(crate::Ty::ERROR);
+                (&[crate::Ty::I64], rx)
+            }
         }
     }
 }
@@ -860,10 +901,11 @@ pub struct Tables {
     pub fn_values: HashMap<ExprId, FnId>,
     /// What is known about each closure, by the literal.
     pub closures: HashMap<ExprId, ClosureInfo>,
-    /// The `go` expressions that end a block whose value is `()`, as in
-    /// `for c in conns { go serve(c) }`. Each is a statement: its task is
+    /// The `go` expressions and the calls that end a block whose value is
+    /// `()` but give something else, as in `for c in conns { go serve(c) }`
+    /// or `while n > 0 { v.pop() }`. Each is a statement: its value is
     /// dropped and the block gives `()`.
-    pub go_stmts: std::collections::HashSet<ExprId>,
+    pub stmt_tails: std::collections::HashSet<ExprId>,
     pub main_fn: Option<FnId>,
     /// The tests, for `ferro test`: see `find_tests`.
     pub tests: Vec<FnId>,

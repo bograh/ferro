@@ -1,0 +1,29 @@
+// A program's own `Mutex` wins over the built-in one.
+type Mutex[T] struct {
+    value: T
+    locks: int
+}
+
+impl[T] Mutex[T] {
+    fn new(value: T) -> Mutex[T] {
+        Mutex { value: value, locks: 0 }
+    }
+
+    fn lock(&mut self, f: &mut fn(&mut T)) {
+        self.locks += 1
+        f(&mut self.value)
+    }
+}
+
+fn main() {
+    var m = Mutex.new(3)
+    m.lock(fn(v) { *v += 1 })
+    m.lock(fn(v) { *v += 1 })
+    println("{} {}", m.value, m.locks)
+    let other: Mutex[String] = Mutex.new("own")
+    println("{:?}", other)
+}
+
+// expect:
+// 5 2
+// Mutex { value: "own", locks: 0 }

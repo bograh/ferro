@@ -16,12 +16,14 @@ mod hints;
 mod impls;
 mod infer;
 mod method;
+mod mutex;
 mod option;
 mod own;
 mod packages;
 mod pat;
 mod public;
 mod rc;
+mod select;
 mod string;
 mod tables;
 mod test_fns;
@@ -34,8 +36,8 @@ pub use check::{check, check_with};
 pub use format::FmtPiece;
 pub use tables::{
     ArgUse, Builtin, CallRes, Capture, CaptureBy, ChanMethod, ClosureInfo, ClosureMode, Coercion,
-    EnumFn, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, MethodRes, RcFn, Res, StringMethod,
-    Tables, TimeFn, TraitItem, VecFn, VecMethod,
+    EnumFn, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, MethodRes, MutexFn, RcFn, Res,
+    StringMethod, Tables, TimeFn, TraitItem, VecFn, VecMethod,
 };
 pub use test_fns::find_tests;
 pub use traits::{

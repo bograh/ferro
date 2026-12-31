@@ -1,0 +1,113 @@
+// `select`: with and without `default`, as an expression, on closed
+// channels, on receivers in fields and behind an `Rc`, with values that
+// need dropping, and with `after_ms`.
+type Inbox struct {
+    names: Receiver[String]
+    numbers: Rc[Receiver[int]]
+}
+
+fn first(inbox: &Inbox) -> String {
+    select {
+        n = inbox.names.recv() => format("name {:?}", n)
+        n = inbox.numbers.recv() => format("number {:?}", n)
+    }
+}
+
+fn poll(rx: &Receiver[int]) -> Option[int] {
+    return select {
+        v = rx.recv() => v
+        default => None
+    }
+}
+
+fn main() {
+    let (names_tx, names) = chan[String](4)
+    let (numbers_tx, numbers) = chan[int](4)
+    let inbox = Inbox { names: names, numbers: Rc.new(numbers) }
+
+    // Nothing is ready: the `default` arm runs.
+    let r = select {
+        _ = inbox.names.recv() => "name"
+        _ = inbox.numbers.recv() => "number"
+        default => "nothing yet"
+    }
+    println("{}", r)
+    println("{:?}", poll(&inbox.numbers))
+
+    // One is ready.
+    names_tx.send("ada")
+    println("{}", first(&inbox))
+    numbers_tx.send(7)
+    println("{}", first(&inbox))
+
+    // A value sent from another goroutine, while `select` waits.
+    let tx = numbers_tx.clone()
+    let t = go fn() {
+        std.time.sleep_ms(10)
+        tx.send(42)
+    }
+    println("{}", first(&inbox))
+    t.join()
+
+    // A closed channel is ready, and gives `None`.
+    std.mem.drop(names_tx)
+    println("{}", first(&inbox))
+
+    // A value that isn't picked stays in its channel.
+    numbers_tx.send(1)
+    numbers_tx.send(2)
+    var got: Vec[int] = Vec.new()
+    while let Some(n) = poll(&inbox.numbers) {
+        got.push(n)
+    }
+    println("{:?}", got)
+
+    // A timer.
+    let start = std.time.now_ms()
+    let timeout = std.time.after_ms(30)
+    var polls = 0
+    loop {
+        select {
+            v = timeout.recv() => {
+                println("timeout {:?}", v)
+                break
+            }
+            default => polls += 1
+        }
+        std.time.sleep_ms(1)
+    }
+    println("{} {}", polls > 0, std.time.now_ms() - start >= 30)
+    println("{:?}", timeout.recv())
+    println("{:?}", timeout)
+
+    // Each arm can give a value, and the values are dropped as usual.
+    let (tx, rx) = chan[Vec[String]](1)
+    tx.send(vec["a", "b"])
+    let n = select {
+        v = rx.recv() => match v {
+            Some(words) => words.len()
+            None => 0
+        }
+    }
+    println("{}", n)
+    tx.send(vec["dropped"])
+    select {
+        _ = rx.recv() => println("received and dropped")
+    }
+}
+
+// sanitize: thread
+// expect:
+// nothing yet
+// None
+// name Some("ada")
+// number Some(7)
+// number Some(42)
+// name None
+// [1, 2]
+// timeout Some(())
+// true true
+// None
+// Receiver[()]
+// 2
+// received and dropped

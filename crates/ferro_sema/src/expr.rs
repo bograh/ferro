@@ -243,7 +243,15 @@ impl Checker<'_> {
             ExprKind::StructLit(name, fields) => self.struct_lit(e, *name, fields, expected),
             ExprKind::If(cond, then, els) => {
                 self.expect(*cond, Ty::BOOL);
-                let then_ty = self.block(then, expected);
+                // Without `else`, the block gives `()`.
+                let then_ty = self.block(
+                    then,
+                    if els.is_none() {
+                        Some(Ty::UNIT)
+                    } else {
+                        expected
+                    },
+                );
                 self.if_else_ty(then, then_ty, *els, expected)
             }
             ExprKind::IfLet(pat, scrut, then, els) => {
@@ -252,6 +260,7 @@ impl Checker<'_> {
             ExprKind::WhileLet(pat, scrut, body) => self.while_let(*pat, *scrut, body),
             ExprKind::For(pat, target, body) => self.for_expr(*pat, *target, body),
             ExprKind::Match(scrut, arms) => self.match_expr(*scrut, arms, expected),
+            ExprKind::Select(arms) => self.select_expr(arms, expected),
             ExprKind::While(cond, body) => {
                 self.expect(*cond, Ty::BOOL);
                 self.loops.push(LoopCx {

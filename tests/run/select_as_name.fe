@@ -1,0 +1,72 @@
+// `select` is a keyword only where `{` follows it and it starts a
+// statement or stands after `=`, `=>` or `return`. Everywhere else it is
+// a name, so programs that use it as one keep working.
+type Menu struct {
+    select: bool
+}
+
+fn select(n: int) -> int {
+    n * 2
+}
+
+fn pick(rx: &Receiver[int]) -> int {
+    let v = match true {
+        true => select {
+            v = rx.recv() => v.unwrap_or(0)
+        }
+        false => 0
+    }
+    v
+}
+
+fn main() {
+    println("call {}", select(3))
+    let select = true
+    if select {
+        println("if select")
+    }
+    var select = 2
+    while select > 0 {
+        select -= 1
+    }
+    println("while select {}", select)
+    var select = true
+    while select {
+        select = false
+    }
+    println("while select {}", select)
+    let on = true
+    match on {
+        true => println("match on")
+        false => {}
+    }
+    let select = Menu { select: true }
+    match select {
+        Menu { select: true } => println("match select")
+        _ => {}
+    }
+    if select.select {
+        println("field select")
+    }
+
+    let (tx, rx) = chan[int](2)
+    tx.send(5)
+    var x = 0
+    x = select {
+        v = rx.recv() => v.unwrap_or(0)
+    }
+    println("assigned {}", x)
+    tx.send(6)
+    println("after => {}", pick(&rx))
+}
+
+// expect:
+// call 6
+// if select
+// while select 0
+// while select false
+// match on
+// match select
+// field select
+// assigned 5
+// after => 6

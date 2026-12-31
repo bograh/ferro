@@ -1,0 +1,30 @@
+// Two goroutines lock two mutexes in opposite orders, and nothing else
+// runs: a deadlock, which the program reports.
+fn main() {
+    let a = Rc.new(Mutex.new(1))
+    let b = Rc.new(Mutex.new(2))
+    let (a1, b1) = (a.clone(), b.clone())
+    let t1 = go fn() {
+        a1.lock(fn(x) {
+            std.time.sleep_ms(50)
+            b1.lock(fn(y) { *y += *x })
+        })
+    }
+    let (a2, b2) = (a.clone(), b.clone())
+    let t2 = go fn() {
+        b2.lock(fn(y) {
+            std.time.sleep_ms(50)
+            a2.lock(fn(x) { *x += *y })
+        })
+    }
+    t1.join()
+    t2.join()
+    println("never")
+}
+
+// sanitize: thread
+// expect-exit: 101
+// expect-stderr: deadlock: every goroutine is waiting
+// expect-stderr:   goroutine 0 (main)  t1.join()   at mutex_deadlock.fe:20:5
+// expect-stderr:   goroutine 1         b1.lock(..) at mutex_deadlock.fe:10:13
+// expect-stderr:   goroutine 2         a2.lock(..) at mutex_deadlock.fe:17:13

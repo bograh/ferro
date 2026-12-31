@@ -1,0 +1,31 @@
+// Only a call on the last line of a `()` block drops its value. Other
+// values there are still errors, and so is a call in a block that must
+// give something else.
+fn len_of(v: &Vec[int]) -> int {
+    v.len()
+}
+
+fn count(v: Vec[int]) {
+    v.len() + 1  // error: E0202 @ 9
+}
+
+fn first(v: &Vec[int]) {
+    v[0]  // error: E0202 @ 13
+}
+
+fn wants_int(v: &Vec[int]) -> int {
+    println("{:?}", v)  // error: E0202 @ 17
+}
+
+fn main() {
+    let v = vec[1]
+    let n: int = {
+        len_of(&v)
+    }
+    let s: String = if n > 0 {  // error: E0202 @ 25
+        len_of(&v)
+    } else {
+        "none"  // error: E0202 @ 27
+    }
+    count(v)
+}
