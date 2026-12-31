@@ -1,0 +1,100 @@
+// Channels that carry channels. A request carries the sender its answer
+// goes to, and a receiver can be handed to the goroutine that will read
+// from it.
+
+type Request struct {
+    n: int
+    reply: Sender[int]
+}
+
+// Answers requests until every client is gone.
+fn server(requests: Receiver[Request]) -> int {
+    var served = 0
+    while let Some(req) = requests.recv() {
+        let _ = req.reply.send(req.n * req.n)
+        served += 1
+    }
+    served
+}
+
+// Asks for the squares of `from` to `from + count - 1`, each on a channel
+// of its own, and adds them up.
+fn client(requests: Sender[Request], from: int, count: int) -> int {
+    var sum = 0
+    for n in from..from + count {
+        let (reply, answer) = chan[int](0)
+        let _ = requests.send(Request { n, reply })
+        sum += answer.recv().unwrap_or(0)
+    }
+    sum
+}
+
+// Receives the receivers sent to it, and empties each in turn.
+fn reader(inboxes: Receiver[Receiver[String]]) -> Vec[String] {
+    var lines: Vec[String] = Vec.new()
+    while let Some(inbox) = inboxes.recv() {
+        while let Some(line) = inbox.recv() {
+            lines.push(line)
+        }
+    }
+    lines
+}
+
+fn main() {
+    let (requests, incoming) = chan[Request](0)
+    let s = go server(incoming)
+    var clients: Vec[Task[int]] = Vec.new()
+    for c in 0..10 {
+        clients.push(go client(requests.clone(), c * 100, 100))
+    }
+    std.mem.drop(requests)
+    var sum = 0
+    while let Some(t) = clients.pop() {
+        sum += t.join()
+    }
+    println("{} served, sum {}", s.join(), sum)
+
+    // `main` makes three channels and hands their receivers to a
+    // goroutine, then sends on each.
+    let (inboxes, to_read) = chan[Receiver[String]](0)
+    let r = go reader(to_read)
+    for i in 0..3 {
+        let (tx, rx) = chan[String](1)
+        let _ = inboxes.send(rx)
+        for j in 0..2 {
+            let _ = tx.send(format("{}.{}", i, j))
+        }
+    }
+    std.mem.drop(inboxes)
+    println("{:?}", r.join())
+
+    // A sender goes to a goroutine and comes back through another
+    // channel; the first channel closes when its last sender, the one
+    // that travelled, is dropped.
+    let (tx, rx) = chan[int](4)
+    let (out, back) = chan[Sender[int]](0)
+    let (handles, handle_rx) = chan[Sender[int]](0)
+    let relay = go fn() {
+        while let Some(h) = handle_rx.recv() {
+            let _ = h.send(1)
+            let _ = out.send(h)
+        }
+    }
+    let _ = handles.send(tx)
+    let tx = back.recv().unwrap()
+    let _ = tx.send(2)
+    std.mem.drop(handles)
+    relay.join()
+    std.mem.drop(tx)
+    var got: Vec[int] = Vec.new()
+    while let Some(v) = rx.recv() {
+        got.push(v)
+    }
+    println("{:?} {:?}", got, back.recv())
+}
+
+// sanitize: thread
+// expect:
+// 1000 served, sum 332833500
+// ["0.0", "0.1", "1.0", "1.1", "2.0", "2.1"]
+// [1, 2] None

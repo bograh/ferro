@@ -1,0 +1,29 @@
+// Three goroutines in a ring: each sends to the next before it receives
+// from the one before, on unbuffered channels. Each waits for the next to
+// receive, so none ever does, and `main` waits for the first of them.
+
+fn pass_on(id: int, inbox: Receiver[int], next: Sender[int]) -> int {
+    let _ = next.send(id)
+    inbox.recv().unwrap_or(-1)
+}
+
+fn main() {
+    let (tx_a, rx_a) = chan[int](0)
+    let (tx_b, rx_b) = chan[int](0)
+    let (tx_c, rx_c) = chan[int](0)
+    let a = go pass_on(1, rx_a, tx_b)
+    let b = go pass_on(2, rx_b, tx_c)
+    let c = go pass_on(3, rx_c, tx_a)
+    println("started")
+    println("{} {} {}", a.join(), b.join(), c.join())
+}
+
+// sanitize: thread
+// expect:
+// started
+// expect-exit: 101
+// expect-stderr: deadlock: every goroutine is waiting
+// expect-stderr:   goroutine 0 (main)  a.join()      at chan_deadlock_cycle.fe:18:25
+// expect-stderr:   goroutine 1         next.send(..) at chan_deadlock_cycle.fe:6:13
+// expect-stderr:   goroutine 2         next.send(..) at chan_deadlock_cycle.fe:6:13
+// expect-stderr:   goroutine 3         next.send(..) at chan_deadlock_cycle.fe:6:13

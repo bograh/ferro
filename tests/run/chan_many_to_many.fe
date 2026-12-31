@@ -1,0 +1,99 @@
+// Many goroutines send on one channel and many receive from it. Each value
+// arrives exactly once, and each receiver gets one sender's values in the
+// order they were sent.
+
+fn send_all(tx: Sender[(int, int)], id: int, count: int) {
+    for seq in 0..count {
+        if tx.send((id, seq)).is_err() {
+            panic("receivers gone")
+        }
+    }
+}
+
+fn collect(rx: Receiver[(int, int)]) -> Vec[(int, int)] {
+    var got: Vec[(int, int)] = Vec.new()
+    while let Some(v) = rx.recv() {
+        got.push(v)
+    }
+    got
+}
+
+// Whether each sender's values in `got` come in the order they were sent.
+fn in_order(got: &Vec[(int, int)], senders: int) -> bool {
+    var last: Vec[int] = Vec.new()
+    for _ in 0..senders {
+        last.push(-1)
+    }
+    for v in got {
+        let (id, seq) = *v
+        if seq <= last[id] {
+            return false
+        }
+        last[id] = seq
+    }
+    true
+}
+
+fn run(senders: int, receivers: int, count: int, capacity: int) {
+    let (tx, rx) = chan[(int, int)](capacity)
+    for id in 0..senders {
+        go send_all(tx.clone(), id, count)
+    }
+    // The goroutines hold the only senders now: the channel closes when
+    // the last of them ends.
+    std.mem.drop(tx)
+    var tasks: Vec[Task[Vec[(int, int)]]] = Vec.new()
+    for _ in 0..receivers {
+        tasks.push(go collect(rx.clone()))
+    }
+    std.mem.drop(rx)
+    var all: Vec[(int, int)] = Vec.new()
+    var ordered = true
+    while let Some(t) = tasks.pop() {
+        let got = t.join()
+        ordered = ordered && in_order(&got, senders)
+        for v in &got {
+            all.push(*v)
+        }
+    }
+    all.sort_by(fn(a, b) => a < b)
+    var each_once = all.len() == senders * count
+    var i = 0
+    for id in 0..senders {
+        for seq in 0..count {
+            each_once = each_once && all[i] == (id, seq)
+            i += 1
+        }
+    }
+    println(
+        "{} senders, {} receivers, capacity {}: {} values, each once {}, in order {}",
+        senders,
+        receivers,
+        capacity,
+        all.len(),
+        each_once,
+        ordered,
+    )
+}
+
+fn main() {
+    run(1, 1, 1000, 0)
+    run(8, 1, 1000, 0)
+    run(8, 1, 1000, 16)
+    run(1, 8, 1000, 4)
+    run(8, 8, 1000, 0)
+    run(8, 8, 1000, 1)
+    run(16, 4, 500, 64)
+    run(4, 16, 500, 3)
+}
+
+// sanitize: thread
+// expect:
+// 1 senders, 1 receivers, capacity 0: 1000 values, each once true, in order true
+// 8 senders, 1 receivers, capacity 0: 8000 values, each once true, in order true
+// 8 senders, 1 receivers, capacity 16: 8000 values, each once true, in order true
+// 1 senders, 8 receivers, capacity 4: 1000 values, each once true, in order true
+// 8 senders, 8 receivers, capacity 0: 8000 values, each once true, in order true
+// 8 senders, 8 receivers, capacity 1: 8000 values, each once true, in order true
+// 16 senders, 4 receivers, capacity 64: 8000 values, each once true, in order true
+// 4 senders, 16 receivers, capacity 3: 2000 values, each once true, in order true

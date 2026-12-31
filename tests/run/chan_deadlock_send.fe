@@ -1,0 +1,28 @@
+// A goroutine sends on an unbuffered channel that nobody receives from,
+// while `main` waits for it: the receiver is alive, so the `send` can
+// neither go through nor fail.
+
+fn produce(tx: Sender[String], n: int) -> int {
+    for i in 0..n {
+        let _ = tx.send(format("item {}", i))
+    }
+    n
+}
+
+fn main() {
+    let (tx, rx) = chan[String](0)
+    let t = go produce(tx, 3)
+    println("{:?}", rx.recv())
+    println("joining")
+    println("{}", t.join())
+    println("{:?}", rx.recv())
+}
+
+// sanitize: thread
+// expect:
+// Some("item 0")
+// joining
+// expect-exit: 101
+// expect-stderr: deadlock: every goroutine is waiting
+// expect-stderr:   goroutine 0 (main)  t.join()    at chan_deadlock_send.fe:17:19
+// expect-stderr:   goroutine 1         tx.send(..) at chan_deadlock_send.fe:7:17

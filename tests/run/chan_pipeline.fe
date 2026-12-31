@@ -1,0 +1,89 @@
+// A pipeline: each stage is a goroutine that receives from the one before
+// and sends to the one after. When a stage's input closes, it ends, which
+// drops its sender and closes the next stage's input.
+
+fn numbers(n: int, out: Sender[int]) {
+    for i in 1..n + 1 {
+        let _ = out.send(i)
+    }
+}
+
+fn square(input: Receiver[int], out: Sender[int]) {
+    while let Some(n) = input.recv() {
+        let _ = out.send(n * n)
+    }
+}
+
+fn keep_odd(input: Receiver[int], out: Sender[int]) {
+    while let Some(n) = input.recv() {
+        if n % 2 == 1 {
+            let _ = out.send(n)
+        }
+    }
+}
+
+fn add_one(input: Receiver[int], out: Sender[int]) {
+    while let Some(n) = input.recv() {
+        let _ = out.send(n + 1)
+    }
+}
+
+fn label(input: Receiver[int], out: Sender[String]) {
+    var i = 0
+    while let Some(n) = input.recv() {
+        let _ = out.send(format("#{} {}", i, n))
+        i += 1
+    }
+}
+
+fn main() {
+    // Five stages, with channels of several capacities between them.
+    let (tx1, rx1) = chan[int](0)
+    let (tx2, rx2) = chan[int](1)
+    let (tx3, rx3) = chan[int](0)
+    let (tx4, rx4) = chan[int](5)
+    let (tx5, rx5) = chan[String](0)
+    go numbers(10, tx1)
+    go square(rx1, tx2)
+    go keep_odd(rx2, tx3)
+    go add_one(rx3, tx4)
+    go label(rx4, tx5)
+    while let Some(s) = rx5.recv() {
+        println("{}", s)
+    }
+
+    // A thousand stages that each add one, and a lot of values through
+    // them: they arrive in order.
+    let (first, rx) = chan[int](0)
+    var input = rx
+    for _ in 0..1000 {
+        let (tx, next) = chan[int](0)
+        go add_one(input, tx)
+        input = next
+    }
+    let feed = go fn() {
+        for i in 0..200 {
+            let _ = first.send(i)
+        }
+    }
+    var expected = 1000
+    var sum = 0
+    while let Some(n) = input.recv() {
+        if n != expected {
+            println("out of order: {} for {}", n, expected)
+        }
+        expected += 1
+        sum += n
+    }
+    feed.join()
+    println("{} values, sum {}", expected - 1000, sum)
+}
+
+// sanitize: thread
+// expect:
+// #0 2
+// #1 10
+// #2 26
+// #3 50
+// #4 82
+// 200 values, sum 219900
