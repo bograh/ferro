@@ -86,6 +86,18 @@ fn moved_error(m: &FirModule, f: &FirFn, l: Local, used: Span, moved: Span) -> D
     let d = d.note(format!(
         "`{name}` has type `{ty}`, which is moved, not copied"
     ));
+    if m.tcx.task_result(decl.ty).is_some() {
+        return d.note("a task is joined once: `join` takes it");
+    }
+    if into_goroutine(f, moved) {
+        let d = d.note("a goroutine owns everything it is given");
+        if !m.tcx.satisfies(decl.ty, Bound::Clone) {
+            return d;
+        }
+        return d.hint(format!(
+            "to use both, give the goroutine a copy, made before it: `let x = {name}.clone()`, or share the value through an `Rc`"
+        ));
+    }
     if closure {
         let d = match env.is_none_or(|env| is_stored(f, env)) {
             true => d.note("a closure takes what it uses, unless it is passed straight to a function that takes a `&fn(..)` or `&mut fn(..)`"),
@@ -103,6 +115,18 @@ fn moved_error(m: &FirModule, f: &FirFn, l: Local, used: Span, moved: Span) -> D
     d.hint(format!(
         "borrow it with `&{name}` instead of moving it{copy}"
     ))
+}
+
+/// Whether the move at `moved` is into a goroutine: it is part of a `go`.
+fn into_goroutine(f: &FirFn, moved: Span) -> bool {
+    f.blocks.iter().any(|bb| match &bb.term {
+        Terminator::Call {
+            callee: Callee::Go(_),
+            span,
+            ..
+        } => span.lo <= moved.lo && moved.hi <= span.hi,
+        _ => false,
+    })
 }
 
 /// The environment that the move of `l` at `moved` is for, if it is into a

@@ -74,7 +74,10 @@ pub fn terminator_effects(t: &Terminator) -> Vec<Effect> {
                 | Callee::ChanNew
                 | Callee::Chan(..)
                 | Callee::ReadLine
-                | Callee::ReadFile => {}
+                | Callee::ReadFile
+                | Callee::Go(_)
+                | Callee::TaskJoin
+                | Callee::Time(_) => {}
             }
             write_effects(dest, &mut out);
         }
@@ -430,6 +433,7 @@ mod tests {
             name: "f".into(),
             symbol: "f_f".into(),
             package: PackageId::ROOT,
+            span: ferro_diag::Span::default(),
             generics: vec![],
             trait_method: None,
             type_args: vec![],

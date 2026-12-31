@@ -93,6 +93,7 @@ impl Checker<'_> {
             ExprKind::Binary(op, a, b) => self.binary(e, *op, *a, *b, expected),
             ExprKind::Assign(op, lhs, rhs) => self.assign(*op, *lhs, *rhs),
             ExprKind::Call(callee, args) => self.call(e, *callee, args, expected),
+            ExprKind::Go(inner) => self.go_expr(e, *inner, expected),
             ExprKind::MethodCall(recv, name, args) => {
                 self.method_call(e, *recv, *name, args, expected)
             }

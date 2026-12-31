@@ -166,6 +166,10 @@ pub enum TyKind {
     /// `Rc[T]`: a handle to a `T` on the heap that other handles may
     /// share. The `T` can't change, and is dropped with the last handle.
     Rc(Ty),
+    /// `Task[T]`: a handle to a goroutine that gives a `T`, made by `go`.
+    /// `join` waits for the value; dropping the handle lets the goroutine
+    /// go on alone. It can't be cloned, so one goroutine at most joins it.
+    Task(Ty),
     /// `Sender[T]` or `Receiver[T]`: a handle to one end of a channel of
     /// `T`s. A clone is another handle to the same channel. The channel
     /// is freed with the last handle of either kind, and drops the values
@@ -468,6 +472,8 @@ pub struct TyCtx {
     has_fn: bool,
     /// The same for `dyn` types.
     has_dyn: bool,
+    /// The same for tasks.
+    has_task: bool,
     /// Whether a `Sender` or `Receiver` type was made.
     has_chan: bool,
     // For `traits`.
@@ -503,6 +509,7 @@ impl TyCtx {
             drops_cached: Cell::new(false),
             has_fn: false,
             has_dyn: false,
+            has_task: false,
             has_chan: false,
             traits: vec![],
             impls: vec![],
@@ -612,6 +619,7 @@ impl TyCtx {
             | TyKind::Box(_)
             | TyKind::Vec(_)
             | TyKind::Rc(_)
+            | TyKind::Task(_)
             | TyKind::Chan(..)
             | TyKind::Int(_)
             | TyKind::Float(_)
@@ -634,6 +642,7 @@ impl TyCtx {
         };
         self.has_fn |= matches!(kind, TyKind::Fn { .. } | TyKind::FnRef { .. });
         self.has_dyn |= matches!(kind, TyKind::Dyn(_));
+        self.has_task |= matches!(kind, TyKind::Task(_));
         self.has_chan |= matches!(kind, TyKind::Chan(..));
         self.types.push(info);
         self.map.insert(kind, ty);
@@ -656,7 +665,8 @@ impl TyCtx {
             | TyKind::Box(inner)
             | TyKind::Vec(inner)
             | TyKind::Rc(inner)
-            | TyKind::Chan(_, inner) => std::slice::from_ref(inner),
+            | TyKind::Task(inner) => std::slice::from_ref(inner),
+            TyKind::Chan(_, inner) => std::slice::from_ref(inner),
             TyKind::Adt(id) => match &self.adt(*id).generic {
                 Some((_, args)) => args,
                 None => &[],
@@ -919,6 +929,10 @@ impl TyCtx {
                 let inner = self.subst_inner(inner, map, done);
                 self.intern(TyKind::Rc(inner))
             }
+            TyKind::Task(inner) => {
+                let inner = self.subst_inner(inner, map, done);
+                self.intern(TyKind::Task(inner))
+            }
             TyKind::Chan(end, inner) => {
                 let inner = self.subst_inner(inner, map, done);
                 self.intern(TyKind::Chan(end, inner))
@@ -1004,19 +1018,19 @@ impl TyCtx {
     }
 
     /// Whether every type but a type parameter can be cloned: the program
-    /// has no impls, no functions as values and no `dyn` types.
+    /// has no impls, no functions as values, no `dyn` types and no tasks.
     pub fn all_clone(&self) -> bool {
-        self.impls.is_empty() && !self.has_fn && !self.has_dyn
+        self.impls.is_empty() && !self.has_fn && !self.has_dyn && !self.has_task
     }
 
-    /// The function or the `dyn` type that the compiler's clone of a `ty`
-    /// would have to clone, if there is one. A function may have captured
-    /// things that can't be cloned, and nothing says how to copy a value
-    /// of a type that isn't known. A clone of a reference or an `Rc` leaves
-    /// alone what it points to. For messages: `find_impl` decides whether a
-    /// type is `Clone`.
+    /// The function, the `dyn` type or the task that the compiler's clone
+    /// of a `ty` would have to clone, if there is one. A function may have
+    /// captured things that can't be cloned, nothing says how to copy a
+    /// value of a type that isn't known, and only one goroutine may join a
+    /// task. A clone of a reference or an `Rc` leaves alone what it points
+    /// to. For messages: `find_impl` decides whether a type is `Clone`.
     pub fn never_cloned(&self, ty: Ty) -> Option<Ty> {
-        if !self.has_fn && !self.has_dyn {
+        if !self.has_fn && !self.has_dyn && !self.has_task {
             return None;
         }
         let mut seen = HashSet::new();
@@ -1027,7 +1041,11 @@ impl TyCtx {
             }
             match self.kind(ty) {
                 // A function's captures are cloned as little as itself.
-                TyKind::Fn { .. } | TyKind::FnRef { .. } | TyKind::Env(_) | TyKind::Dyn(_) => {
+                TyKind::Fn { .. }
+                | TyKind::FnRef { .. }
+                | TyKind::Env(_)
+                | TyKind::Dyn(_)
+                | TyKind::Task(_) => {
                     return Some(ty);
                 }
                 TyKind::Tuple(elems) => todo.extend(elems),
@@ -1067,6 +1085,7 @@ impl TyCtx {
                 TyKind::Param(_) => params.push(ty),
                 TyKind::Ref(..)
                 | TyKind::Rc(_)
+                | TyKind::Task(_)
                 | TyKind::Chan(..)
                 | TyKind::Fn { .. }
                 | TyKind::FnRef { .. }
@@ -1180,6 +1199,7 @@ impl TyCtx {
             | TyKind::String
             | TyKind::Vec(_)
             | TyKind::Rc(_)
+            | TyKind::Task(_)
             | TyKind::Chan(..)
             | TyKind::Fn { .. }
             | TyKind::Dyn(_)
@@ -1266,6 +1286,14 @@ impl TyCtx {
                     && from.ret == to.ret
             }
             _ => false,
+        }
+    }
+
+    /// For `Task[T]`, the result type `T`; otherwise `None`.
+    pub fn task_result(&self, ty: Ty) -> Option<Ty> {
+        match self.kind(ty) {
+            TyKind::Task(inner) => Some(*inner),
+            _ => None,
         }
     }
 
@@ -1392,6 +1420,7 @@ impl TyCtx {
             | TyKind::String
             | TyKind::Vec(_)
             | TyKind::Rc(_)
+            | TyKind::Task(_)
             | TyKind::Chan(..)
             | TyKind::Dyn(_)
             | TyKind::Fn { .. } => true,
@@ -1463,6 +1492,7 @@ impl TyCtx {
             | TyKind::String
             | TyKind::Vec(_)
             | TyKind::Rc(_)
+            | TyKind::Task(_)
             | TyKind::Chan(..)
             | TyKind::Fn { .. }
             | TyKind::Dyn(_)
@@ -1616,6 +1646,7 @@ impl TyCtx {
             TyKind::String => ("String", ""),
             TyKind::Vec(_) => ("Vec[", "]"),
             TyKind::Rc(_) => ("Rc[", "]"),
+            TyKind::Task(_) => ("Task[", "]"),
             TyKind::Chan(end, _) => {
                 out.push_str(end.name());
                 ("[", "]")

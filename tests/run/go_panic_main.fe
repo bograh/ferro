@@ -1,0 +1,19 @@
+// A panic in `main` reads as it does in a program without goroutines.
+
+fn half(n: int) -> int {
+    n / 2
+}
+
+fn main() {
+    let t = go half(8)
+    let v = vec[1, 2, 3]
+    let i = t.join()
+    println("{}", i)
+    println("{}", v[i])
+}
+
+// sanitize: thread
+// expect:
+// 4
+// expect-exit: 101
+// expect-stderr: panic at go_panic_main.fe:12:19: index out of bounds: the len is 3 but the index is 4

@@ -206,6 +206,11 @@ impl Specializer {
                     Some((t, n)) => *callee = Callee::Dyn(t, n),
                     None => *i = self.target(*i, std::mem::take(args), *span)?,
                 },
+                // What a goroutine calls has a value receiver, and no
+                // `dyn` value can be moved.
+                Callee::Go(GoFn::Fn(i, args)) => {
+                    *i = self.target(*i, std::mem::take(args), *span)?
+                }
                 Callee::Dyn(..) => unreachable!("made here, once for each call"),
                 Callee::Op(op, ty) => {
                     if let Some(&Some(i)) = self.ops.get(&(*op, *ty)) {
@@ -226,7 +231,10 @@ impl Specializer {
                 | Callee::ChanNew
                 | Callee::Chan(..)
                 | Callee::ReadLine
-                | Callee::ReadFile => {}
+                | Callee::ReadFile
+                | Callee::Go(GoFn::Value)
+                | Callee::TaskJoin
+                | Callee::Time(_) => {}
             }
         }
         Ok(())
@@ -510,6 +518,7 @@ pub(crate) mod tests {
                 name: name.into(),
                 symbol: format!("f_{base}"),
                 package: PackageId::ROOT,
+                span: Span::default(),
                 generics: generics.to_vec(),
                 trait_method: None,
                 type_args: vec![],

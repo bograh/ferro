@@ -14,4 +14,4 @@ fn main() {
 // expect:
 // capacity 0 is fine: Sender[bool] Receiver[bool]
 // expect-exit: 101
-// expect-stderr: panic in goroutine 0 at chan_negative_capacity.fe:3:5: channel capacity is negative
+// expect-stderr: panic at chan_negative_capacity.fe:3:5: channel capacity is negative

@@ -801,6 +801,60 @@ impl Validator<'_> {
         }
     }
 
+    /// `go`: a call of `go` with `args`, which all move, into a task.
+    fn go_call(&self, go: &GoFn, args: &[Operand], dest_ty: Ty) -> Result<(), String> {
+        let (params, ret, name) = match go {
+            GoFn::Fn(i, type_args) => {
+                let Some(g) = self.m.fns.get(*i) else {
+                    return Err(format!("`go` of missing function #{i}"));
+                };
+                self.type_args(g, type_args)?;
+                let params = (1..=g.param_count)
+                    .map(|k| self.subst(g.locals[k].ty, g, type_args))
+                    .collect::<Vec<Ty>>();
+                (params, self.subst(g.ret_ty, g, type_args), g.name.clone())
+            }
+            GoFn::Value => {
+                let Some(first) = args.first() else {
+                    return Err("`go` of a function value without it".into());
+                };
+                let ty = self.operand_ty(first)?;
+                match self.m.tcx.fn_ty(ty) {
+                    Some(f) if !f.borrowed => {
+                        let mut params = vec![ty];
+                        params.extend(f.params);
+                        (params, f.ret, "a function value".to_string())
+                    }
+                    _ => {
+                        return Err(format!("`go` of a `{}`", self.ty_name(ty)));
+                    }
+                }
+            }
+        };
+        if args.len() != params.len() {
+            return Err(format!(
+                "`go` of `{name}` passes {} argument(s), expected {}",
+                args.len(),
+                params.len()
+            ));
+        }
+        for (k, (a, &param)) in args.iter().zip(&params).enumerate() {
+            let what = format!("argument {k} to `go` of `{name}`");
+            self.expect_ty(&what, self.operand_ty(a)?, param)?;
+            if self.m.tcx.contains_ref(param) {
+                return Err(format!("{what} borrows"));
+            }
+        }
+        match self.m.tcx.task_result(dest_ty) {
+            Some(result) if result == ret || self.m.tcx.same_fn(ret, result) => Ok(()),
+            _ if dest_ty == Ty::NEVER => Ok(()),
+            _ => Err(format!(
+                "`go` of `{name}` returns into a `{}`",
+                self.ty_name(dest_ty)
+            )),
+        }
+    }
+
     /// A call of the function value at `callee`.
     fn value_call(&self, callee: &Place, args: &[Operand], dest_ty: Ty) -> Result<(), String> {
         let ty = self.place_ty(callee)?;
@@ -1180,6 +1234,40 @@ impl Validator<'_> {
                         }
                         self.io_call(callee, args, dest_ty)
                     }
+                    Callee::Go(go) => {
+                        if target.is_none() {
+                            return Err("`go` has no return block".into());
+                        }
+                        self.go_call(go, args, dest_ty)
+                    }
+                    Callee::TaskJoin => {
+                        if target.is_none() {
+                            return Err("call to `Task.join` has no return block".into());
+                        }
+                        let [t] = args.as_slice() else {
+                            return Err("`Task.join` takes 1 argument".into());
+                        };
+                        let Some(result) = self.m.tcx.task_result(self.operand_ty(t)?) else {
+                            return Err("`Task.join` of a value that isn't a task".into());
+                        };
+                        self.expect_dest(dest_ty, result)
+                    }
+                    Callee::Time(f) => {
+                        if target.is_none() {
+                            return Err(format!(
+                                "call to `std.time.{}` has no return block",
+                                f.name()
+                            ));
+                        }
+                        let (params, ret) = f.sig();
+                        if args.len() != params.len() {
+                            return Err(format!("a wrong call of `std.time.{}`", f.name()));
+                        }
+                        for (a, &p) in args.iter().zip(params) {
+                            self.expect_ty("argument", self.operand_ty(a)?, p)?;
+                        }
+                        self.expect_dest(dest_ty, ret)
+                    }
                 }
             }
         }
@@ -1209,6 +1297,7 @@ mod tests {
             name: "main".into(),
             symbol: "f_main".into(),
             package: PackageId::ROOT,
+            span: Span::default(),
             generics: vec![],
             trait_method: None,
             type_args: vec![],

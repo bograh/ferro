@@ -531,6 +531,7 @@ impl Checker<'_> {
                 | TyKind::Box(_)
                 | TyKind::Vec(_)
                 | TyKind::Rc(_)
+                | TyKind::Task(_)
                 | TyKind::Chan(..)
                 | TyKind::Env(_) => {}
             }

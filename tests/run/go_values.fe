@@ -1,0 +1,101 @@
+// What a goroutine can be given: a method that takes `self`, function
+// values, a generic function, captures it moves out, and `dyn` values.
+
+type P struct {
+    n: int
+    s: String
+}
+
+impl P {
+    fn eat(self) -> String {
+        let P { n, s } = self
+        format("{}{}", s, n)
+    }
+
+    fn make(n: int) -> P {
+        P { n, s: "made".to_string() }
+    }
+}
+
+trait Shape {
+    fn area(&self) -> int
+}
+
+type Square struct {
+    side: int
+}
+
+impl Shape for Square {
+    fn area(&self) -> int {
+        self.side * self.side
+    }
+}
+
+type Holder struct {
+    t: Task[int]
+}
+
+fn first[T](v: Vec[T]) -> Option[T] {
+    var v = v
+    if v.is_empty() {
+        return None
+    }
+    Some(v.remove(0))
+}
+
+fn total(shapes: Vec[Box[dyn Shape]]) -> int {
+    var sum = 0
+    for s in &shapes {
+        sum += s.area()
+    }
+    sum
+}
+
+fn main() {
+    let p = P { n: 1, s: "x".to_string() }
+    let a = go p.eat()
+    let b = go P.make(2)
+    var f: mut fn() -> int = fn() => 41
+    let c = go f()
+    let name = "moved".to_string()
+    let d = go fn() -> String {
+        let t = name
+        t
+    }
+    let e = go first(vec["a".to_string(), "b".to_string()])
+    var shapes: Vec[Box[dyn Shape]] = Vec.new()
+    shapes.push(Box.new(Square { side: 2 }))
+    shapes.push(Box.new(Square { side: 3 }))
+    let g = go total(shapes)
+    let one: Box[dyn Shape] = Box.new(Square { side: 4 })
+    let h = go fn() -> int { one.area() }
+    let k = 3
+    let add: fn(int) -> int = fn(x) => x + k
+    let i = go fn() -> int { add(10) }
+    println("{} {} {}", a.join(), b.join().n, c.join())
+    println("{} {:?}", d.join(), e.join())
+    println("{} {} {}", g.join(), h.join(), i.join())
+
+    // A task can be stored and moved like any value.
+    let holder = Holder { t: go fn() -> int { 5 } }
+    println("{:?}", holder)
+    let Holder { t } = holder
+    var tasks: Vec[Task[int]] = Vec.new()
+    tasks.push(t)
+    for n in 0..4 {
+        tasks.push(go fn() -> int { n * 10 })
+    }
+    var sum = 0
+    while let Some(t) = tasks.pop() {
+        sum += t.join()
+    }
+    println("{}", sum)
+}
+
+// sanitize: thread
+// expect:
+// x1 2 41
+// moved Some("a")
+// 13 16 13
+// Holder { t: Task[int] }
+// 65

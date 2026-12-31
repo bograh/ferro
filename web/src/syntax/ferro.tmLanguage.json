@@ -86,6 +86,7 @@
         { "name": "constant.language.boolean.ferro", "match": "\\b(?:true|false)\\b" },
         { "name": "keyword.control.ferro", "match": "\\b(?:match|if|else|for|in|while|loop|break|continue|return)\\b" },
         { "name": "keyword.declaration.ferro", "match": "\\b(?:fn|let|var|type|struct|enum|impl)\\b" },
+        { "name": "keyword.control.go.ferro", "match": "\\bgo\\b(?=[ \\t]+[A-Za-z_])" },
         { "name": "keyword.modifier.dyn.ferro", "match": "\\bdyn\\b(?=\\s+[A-Za-z_])" },
         { "name": "variable.language.self.ferro", "match": "\\bself\\b" },
         { "match": "(&)(mut)\\b", "captures": { "1": { "name": "keyword.operator.borrow.ferro" }, "2": { "name": "keyword.modifier.mut.ferro" } } },
@@ -104,7 +105,7 @@
     "types": {
       "patterns": [
         { "name": "support.type.primitive.ferro", "match": "\\b(?:i8|i16|i32|i64|u8|u16|u32|u64|int|uint|f32|f64|bool|char)\\b" },
-        { "name": "support.type.builtin.ferro", "match": "\\b(?:String|Vec|Box|Rc|Sender|Receiver|Option|Result|Self)\\b" },
+        { "name": "support.type.builtin.ferro", "match": "\\b(?:String|Vec|Box|Rc|Task|Sender|Receiver|Option|Result|Self)\\b" },
         { "name": "constant.other.variant.ferro", "match": "\\b(?:Some|None|Ok|Err)\\b" },
         { "name": "entity.name.type.ferro", "match": "\\b[A-Z][A-Za-z0-9_]*\\b" }
       ]

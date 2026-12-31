@@ -1,0 +1,17 @@
+// A hundred thousand goroutines, each with its own result.
+
+fn main() {
+    var tasks: Vec[Task[int]] = Vec.new()
+    for i in 0..100000 {
+        tasks.push(go fn() -> int { i % 7 })
+    }
+    var sum = 0
+    while let Some(t) = tasks.pop() {
+        sum += t.join()
+    }
+    println("{}", sum)
+}
+
+// sanitize: thread
+// expect:
+// 299995

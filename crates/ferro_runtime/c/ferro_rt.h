@@ -37,6 +37,13 @@ _Noreturn void ferro_panic(const char *msg, const char *loc);
 #else
 #define FERRO_COLD
 #endif
+/* Marks the functions that must not be inlined: with goroutines, those
+ * whose stack check measures a large frame (ferro_sched.h). */
+#if defined(__GNUC__) && !defined(__TINYC__)
+#define FERRO_NOINLINE __attribute__((noinline))
+#else
+#define FERRO_NOINLINE
+#endif
 /* Memory for boxes. ferro_alloc panics when memory runs out. */
 void *ferro_alloc(size_t size);
 void ferro_free(void *p);
@@ -48,14 +55,18 @@ void ferro_free(void *p);
  * takes up memory.
  *
  * The count is read and written only by the four functions below, in the
- * runtime and in generated C. Today they are plain code: a program has one
- * thread. A program with goroutines will make them atomic, with these
- * orderings:
+ * runtime and in generated C. In a program without goroutines they are
+ * plain code. In one with goroutines (FERRO_SCHED), they are atomic once
+ * the first goroutine starts, since two threads may then clone or drop
+ * handles to one value, with these orderings:
  *   ferro_rc_inc          atomic add, relaxed
  *   ferro_rc_dec_is_last  atomic subtract, release; the last one also
  *                         takes an acquire fence before the value is dropped
  *   ferro_rc_take_unique  compare and swap from 1 to 0, acquire
- *   ferro_rc_load         atomic load, acquire */
+ *   ferro_rc_load         atomic load, acquire
+ * Before that, the program has one thread, and they are plain code too.
+ * `ferro_threads_started` is set before the first thread starts, so every
+ * thread sees it set. */
 enum { FERRO_RC_HEADER = 16 };
 
 /* Memory for a value of `size` bytes, with one handle. */
@@ -68,19 +79,43 @@ static inline uint64_t *ferro_rc_count(const void *value) {
     return (uint64_t *)(void *)((char *)value - FERRO_RC_HEADER);
 }
 /* A new handle to `value`: clone. */
-static inline void ferro_rc_inc(const void *value) { ++*ferro_rc_count(value); }
+static inline void ferro_rc_inc(const void *value) {
+#if FERRO_SCHED
+    if (ferro_threads_started()) {
+        ferro_atomic_add_relaxed(ferro_rc_count(value), 1);
+        return;
+    }
+#endif
+    ++*ferro_rc_count(value);
+}
 /* Drops one handle to `value`. True if it was the last one, so the caller
  * drops the value and frees it. */
 static inline bool ferro_rc_dec_is_last(const void *value) {
+#if FERRO_SCHED
+    if (ferro_threads_started()) {
+        if (ferro_atomic_sub_release(ferro_rc_count(value), 1) != 1) return false;
+        /* Every other owner's reads of the value come first. */
+        ferro_atomic_fence_acquire();
+        return true;
+    }
+#endif
     return --*ferro_rc_count(value) == 0;
 }
 /* The number of handles to `value`: Rc.count. */
-static inline uint64_t ferro_rc_load(const void *value) { return *ferro_rc_count(value); }
+static inline uint64_t ferro_rc_load(const void *value) {
+#if FERRO_SCHED
+    if (ferro_threads_started()) return ferro_atomic_load_acquire(ferro_rc_count(value));
+#endif
+    return *ferro_rc_count(value);
+}
 /* True if `value` has one handle, which the caller now owns alone: the
  * count is set to 0 and the caller moves the value out and frees it.
  * False, with nothing changed, if there are more: Rc.try_unwrap. */
 static inline bool ferro_rc_take_unique(const void *value) {
     uint64_t *count = ferro_rc_count(value);
+#if FERRO_SCHED
+    if (ferro_threads_started()) return ferro_atomic_cas_acquire(count, 1, 0);
+#endif
     if (*count != 1) return false;
     *count = 0;
     return true;

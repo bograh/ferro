@@ -320,6 +320,7 @@ impl TyCtx {
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
             | TyKind::Rc(_)
+            | TyKind::Task(_)
             | TyKind::Chan(..)
             | TyKind::Dyn(_)
             | TyKind::Never

@@ -50,6 +50,9 @@
 //! `tests/fail` with `_test.fe` files is a package under `ferro test`, which
 //! includes them.
 //!
+//! A program that runs for more than 60 seconds is killed and fails, and
+//! only the first 16 MiB of its stdout and stderr are kept.
+//!
 //! `bench_program_checks` and `bench_generic_program_checks` generate a
 //! small version of the benchmark program with `bench/gen.py` and check,
 //! build and run it; they are skipped when `python3` is not on `PATH`, like
@@ -119,6 +122,52 @@ fn an_expect_block_needs_its_own_line() {
 #[should_panic(expected = "share a file stem")]
 fn run_programs_must_not_share_a_stem() {
     assert_unique_stems(&["tests/run/a.fe".into(), "examples/a.fe".into()]);
+}
+
+/// How long a test program may run before it is killed and fails.
+const RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How much of a test program's stdout or stderr is kept. The rest is read
+/// and dropped, so a program that prints without end can't use up memory.
+const OUTPUT_LIMIT: usize = 16 << 20;
+
+/// Waits for `child` and collects its output, as `wait_with_output` does,
+/// but kills it after `RUN_LIMIT`. `Err` says that it was killed.
+fn finish(mut child: std::process::Child) -> Result<std::process::Output, String> {
+    fn keep(mut from: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            let mut buf = [0u8; 8192];
+            while let Ok(n @ 1..) = from.read(&mut buf) {
+                let room = OUTPUT_LIMIT.saturating_sub(kept.len());
+                kept.extend_from_slice(&buf[..n.min(room)]);
+            }
+            kept
+        })
+    }
+    let stdout = keep(child.stdout.take().unwrap());
+    let stderr = keep(child.stderr.take().unwrap());
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > RUN_LIMIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            let out = stdout.join().unwrap();
+            let tail = String::from_utf8_lossy(&out[out.len().saturating_sub(500)..]).into_owned();
+            return Err(format!(
+                "killed after {} s; the end of its stdout:\n{tail}",
+                RUN_LIMIT.as_secs()
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: stdout.join().unwrap(),
+        stderr: stderr.join().unwrap(),
+    })
 }
 
 fn load(path: &Path) -> Program {
@@ -333,7 +382,7 @@ fn run_one(
     let writer = std::thread::spawn(move || {
         let _ = input.write_all(text.as_bytes());
     });
-    let output = child.wait_with_output().unwrap();
+    let output = finish(child).map_err(|e| format!("{}: {e}", program.name))?;
     writer.join().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let code = output.status.code().unwrap_or(-1);
@@ -422,7 +471,7 @@ fn read_line_raw_bytes() {
     let mut input = child.stdin.take().unwrap();
     input.write_all(b"1\r\n\xff x\n\r\n  \t\n4").unwrap();
     drop(input);
-    let output = child.wait_with_output().unwrap();
+    let output = finish(child).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
@@ -434,6 +483,126 @@ fn read_line_raw_bytes() {
         String::from_utf8(output.stdout).unwrap(),
         "\"1\" 1\n\"\u{fffd} x\" 5\n\"\" 0\n\"  \\t\" 3\n\"4\" 1\nNone\n"
     );
+}
+
+/// Builds `src` as `name` with `sanitize` and runs it `runs` times with
+/// empty input, on one goroutine thread and then two in turn, as on a CI
+/// runner with two cores.
+fn build_and_run(
+    name: &str,
+    src: &str,
+    sanitize: Sanitize,
+    runs: usize,
+) -> Vec<std::process::Output> {
+    let program = Program::from(SourceFile::new(format!("{name}.fe"), src));
+    let dir = ferro_driver::temp_dir("ferro-go").unwrap();
+    let exe = dir.join(name);
+    let opts = BuildOptions {
+        sanitize,
+        release: false,
+        cc: None,
+    };
+    if let Err(e) = ferro_driver::build_executable(&program, &exe, &opts, &mut Timings::default()) {
+        panic!("{name}.fe failed to build: {e:?}");
+    }
+    let run = |i: usize| {
+        let mut cmd = Command::new(&exe);
+        cmd.env("FERRO_THREADS", (i % 2 + 1).to_string());
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        finish(cmd.spawn().unwrap()).unwrap_or_else(|e| panic!("{name}: {e}"))
+    };
+    let outputs = (0..runs).map(run).collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    outputs
+}
+
+/// When `main` returns, the program ends while its goroutines print:
+/// every line that came out is whole.
+#[test]
+fn main_returns_while_goroutines_print() {
+    // A goroutine that never waits keeps its thread (spec 6.2), so each
+    // waits a little now and then, which lets `main` run again on any
+    // number of threads.
+    let src = r#"fn talk(n: int) {
+    var i = 0
+    while true {
+        println("goroutine {} says {}", n, i)
+        i += 1
+        if i % 100 == 0 {
+            std.time.sleep_ms(1)
+        }
+    }
+}
+
+fn wait() {
+    std.time.sleep_ms(60000)
+    println("never")
+}
+
+fn main() {
+    for n in 0..4 {
+        go talk(n)
+    }
+    go wait()
+    std.time.sleep_ms(20)
+    println("main ends")
+}
+"#;
+    for sanitize in [Sanitize::None, Sanitize::Address] {
+        for output in build_and_run("main_returns", src, sanitize, 2) {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{:?}: {stderr}", output.status);
+            assert_eq!(stderr, "");
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert!(stdout.ends_with('\n'), "a line is cut short");
+            let mut ends = 0;
+            for line in stdout.lines() {
+                if line == "main ends" {
+                    ends += 1;
+                    continue;
+                }
+                let rest = line
+                    .strip_prefix("goroutine ")
+                    .unwrap_or_else(|| panic!("{line:?}"));
+                let (n, i) = rest
+                    .split_once(" says ")
+                    .unwrap_or_else(|| panic!("{line:?}"));
+                assert!(n.parse::<u8>().is_ok_and(|n| n < 4), "{line:?}");
+                assert!(i.parse::<u64>().is_ok(), "{line:?}");
+            }
+            assert_eq!(ends, 1, "{stdout}");
+        }
+    }
+}
+
+/// Two goroutines that panic at the same time print one message.
+#[test]
+fn two_panics_print_one_message() {
+    let src = r#"fn boom(n: int) {
+    var i = 0
+    while i < 1000 {
+        i += 1
+    }
+    panic("boom {}", n)
+}
+
+fn main() {
+    for n in 0..8 {
+        go boom(n)
+    }
+    std.time.sleep_ms(60000)
+}
+"#;
+    for output in build_and_run("two_panics", src, Sanitize::None, 5) {
+        assert_eq!(output.status.code(), Some(101));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let lines: Vec<&str> = stderr.lines().collect();
+        assert_eq!(lines.len(), 1, "{stderr}");
+        assert!(lines[0].starts_with("panic in goroutine "), "{stderr}");
+        assert!(lines[0].contains(": boom "), "{stderr}");
+    }
 }
 
 #[test]
@@ -491,7 +660,7 @@ fn generated_c_is_iso_c11() {
     let dir = ferro_driver::temp_dir("ferro-iso").unwrap();
     std::fs::write(dir.join(ferro_runtime::HEADER_NAME), ferro_runtime::HEADER).unwrap();
     std::fs::write(dir.join(ferro_runtime::SOURCE_NAME), ferro_runtime::SOURCE).unwrap();
-    // Programs with channels include the scheduler's header.
+    // Programs with channels or goroutines include the scheduler's header.
     let sched_header = dir.join(ferro_runtime::SCHED_HEADER_NAME);
     std::fs::write(sched_header, ferro_runtime::SCHED_HEADER).unwrap();
     let mut failures = vec![];
@@ -647,7 +816,9 @@ fn check_bench_program(flags: &[&str]) {
     if let Err(e) = ferro_driver::build_executable(&program, &exe, &opts, &mut Timings::default()) {
         panic!("bench.fe failed to build: {e:?}");
     }
-    let output = Command::new(&exe).output().unwrap();
+    let mut cmd = Command::new(&exe);
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let output = finish(cmd.spawn().unwrap()).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(

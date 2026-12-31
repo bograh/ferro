@@ -85,7 +85,7 @@ export default defineConfig({
           label: 'Reusable code',
           items: ['docs/generics', 'docs/traits', 'docs/closures', 'docs/packages'],
         },
-        { label: 'Concurrency', items: ['docs/channels'] },
+        { label: 'Concurrency', items: ['docs/goroutines', 'docs/channels'] },
         {
           label: 'Reference',
           items: [

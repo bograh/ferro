@@ -1,0 +1,19 @@
+// `main` waits for a task whose goroutine waits for a value that `main`
+// would send after the join: nothing can happen again.
+
+fn wait_for(rx: Receiver[int]) -> int {
+    rx.recv().unwrap_or(0)
+}
+
+fn main() {
+    let (tx, rx) = chan[int](0)
+    let t = go wait_for(rx)
+    println("{}", t.join())
+    let _ = tx.send(1)
+}
+
+// sanitize: thread
+// expect-exit: 101
+// expect-stderr: deadlock: every goroutine is waiting
+// expect-stderr:   goroutine 0 (main)  t.join()  at go_deadlock_join.fe:11:19
+// expect-stderr:   goroutine 1         rx.recv() at go_deadlock_join.fe:5:5

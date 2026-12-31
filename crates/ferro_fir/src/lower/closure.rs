@@ -133,7 +133,9 @@ impl FnLowerer<'_> {
                 self.assign(&r, Rvalue::Ref(mutable, env), span);
                 Operand::Copy(r)
             }
-            ClosureMode::Once => unreachable!("the method that is given it calls `closure_env`"),
+            ClosureMode::Once | ClosureMode::Go => {
+                unreachable!("the method or `go` that is given it calls `closure_env`")
+            }
         };
         let value = Rvalue::Closure {
             func,
@@ -223,7 +225,7 @@ impl FnLowerer<'_> {
                 ClosureMode::Borrow | ClosureMode::Own => {
                     self.tcx.intern(TyKind::Ref(info.mutable, env_ty))
                 }
-                ClosureMode::Once => env_ty,
+                ClosureMode::Once | ClosureMode::Go => env_ty,
             };
             let env = self.new_local(ty, None);
             self.register(env, ScopeKind::Vars);
@@ -245,6 +247,7 @@ impl FnLowerer<'_> {
             name: format!("{}.closure", self.fn_name(self.id)),
             symbol: format!("c{n}_{}", self.interner.get(parent.name)),
             package: self.m.origins[parent.source.item()].package,
+            span: Span::new(self.m.expr(e).span.lo, self.m.expr(e).span.lo + 2),
             trait_method: None,
             generics: parent.generics.clone(),
             type_args: vec![],
@@ -263,7 +266,7 @@ impl FnLowerer<'_> {
             let field = Proj::Field(i as u32);
             let place = match info.mode {
                 ClosureMode::Borrow | ClosureMode::Own => env.project(Proj::Deref).project(field),
-                ClosureMode::Once => {
+                ClosureMode::Once | ClosureMode::Go => {
                     let ty = self.capture_ty(c);
                     let name = self.interner.get(self.t.local(c.local).name).to_string();
                     let own = self.new_local(ty, Some(name));
@@ -282,7 +285,9 @@ impl FnLowerer<'_> {
         }
         match info.mode {
             ClosureMode::Borrow | ClosureMode::Own => {}
-            ClosureMode::Once => self.push(StatementKind::Consume(env), Span::default()),
+            ClosureMode::Once | ClosureMode::Go => {
+                self.push(StatementKind::Consume(env), Span::default())
+            }
         }
     }
 }

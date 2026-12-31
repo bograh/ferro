@@ -1,0 +1,30 @@
+// Tasks sent through a channel are joined by another goroutine, and a
+// goroutine's result comes back through a channel.
+
+fn square(n: int) -> int {
+    n * n
+}
+
+fn joiner(rx: Receiver[Task[int]], out: Sender[int]) {
+    var sum = 0
+    while let Some(t) = rx.recv() {
+        sum += t.join()
+    }
+    let _ = out.send(sum)
+}
+
+fn main() {
+    let (tx, rx) = chan[Task[int]](4)
+    let (out_tx, out_rx) = chan[int](1)
+    let j = go joiner(rx, out_tx)
+    for i in 1..11 {
+        let _ = tx.send(go square(i))
+    }
+    std.mem.drop(tx)
+    println("{:?}", out_rx.recv())
+    j.join()
+}
+
+// sanitize: thread
+// expect:
+// Some(385)

@@ -258,6 +258,11 @@ fn run_tests(
 fn run_test(exe: &Path, dir: &Path, number: usize, name: &str, limit: Duration) -> Option<Failure> {
     let mut cmd = Command::new(exe);
     cmd.arg(number.to_string()).current_dir(dir);
+    // Tests already run one per core, so each runs its goroutines on two
+    // threads unless the environment says otherwise.
+    if std::env::var_os("FERRO_THREADS").is_none() {
+        cmd.env("FERRO_THREADS", "2");
+    }
     let (output, reason) = match interrupt::run_for(cmd, Some(limit)) {
         Ok(ran) if ran.timed_out => {
             let secs = limit.as_secs();

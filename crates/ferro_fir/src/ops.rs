@@ -124,6 +124,13 @@ fn callee_ops(
 ) -> Vec<(Op, Ty)> {
     match callee {
         Callee::Op(op, ty) => vec![(*op, *ty)],
+        // A result that nobody joins is dropped where the goroutine ends.
+        Callee::Go(_) => {
+            let result = tcx.task_result(f.place_ty(tcx, dest));
+            let result = result.expect("`go` gives a task");
+            let drop = tcx.needs_drop(result).then_some((Op::Drop, result));
+            drop.into_iter().collect()
+        }
         Callee::Print { pieces, .. }
         | Callee::Format { pieces }
         | Callee::Panic {
@@ -193,6 +200,8 @@ fn callee_ops(
         | Callee::Rc(_)
         | Callee::Chan(..)
         | Callee::ReadLine
-        | Callee::ReadFile => vec![],
+        | Callee::ReadFile
+        | Callee::TaskJoin
+        | Callee::Time(_) => vec![],
     }
 }

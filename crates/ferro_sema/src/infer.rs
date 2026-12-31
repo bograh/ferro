@@ -459,6 +459,7 @@ impl Checker<'_> {
                 _ => false,
             },
             TyKind::Rc(_) => matches!(b, TyKind::Rc(_)),
+            TyKind::Task(_) => matches!(b, TyKind::Task(_)),
             TyKind::Chan(a, _) => matches!(b, TyKind::Chan(b, _) if a == b),
             TyKind::Adt(_) => {
                 matches!(b, TyKind::Adt(_)) && self.decl_of(declared) == self.decl_of(found)
@@ -491,6 +492,7 @@ impl Checker<'_> {
         }
         match &self.m.expr(e).kind {
             ExprKind::Closure(_) => Needs::Hint,
+            ExprKind::Go(a) => self.needs(*a),
             ExprKind::Int(_) | ExprKind::Float(_) => Needs::Better,
             ExprKind::Unary(_, a) | ExprKind::Ref(_, a) => self.needs(*a),
             ExprKind::Binary(op, a, b) => match op {

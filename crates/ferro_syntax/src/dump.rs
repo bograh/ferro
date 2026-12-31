@@ -350,6 +350,7 @@ impl Dumper<'_> {
                     self.expr(c.body)
                 )
             }
+            ExprKind::Go(e) => format!("(go {})", self.expr(*e)),
             ExprKind::VecLit(elems) => {
                 let mut parts = vec!["vec".to_string()];
                 parts.extend(elems.iter().map(|e| self.expr(*e)));

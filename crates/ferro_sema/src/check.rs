@@ -71,6 +71,7 @@ pub fn check_with(
         closures: vec![],
         closure_params: HashSet::new(),
         called_once: None,
+        go_closure: None,
         open_types: false,
         not_dyn: HashSet::new(),
     };
@@ -204,6 +205,9 @@ pub(crate) struct Checker<'a> {
     /// The argument that is being checked, for a method that calls it at most
     /// once: a closure written there may move out what it captures.
     pub(crate) called_once: Option<ExprId>,
+    /// The closure after `go` that is being checked: it owns its captures,
+    /// and its body may move them out.
+    pub(crate) go_closure: Option<ExprId>,
     /// Whether the callback of a method is being checked. Then `Ty::ERROR`
     /// in an expected type can be a part that isn't known yet.
     pub(crate) open_types: bool,
@@ -369,6 +373,7 @@ impl Checker<'_> {
                     TypeCtor::Builtin(Generic::Box) => self.t.tcx.intern(TyKind::Box(args[0])),
                     TypeCtor::Builtin(Generic::Vec) => self.t.tcx.intern(TyKind::Vec(args[0])),
                     TypeCtor::Builtin(Generic::Rc) => self.t.tcx.intern(TyKind::Rc(args[0])),
+                    TypeCtor::Builtin(Generic::Task) => self.t.tcx.intern(TyKind::Task(args[0])),
                     TypeCtor::Builtin(Generic::Chan(end)) => {
                         self.t.tcx.intern(TyKind::Chan(end, args[0]))
                     }
@@ -1132,6 +1137,20 @@ impl Checker<'_> {
             }
         }
         let ty = match b.tail {
+            // `go f()` on the last line of a block of `()` starts a
+            // goroutine nobody joins, as it does on any other line.
+            Some(t)
+                if expected == Some(Ty::UNIT) && matches!(self.m.expr(t).kind, ExprKind::Go(_)) =>
+            {
+                match self.expr(t) {
+                    Ty::NEVER => Ty::NEVER,
+                    Ty::ERROR => Ty::ERROR,
+                    _ => {
+                        self.t.go_stmts.insert(t);
+                        Ty::UNIT
+                    }
+                }
+            }
             Some(t) => self.expr_with(t, expected),
             None if diverges => Ty::NEVER,
             None => Ty::UNIT,
@@ -1175,6 +1194,7 @@ pub(crate) enum Generic {
     Box,
     Vec,
     Rc,
+    Task,
     Option,
     Result,
     Chan(ChanEnd),
@@ -1195,7 +1215,7 @@ impl Generic {
     pub(crate) fn is_reserved(self) -> bool {
         match self {
             Generic::Box | Generic::Vec | Generic::Option | Generic::Result => true,
-            Generic::Rc | Generic::Chan(_) => false,
+            Generic::Rc | Generic::Task | Generic::Chan(_) => false,
         }
     }
 
@@ -1204,6 +1224,7 @@ impl Generic {
             "Box" => Generic::Box,
             "Vec" => Generic::Vec,
             "Rc" => Generic::Rc,
+            "Task" => Generic::Task,
             "Option" => Generic::Option,
             "Result" => Generic::Result,
             "Sender" => Generic::Chan(ChanEnd::Sender),
@@ -1214,7 +1235,12 @@ impl Generic {
 
     pub(crate) fn arity(self) -> usize {
         match self {
-            Generic::Box | Generic::Vec | Generic::Rc | Generic::Option | Generic::Chan(_) => 1,
+            Generic::Box
+            | Generic::Vec
+            | Generic::Rc
+            | Generic::Task
+            | Generic::Option
+            | Generic::Chan(_) => 1,
             Generic::Result => 2,
         }
     }
@@ -1224,6 +1250,7 @@ impl Generic {
             Generic::Box => "say what the box holds, e.g. `Box[int]`",
             Generic::Vec => "say what the vector holds, e.g. `Vec[int]`",
             Generic::Rc => "say what the `Rc` holds, e.g. `Rc[int]`",
+            Generic::Task => "say what the goroutine gives, e.g. `Task[int]`",
             Generic::Option => "say what it may hold, e.g. `Option[int]`",
             Generic::Result => "name the value type and the error type, e.g. `Result[int, bool]`",
             Generic::Chan(ChanEnd::Sender) => "say what the channel holds, e.g. `Sender[int]`",
@@ -1238,6 +1265,7 @@ impl Generic {
             Generic::Box => "a box",
             Generic::Vec => "a `Vec`",
             Generic::Rc => "an `Rc`",
+            Generic::Task => "a `Task`",
             Generic::Option => "an `Option`",
             Generic::Result => "a `Result`",
             Generic::Chan(ChanEnd::Sender) => "a `Sender`",

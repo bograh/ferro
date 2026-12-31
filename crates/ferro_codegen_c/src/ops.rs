@@ -78,6 +78,7 @@ impl OpFns {
             TyKind::Param(_)
             | TyKind::Ref(..)
             | TyKind::Dyn(_)
+            | TyKind::Task(_)
             | TyKind::Chan(..)
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
@@ -136,6 +137,7 @@ fn has_op_fn(m: &FirModule, ty: Ty) -> bool {
         | TyKind::Param(_)
         | TyKind::Ref(..)
         | TyKind::Dyn(_)
+        | TyKind::Task(_)
         | TyKind::Chan(..)
         | TyKind::Fn { .. }
         | TyKind::FnRef { .. }
@@ -192,6 +194,7 @@ pub(crate) fn eq_expr(m: &FirModule, a: &str, b: &str, ty: Ty) -> String {
         TyKind::Param(_)
         | TyKind::Ref(..)
         | TyKind::Dyn(_)
+        | TyKind::Task(_)
         | TyKind::Chan(..)
         | TyKind::Fn { .. }
         | TyKind::FnRef { .. }
@@ -225,6 +228,7 @@ fn cmp_expr(m: &FirModule, a: &str, b: &str, ty: Ty) -> String {
         | TyKind::Param(_)
         | TyKind::Ref(..)
         | TyKind::Dyn(_)
+        | TyKind::Task(_)
         | TyKind::Chan(..)
         | TyKind::Fn { .. }
         | TyKind::FnRef { .. }
@@ -254,6 +258,7 @@ fn hash_expr(m: &FirModule, a: &str, ty: Ty) -> String {
         | TyKind::Param(_)
         | TyKind::Ref(..)
         | TyKind::Dyn(_)
+        | TyKind::Task(_)
         | TyKind::Chan(..)
         | TyKind::Fn { .. }
         | TyKind::FnRef { .. }

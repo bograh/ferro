@@ -1,0 +1,22 @@
+// A program's own `Task` wins over the built-in one.
+
+type Task struct {
+    name: String
+    done: bool
+}
+
+impl Task {
+    fn join(self) -> String {
+        format("{} {}", self.name, self.done)
+    }
+}
+
+fn main() {
+    let t = Task { name: "write".to_string(), done: true }
+    println("{:?}", t.clone())
+    println("{}", t.join())
+}
+
+// expect:
+// Task { name: "write", done: true }
+// write true

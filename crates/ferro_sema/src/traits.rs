@@ -193,6 +193,7 @@ pub enum TyCtor {
     Tuple(usize),
     Box,
     Rc,
+    Task,
     Vec,
     Chan(ChanEnd),
     /// A struct or enum without type parameters.
@@ -326,6 +327,7 @@ impl TyCtx {
             TyKind::Box(inner) | TyKind::Rc(inner) if self.dyn_of(*inner).is_some() => None,
             TyKind::Box(_) => Some(TyCtor::Box),
             TyKind::Rc(_) => Some(TyCtor::Rc),
+            TyKind::Task(_) => Some(TyCtor::Task),
             TyKind::Chan(end, _) => Some(TyCtor::Chan(*end)),
             TyKind::Vec(_) => Some(TyCtor::Vec),
             TyKind::Adt(id) => Some(match &self.adt(*id).generic {
@@ -519,6 +521,8 @@ impl TyCtx {
                 TyKind::Fn { .. } | TyKind::FnRef { .. } | TyKind::Env(_) => return missing(ty),
                 // Its table has no clone.
                 TyKind::Dyn(_) => return missing(ty),
+                // Only one goroutine may join it.
+                TyKind::Task(_) => return missing(ty),
                 TyKind::Tuple(_)
                 | TyKind::Adt(_)
                 | TyKind::Box(_)
@@ -565,6 +569,7 @@ impl TyCtx {
             TyKind::Adt(id) => self.adt_has_ops(self.adt(*id)),
             TyKind::Param(_)
             | TyKind::Ref(..)
+            | TyKind::Task(_)
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
             | TyKind::Dyn(_)
@@ -589,6 +594,7 @@ impl TyCtx {
             TyKind::Unit
             | TyKind::Param(_)
             | TyKind::Ref(..)
+            | TyKind::Task(_)
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
             | TyKind::Dyn(_)
@@ -613,6 +619,7 @@ impl TyCtx {
             TyKind::Float(_)
             | TyKind::Param(_)
             | TyKind::Ref(..)
+            | TyKind::Task(_)
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
             | TyKind::Dyn(_)
@@ -646,6 +653,7 @@ impl TyCtx {
             | TyKind::Ref(..)
             | TyKind::Box(_)
             | TyKind::Rc(_)
+            | TyKind::Task(_)
             | TyKind::Chan(..)
             | TyKind::Vec(_)
             | TyKind::Fn { .. }
@@ -709,10 +717,11 @@ impl TyCtx {
                 Op::Clone => vec![],
                 Op::Eq | Op::Ord | Op::Hash | Op::Display | Op::Drop => vec![*inner],
             },
-            // A clone is another handle. The values still in a channel are
-            // dropped with it; it can't be compared, hashed or printed with
-            // `{}`.
-            TyKind::Chan(_, inner) => match op {
+            // A result that nobody joins is dropped where the goroutine
+            // ends. A clone of a channel end is another handle. The values
+            // still in a channel are dropped with it; it can't be compared,
+            // hashed or printed with `{}`.
+            TyKind::Task(inner) | TyKind::Chan(_, inner) => match op {
                 Op::Drop => vec![*inner],
                 Op::Clone | Op::Eq | Op::Ord | Op::Hash | Op::Display => vec![],
             },

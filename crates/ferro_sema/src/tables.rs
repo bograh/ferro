@@ -219,6 +219,11 @@ pub enum MethodRes {
     MemTake,
     /// `std.mem.drop(x)`: moves `x` in and drops it.
     MemDrop,
+    /// `t.join()`: waits for the goroutine of the `Task` receiver, which is
+    /// moved, to end, and gives its result.
+    TaskJoin,
+    /// A function of `std.time`.
+    Time(TimeFn),
     /// `String.new()`: an empty string.
     StringNew,
     /// A method of `String`. The receiver is borrowed (through any
@@ -274,6 +279,7 @@ impl MethodRes {
             MethodRes::Field { mutable: false, .. } => Some(ReceiverKind::Ref),
             MethodRes::Field { mutable: true, .. } => Some(ReceiverKind::RefMut),
             MethodRes::Cast(_)
+            | MethodRes::TaskJoin
             | MethodRes::Unwrap
             | MethodRes::UnwrapOr
             | MethodRes::VariantToOption(_)
@@ -288,6 +294,7 @@ impl MethodRes {
             | MethodRes::MemReplace
             | MethodRes::MemTake
             | MethodRes::MemDrop
+            | MethodRes::Time(_)
             | MethodRes::StringNew
             | MethodRes::VecNew => None,
         }
@@ -302,6 +309,7 @@ impl MethodRes {
             | MethodRes::MemSwap
             | MethodRes::MemReplace
             | MethodRes::MemTake
+            | MethodRes::Time(_)
             | MethodRes::String(_)
             | MethodRes::Vec(_)
             | MethodRes::EnumFn(_)
@@ -314,6 +322,7 @@ impl MethodRes {
             MethodRes::Rc(f) => f.args(),
             MethodRes::Cast(_)
             | MethodRes::Clone
+            | MethodRes::TaskJoin
             | MethodRes::StringNew
             | MethodRes::VecNew
             | MethodRes::IsVariant(_)
@@ -460,6 +469,39 @@ impl VecFn {
         match self {
             VecFn::Map | VecFn::Filter | VecFn::Retain => 1,
             VecFn::SortBy => 2,
+        }
+    }
+}
+
+/// The functions of `std.time`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeFn {
+    /// `sleep_ms(n: int)`: waits `n` milliseconds while other goroutines
+    /// run.
+    SleepMs,
+    /// `now_ms() -> int`: milliseconds on a clock that never goes back.
+    NowMs,
+}
+
+impl TimeFn {
+    pub const ALL: [TimeFn; 2] = [TimeFn::SleepMs, TimeFn::NowMs];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            TimeFn::SleepMs => "sleep_ms",
+            TimeFn::NowMs => "now_ms",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<TimeFn> {
+        TimeFn::ALL.into_iter().find(|f| f.name() == name)
+    }
+
+    /// The parameters, and the result.
+    pub fn sig(self) -> (&'static [crate::Ty], crate::Ty) {
+        match self {
+            TimeFn::SleepMs => (&[crate::Ty::I64], crate::Ty::UNIT),
+            TimeFn::NowMs => (&[], crate::Ty::I64),
         }
     }
 }
@@ -711,6 +753,9 @@ pub enum ClosureMode {
     /// Like `Borrow`, but it is passed to a method that calls it at most
     /// once, so its body may move captures out: it takes those.
     Once,
+    /// It follows `go`: it owns its captures, like `Own`, and runs exactly
+    /// once, so its body may move them out, like `Once`.
+    Go,
 }
 
 /// A variable outside of a closure that its body uses.
@@ -815,6 +860,10 @@ pub struct Tables {
     pub fn_values: HashMap<ExprId, FnId>,
     /// What is known about each closure, by the literal.
     pub closures: HashMap<ExprId, ClosureInfo>,
+    /// The `go` expressions that end a block whose value is `()`, as in
+    /// `for c in conns { go serve(c) }`. Each is a statement: its task is
+    /// dropped and the block gives `()`.
+    pub go_stmts: std::collections::HashSet<ExprId>,
     pub main_fn: Option<FnId>,
     /// The tests, for `ferro test`: see `find_tests`.
     pub tests: Vec<FnId>,

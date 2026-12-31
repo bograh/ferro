@@ -162,6 +162,9 @@ impl Checker<'_> {
             let m = VecMethod::named(name)?;
             return Some(self.vec_sig(m, ty).0.len());
         }
+        if self.t.tcx.task_result(ty).is_some() {
+            return (name == "join").then_some(0);
+        }
         if let Some(which) = self.t.tcx.builtin_enum_of(ty) {
             let methods: &[&str] = match which {
                 BuiltinEnum::Option => &["is_some", "is_none", "unwrap"],

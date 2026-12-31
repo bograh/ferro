@@ -41,9 +41,10 @@ void ferro_panic(const char *msg, const char *loc) {
 void ferro_panic_start(ferro_buf *b, const char *loc) {
     ferro_buf_init(b);
 #if FERRO_SCHED
-    /* With goroutines, the message names the one that panics. */
+    /* With goroutines, the message names the one that panics. A panic in
+     * `main`, goroutine 0, reads as it does without them. */
     int64_t id = ferro_goroutine_id();
-    if (id >= 0) {
+    if (id > 0) {
         ferro_write_str(b, "panic in goroutine ", 19);
         ferro_write_i64(b, id);
         ferro_write_str(b, " at ", 4);
@@ -74,7 +75,7 @@ static _Noreturn void out_of_memory(void) {
 #if FERRO_SCHED
     ferro_sched_panic_claim();
     int64_t id = ferro_goroutine_id();
-    if (id >= 0) {
+    if (id > 0) {
         fflush(stdout);
         fprintf(stderr, "panic in goroutine %" PRId64 ": out of memory\n", id);
         fflush(stderr);

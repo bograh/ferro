@@ -2,7 +2,7 @@
 title: Channels
 description: "chan[T](capacity), Sender[T] and Receiver[T]: values that go in at one end and come out at the other, in order."
 sidebar:
-  label: 25. Channels
+  label: 26. Channels
 ---
 
 A channel carries values from one place to another, in the order they were sent. It has two ends: a `Sender[T]` puts values in, and a `Receiver[T]` takes them out. Each value goes to exactly one receiver, and moves there: the sender can't use it afterwards.
@@ -21,7 +21,7 @@ fn main() {
 }
 ```
 
-Up to `capacity` values wait in the channel. With capacity 0, each `send` waits for a receiver to take the value. A capacity below 0 panics where the channel is made: `panic in goroutine 0 at main.fe:2:20: channel capacity is negative`.
+Up to `capacity` values wait in the channel. With capacity 0, each `send` waits for a receiver to take the value. A capacity below 0 panics where the channel is made: `panic at main.fe:2:20: channel capacity is negative`.
 
 The type of the values comes from the type argument, or from the type that is expected: `let (tx, rx): (Sender[u8], Receiver[u8]) = chan(1)`. With neither, it is E0237. A channel can hold any type but a reference (E0310).
 

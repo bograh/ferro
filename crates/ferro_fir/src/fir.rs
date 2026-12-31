@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use ferro_diag::Span;
 pub use ferro_sema::{
     AdtDef, ChanEnd, ChanMethod, EnumFn, FloatTy, FmtPiece, IntTy, ParamId, RcFn, StringMethod,
-    TraitId, Ty, TyCtx, TyKind, VecFn, VecMethod,
+    TimeFn, TraitId, Ty, TyCtx, TyKind, VecFn, VecMethod,
 };
 pub use ferro_sema::{Bound, Op};
 pub use ferro_syntax::ast::PackageId;
@@ -339,6 +339,25 @@ pub enum Callee {
     /// `read_file(path)`: the contents of the file at the `&String`
     /// argument, as a `Result[String, String]` whose error is a message.
     ReadFile,
+    /// `go`: starts a goroutine that calls the function with the
+    /// arguments, which all move into it. The destination is the
+    /// `Task[T]`, where `T` is what the function returns.
+    Go(GoFn),
+    /// `t.join()`: waits for the goroutine of the `Task[T]` argument, which
+    /// is moved, and gives its `T`.
+    TaskJoin,
+    /// A function of `std.time`, with its arguments.
+    Time(TimeFn),
+}
+
+/// What a goroutine calls.
+#[derive(Clone, Debug)]
+pub enum GoFn {
+    /// A function of the program, as in `Callee::Fn`.
+    Fn(usize, Vec<Ty>),
+    /// The function value that is the first argument, an owned `fn(..)` or
+    /// `mut fn(..)`. It is called with the other arguments, and dropped.
+    Value,
 }
 
 impl Callee {
@@ -346,7 +365,8 @@ impl Callee {
     /// or `None` for a built-in one and for a function value.
     pub fn function(&self) -> Option<(usize, &[Ty])> {
         match self {
-            Callee::Fn(i, type_args) => Some((*i, type_args)),
+            Callee::Fn(i, type_args) | Callee::Go(GoFn::Fn(i, type_args)) => Some((*i, type_args)),
+            Callee::Go(GoFn::Value) | Callee::TaskJoin | Callee::Time(_) => None,
             Callee::Dyn(..)
             | Callee::Value(_)
             | Callee::Op(..)
@@ -370,8 +390,9 @@ impl Callee {
     /// The types written in the callee, to change them.
     pub fn types_mut(&mut self) -> &mut [Ty] {
         match self {
-            Callee::Fn(_, type_args) => type_args,
+            Callee::Fn(_, type_args) | Callee::Go(GoFn::Fn(_, type_args)) => type_args,
             Callee::Op(_, ty) => std::slice::from_mut(ty),
+            Callee::Go(GoFn::Value) | Callee::TaskJoin | Callee::Time(_) => &mut [],
             Callee::Dyn(..)
             | Callee::Value(_)
             | Callee::Print { .. }
@@ -390,6 +411,41 @@ impl Callee {
             | Callee::ReadFile => &mut [],
         }
     }
+}
+
+impl Callee {
+    /// Whether the call needs the scheduler of the runtime: it starts a
+    /// goroutine, or may wait for one.
+    pub fn needs_scheduler(&self) -> bool {
+        match self {
+            Callee::Go(_)
+            | Callee::TaskJoin
+            | Callee::Time(_)
+            | Callee::ChanNew
+            | Callee::Chan(..) => true,
+            Callee::Fn(..)
+            | Callee::Dyn(..)
+            | Callee::Value(_)
+            | Callee::Op(..)
+            | Callee::Print { .. }
+            | Callee::Format { .. }
+            | Callee::Panic { .. }
+            | Callee::MemSwap
+            | Callee::MemReplace
+            | Callee::MemTake
+            | Callee::String(_)
+            | Callee::Vec(_)
+            | Callee::VecFn(_)
+            | Callee::Rc(_)
+            | Callee::ReadLine
+            | Callee::ReadFile => false,
+        }
+    }
+}
+
+/// Whether a value of type `ty` needs the scheduler of the runtime: a task.
+pub fn needs_scheduler(tcx: &TyCtx, ty: Ty) -> bool {
+    matches!(tcx.kind(ty), TyKind::Task(_))
 }
 
 #[derive(Clone, Debug)]
@@ -453,6 +509,9 @@ pub struct FirFn {
     pub symbol: String,
     /// The package it is in, for errors about it.
     pub package: PackageId,
+    /// Where it is declared: its name, or the `fn` of a closure. A stack
+    /// overflow in it is reported there.
+    pub span: Span,
     /// Which method of which trait this is, if it is declared in one. Calls
     /// name it, but it only runs, as an instance, for impls that don't have
     /// a version of their own. Without a default it never runs, and its
@@ -592,12 +651,6 @@ pub struct DynSig {
 }
 
 impl FirModule {
-    /// Whether the program needs the scheduler of the runtime: whether it
-    /// has channels. Its `main` then runs as a goroutine.
-    pub fn uses_scheduler(&self) -> bool {
-        self.tcx.has_chan()
-    }
-
     /// The function of the program that defines `op` for `ty`, if one
     /// does. Everything that generates code for an operation asks this.
     pub fn user_op(&self, op: Op, ty: Ty) -> Option<&FirFn> {
@@ -608,5 +661,28 @@ impl FirModule {
     /// Whether any function has type parameters.
     pub fn has_generics(&self) -> bool {
         self.fns.iter().any(|f| !f.generics.is_empty())
+    }
+
+    /// Whether the program uses the scheduler of the runtime: it has a
+    /// channel, another type that needs it, or a call that needs it (see
+    /// `needs_scheduler` and `Callee::needs_scheduler`). Only such a
+    /// program is built with the scheduler, runs `main` as a goroutine and
+    /// checks its stack.
+    pub fn uses_scheduler(&self) -> bool {
+        if self.tcx.has_chan() {
+            return true;
+        }
+        let types = self.tcx.all().filter(|&ty| !self.tcx.has_param(ty));
+        if types.into_iter().any(|ty| needs_scheduler(&self.tcx, ty)) {
+            return true;
+        }
+        let terms = self.fns.iter().flat_map(|f| &f.blocks).map(|bb| &bb.term);
+        terms.into_iter().any(|t| match t {
+            Terminator::Call { callee, .. } => callee.needs_scheduler(),
+            Terminator::Goto(_)
+            | Terminator::Branch { .. }
+            | Terminator::Return
+            | Terminator::Unreachable => false,
+        })
     }
 }

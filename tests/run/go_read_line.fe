@@ -1,0 +1,31 @@
+// A goroutine that waits for input doesn't stop the others.
+
+fn read_all() -> int {
+    var n = 0
+    while let Some(line) = read_line() {
+        n += line.len()
+    }
+    n
+}
+
+fn sum(n: int) -> int {
+    var total = 0
+    for i in 0..n {
+        total += i
+    }
+    total
+}
+
+fn main() {
+    let reader = go read_all()
+    let busy = go sum(1000)
+    println("{}", busy.join())
+    println("{}", reader.join())
+}
+
+// sanitize: thread
+// stdin: one
+// stdin: three
+// expect:
+// 499500
+// 8

@@ -44,6 +44,7 @@ pub(crate) fn c_type(m: &FirModule, ty: Ty) -> String {
             }
         }
         TyKind::Dyn(_) => unreachable!("a `dyn` value without a pointer to it"),
+        TyKind::Task(_) => "ferro_task *".to_string(),
         TyKind::String => "ferro_string".to_string(),
         TyKind::Vec(_) => format!("ferro_vec{}", type_num(ty)),
         TyKind::Fn { .. } => format!("ferro_fn{}", type_num(one_fn_ty(m, ty))),
@@ -92,6 +93,7 @@ fn type_ident(m: &FirModule, ty: Ty) -> String {
     match m.tcx.kind(ty) {
         TyKind::Box(_) => format!("ferro_box{}", type_num(ty)),
         TyKind::Rc(_) => format!("ferro_rc{}", type_num(ty)),
+        TyKind::Task(_) => format!("ferro_task{}", type_num(ty)),
         TyKind::Chan(..) => format!("ferro_chan{}", type_num(ty)),
         _ => c_type(m, ty),
     }
@@ -354,6 +356,10 @@ impl GenTypes {
             .copied()
             .filter(|&ty| !is_fn(m, ty) && !is_env(m, ty));
         let printed = printed.collect();
+        // A task has only a drop function.
+        let tasks: Vec<Ty> = c_types(m)
+            .filter(|&ty| m.tcx.task_result(ty).is_some())
+            .collect();
         let all: Vec<Ty> = compound
             .iter()
             .chain(&boxes)
@@ -367,6 +373,7 @@ impl GenTypes {
         let cloned = cloned.collect();
         let dropped = all
             .into_iter()
+            .chain(tasks.iter().copied())
             .filter(|&ty| m.tcx.needs_drop(ty) && is_used(m, Op::Drop, ty))
             .collect();
         GenTypes {
@@ -898,6 +905,9 @@ fn emit_drop_fn(m: &FirModule, ty: Ty, out: &mut String) {
         body.push(format!("ferro_chan_release_{}(*p);", chan_end(end)));
     } else if is_fn(m, ty) {
         body.push("if (p->drop) p->drop(p->env);".to_string());
+    } else if m.tcx.task_result(ty).is_some() {
+        // The goroutine goes on alone.
+        body.push("ferro_task_release(*p);".to_string());
     } else {
         let work = |t| m.tcx.needs_drop(t);
         per_part(m, ty, &mut body, work, |lvalue, t| {
@@ -1115,6 +1125,8 @@ pub(crate) fn write_value(m: &FirModule, buf: &str, v: &str, ty: Ty, debug: bool
         // `{}` is up to `user_string`.
         TyKind::Dyn(_) => format!("{v}.vt->debug({buf}, {v}.data);"),
         TyKind::Fn { .. } | TyKind::FnRef { .. } => write_lit(buf, "<fn>"),
+        // Without waiting for it.
+        TyKind::Task(_) => write_lit(buf, &shown_name(m, ty)),
         // `Sender[int]`: a channel's values can't be seen without taking
         // them out.
         TyKind::Chan(..) => write_lit(buf, &shown_name(m, ty)),
