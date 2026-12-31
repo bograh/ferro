@@ -29,9 +29,13 @@ pub fn ops_of(tcx: &TyCtx, f: &FirFn) -> Vec<(Op, Ty, Span)> {
         }
         match &bb.term {
             Terminator::Call {
-                callee, args, span, ..
+                callee,
+                args,
+                dest,
+                span,
+                ..
             } => {
-                let found = callee_ops(tcx, f, callee, args).into_iter();
+                let found = callee_ops(tcx, f, callee, args, dest).into_iter();
                 ops.extend(found.map(|(op, ty)| (op, ty, *span)));
             }
             Terminator::Goto(_)
@@ -111,7 +115,13 @@ fn dyn_ops(tcx: &TyCtx, f: &FirFn, value: &Operand, ty: Ty) -> Vec<(Op, Ty)> {
     ops
 }
 
-fn callee_ops(tcx: &TyCtx, f: &FirFn, callee: &Callee, args: &[Operand]) -> Vec<(Op, Ty)> {
+fn callee_ops(
+    tcx: &TyCtx,
+    f: &FirFn,
+    callee: &Callee,
+    args: &[Operand],
+    dest: &Place,
+) -> Vec<(Op, Ty)> {
     match callee {
         Callee::Op(op, ty) => vec![(*op, *ty)],
         Callee::Print { pieces, .. }
@@ -147,6 +157,15 @@ fn callee_ops(tcx: &TyCtx, f: &FirFn, callee: &Callee, args: &[Operand]) -> Vec<
             let elem = vec.and_then(|v| tcx.vec_elem(v));
             vec![(op, elem.expect("the receiver is a reference to a vector"))]
         }
+        // The channel drops the values that are left in it.
+        Callee::ChanNew => match tcx.kind(f.place_ty(tcx, dest)) {
+            TyKind::Tuple(ends) => tcx
+                .chan_of(ends[0])
+                .map(|(_, t)| (Op::Drop, t))
+                .into_iter()
+                .collect(),
+            _ => unreachable!("`chan` makes a pair of handles"),
+        },
         Callee::VecFn(m) => match m {
             // Both drop the elements that they don't keep.
             VecFn::Filter | VecFn::Retain => {
@@ -172,6 +191,7 @@ fn callee_ops(tcx: &TyCtx, f: &FirFn, callee: &Callee, args: &[Operand]) -> Vec<
         | Callee::MemTake
         | Callee::String(_)
         | Callee::Rc(_)
+        | Callee::Chan(..)
         | Callee::ReadLine
         | Callee::ReadFile => vec![],
     }

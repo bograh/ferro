@@ -98,6 +98,23 @@ impl FloatTy {
     }
 }
 
+/// Which end of a channel a handle is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChanEnd {
+    Sender,
+    Receiver,
+}
+
+impl ChanEnd {
+    /// The name of the type: `Sender`.
+    pub fn name(self) -> &'static str {
+        match self {
+            ChanEnd::Sender => "Sender",
+            ChanEnd::Receiver => "Receiver",
+        }
+    }
+}
+
 /// The structure of a type. `Never` is the type of `return`, `break`,
 /// `continue` and `panic(...)`; it coerces to every type. `Error` marks an
 /// expression whose type could not be determined (an error was already
@@ -149,6 +166,11 @@ pub enum TyKind {
     /// `Rc[T]`: a handle to a `T` on the heap that other handles may
     /// share. The `T` can't change, and is dropped with the last handle.
     Rc(Ty),
+    /// `Sender[T]` or `Receiver[T]`: a handle to one end of a channel of
+    /// `T`s. A clone is another handle to the same channel. The channel
+    /// is freed with the last handle of either kind, and drops the values
+    /// still in it then.
+    Chan(ChanEnd, Ty),
     /// `dyn Trait`: a value of any type with this trait. Its size isn't
     /// known, so it is only ever the direct contents of a box, an `Rc` or a
     /// reference (E0269). Each of those is a pointer with a table of what
@@ -446,6 +468,8 @@ pub struct TyCtx {
     has_fn: bool,
     /// The same for `dyn` types.
     has_dyn: bool,
+    /// Whether a `Sender` or `Receiver` type was made.
+    has_chan: bool,
     // For `traits`.
     pub(crate) traits: Vec<TraitDef>,
     pub(crate) impls: Vec<ImplDef>,
@@ -479,6 +503,7 @@ impl TyCtx {
             drops_cached: Cell::new(false),
             has_fn: false,
             has_dyn: false,
+            has_chan: false,
             traits: vec![],
             impls: vec![],
             impl_by_ctor: HashMap::new(),
@@ -587,6 +612,7 @@ impl TyCtx {
             | TyKind::Box(_)
             | TyKind::Vec(_)
             | TyKind::Rc(_)
+            | TyKind::Chan(..)
             | TyKind::Int(_)
             | TyKind::Float(_)
             | TyKind::Bool
@@ -608,6 +634,7 @@ impl TyCtx {
         };
         self.has_fn |= matches!(kind, TyKind::Fn { .. } | TyKind::FnRef { .. });
         self.has_dyn |= matches!(kind, TyKind::Dyn(_));
+        self.has_chan |= matches!(kind, TyKind::Chan(..));
         self.types.push(info);
         self.map.insert(kind, ty);
         ty
@@ -625,9 +652,11 @@ impl TyCtx {
         match kind {
             TyKind::Tuple(elems) | TyKind::Env(elems) => elems,
             TyKind::Fn { sig, .. } | TyKind::FnRef { sig, .. } => sig,
-            TyKind::Ref(_, inner) | TyKind::Box(inner) | TyKind::Vec(inner) | TyKind::Rc(inner) => {
-                std::slice::from_ref(inner)
-            }
+            TyKind::Ref(_, inner)
+            | TyKind::Box(inner)
+            | TyKind::Vec(inner)
+            | TyKind::Rc(inner)
+            | TyKind::Chan(_, inner) => std::slice::from_ref(inner),
             TyKind::Adt(id) => match &self.adt(*id).generic {
                 Some((_, args)) => args,
                 None => &[],
@@ -890,6 +919,10 @@ impl TyCtx {
                 let inner = self.subst_inner(inner, map, done);
                 self.intern(TyKind::Rc(inner))
             }
+            TyKind::Chan(end, inner) => {
+                let inner = self.subst_inner(inner, map, done);
+                self.intern(TyKind::Chan(end, inner))
+            }
             TyKind::Tuple(elems) => {
                 let elems = self.subst_all(elems, map, done);
                 let new = self.intern(TyKind::Tuple(elems));
@@ -1003,6 +1036,7 @@ impl TyCtx {
                 TyKind::Box(inner) | TyKind::Vec(inner) => todo.push(*inner),
                 TyKind::Ref(..)
                 | TyKind::Rc(_)
+                | TyKind::Chan(..)
                 | TyKind::Param(_)
                 | TyKind::Int(_)
                 | TyKind::Float(_)
@@ -1033,6 +1067,7 @@ impl TyCtx {
                 TyKind::Param(_) => params.push(ty),
                 TyKind::Ref(..)
                 | TyKind::Rc(_)
+                | TyKind::Chan(..)
                 | TyKind::Fn { .. }
                 | TyKind::FnRef { .. }
                 | TyKind::Env(_) => {}
@@ -1145,6 +1180,7 @@ impl TyCtx {
             | TyKind::String
             | TyKind::Vec(_)
             | TyKind::Rc(_)
+            | TyKind::Chan(..)
             | TyKind::Fn { .. }
             | TyKind::Dyn(_)
             | TyKind::Env(_)
@@ -1239,6 +1275,21 @@ impl TyCtx {
             TyKind::Rc(inner) => Some(*inner),
             _ => None,
         }
+    }
+
+    /// For `Sender[T]` or `Receiver[T]`, which end it is and `T`;
+    /// otherwise `None`.
+    pub fn chan_of(&self, ty: Ty) -> Option<(ChanEnd, Ty)> {
+        match self.kind(ty) {
+            TyKind::Chan(end, inner) => Some((*end, *inner)),
+            _ => None,
+        }
+    }
+
+    /// Whether the program has a channel type anywhere. Such a program
+    /// needs the scheduler.
+    pub fn has_chan(&self) -> bool {
+        self.has_chan
     }
 
     /// What `*v` is for a value `v` of type `ty`: the pointee of a
@@ -1341,6 +1392,7 @@ impl TyCtx {
             | TyKind::String
             | TyKind::Vec(_)
             | TyKind::Rc(_)
+            | TyKind::Chan(..)
             | TyKind::Dyn(_)
             | TyKind::Fn { .. } => true,
             TyKind::Param(_) => !self.is_copy(ty),
@@ -1411,6 +1463,7 @@ impl TyCtx {
             | TyKind::String
             | TyKind::Vec(_)
             | TyKind::Rc(_)
+            | TyKind::Chan(..)
             | TyKind::Fn { .. }
             | TyKind::Dyn(_)
             | TyKind::Env(_) => false,
@@ -1563,6 +1616,10 @@ impl TyCtx {
             TyKind::String => ("String", ""),
             TyKind::Vec(_) => ("Vec[", "]"),
             TyKind::Rc(_) => ("Rc[", "]"),
+            TyKind::Chan(end, _) => {
+                out.push_str(end.name());
+                ("[", "]")
+            }
             TyKind::Dyn(b) => {
                 out.push_str("dyn ");
                 out.push_str(&self.bound_name(*b));

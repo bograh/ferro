@@ -223,6 +223,8 @@ impl Specializer {
                 | Callee::Vec(_)
                 | Callee::VecFn(_)
                 | Callee::Rc(_)
+                | Callee::ChanNew
+                | Callee::Chan(..)
                 | Callee::ReadLine
                 | Callee::ReadFile => {}
             }

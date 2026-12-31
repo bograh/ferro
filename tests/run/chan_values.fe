@@ -1,0 +1,110 @@
+// Handles are values like any other: in generic code, closures, structs,
+// enums, vectors and `Rc`s, and in other channels.
+type Worker struct {
+    name: String
+    out: Sender[String]
+}
+
+type Slot enum {
+    Empty
+    Full(rx: Receiver[int])
+}
+
+fn send_all[T](tx: &Sender[T], items: Vec[T]) -> int {
+    var items = items
+    var n = 0
+    while let Some(x) = items.pop() {
+        if tx.send(x).is_ok() {
+            n += 1
+        }
+    }
+    n
+}
+
+fn drain[T](rx: Receiver[T]) -> Vec[T] {
+    var all: Vec[T] = Vec.new()
+    while let Some(x) = rx.recv() {
+        all.push(x)
+    }
+    all
+}
+
+fn pair[T]() -> (Sender[T], Receiver[T]) {
+    chan(4)
+}
+
+fn main() {
+    // Generic functions, with the type from the expected type.
+    let (tx, rx): (Sender[String], Receiver[String]) = pair()
+    println("{}", send_all(&tx, vec["a", "b", "c"]))
+    std.mem.drop(tx)
+    println("{:?}", drain(rx))
+
+    // A struct that holds a sender, cloned and printed.
+    let (tx, rx) = chan[String](8)
+    let w = Worker { name: "w1", out: tx }
+    let w2 = Worker { name: "w2", out: w.out.clone() }
+    println("{:?}", w)
+    w.out.send(w.name.clone())
+    w2.out.send(w2.name.clone())
+    std.mem.drop(w)
+    std.mem.drop(w2)
+    println("{:?}", drain(rx))
+
+    // A closure that owns a sender.
+    let (tx, rx) = chan[int](4)
+    let report = fn(n: int) => tx.send(n * n).is_ok()
+    println("{} {}", report(3), report(4))
+    std.mem.drop(report)
+    println("{:?}", drain(rx))
+
+    // A vector of senders and an enum with a receiver.
+    let (tx, rx) = chan[int](4)
+    let senders = vec[tx.clone(), tx.clone(), tx]
+    for i in 0..3 {
+        let _ = senders[i].send(i)
+    }
+    std.mem.drop(senders)
+    let slot = Slot.Full(rx)
+    match slot {
+        Full(rx) => println("{:?}", drain(rx))
+        Empty => println("empty")
+    }
+
+    // A sender behind an `Rc`: `send` only needs `&self`.
+    let (tx, rx) = chan[bool](2)
+    let shared = Rc.new(tx)
+    let other = shared.clone()
+    shared.send(true)
+    other.send(false)
+    println("{} handles {:?} {:?}", Rc.count(&shared), rx.recv(), rx.recv())
+
+    // A channel of channels: a request carries where to send the answer.
+    let (requests, inbox) = chan[(int, Sender[int])](2)
+    let (answer_tx, answers) = chan[int](2)
+    requests.send((20, answer_tx.clone()))
+    requests.send((21, answer_tx))
+    std.mem.drop(requests)
+    while let Some((n, reply)) = inbox.recv() {
+        let _ = reply.send(n * 2)
+    }
+    println("{:?}", drain(answers))
+
+    // A channel of `()`.
+    let (tx, rx) = chan[()](1)
+    tx.send(())
+    println("{:?} {:?}", rx.recv(), Slot.Empty)
+}
+
+// sanitize: thread
+// expect:
+// 3
+// ["c", "b", "a"]
+// Worker { name: "w1", out: Sender[String] }
+// ["w1", "w2"]
+// true true
+// [9, 16]
+// [0, 1, 2]
+// 2 handles Some(true) Some(false)
+// [40, 42]
+// Some(()) Empty

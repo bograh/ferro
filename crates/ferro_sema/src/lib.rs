@@ -1,6 +1,7 @@
 //! Name resolution and type checking. Produces `Tables`: side tables keyed
 //! by `ExprId` that later stages read alongside the AST.
 
+mod chan;
 mod check;
 mod closure;
 mod dyn_;
@@ -31,15 +32,15 @@ mod vec;
 pub use check::{check, check_with};
 pub use format::FmtPiece;
 pub use tables::{
-    ArgUse, Builtin, CallRes, Capture, CaptureBy, ClosureInfo, ClosureMode, Coercion, EnumFn, FnId,
-    FnInfo, FnSig, FnSource, LocalId, LocalInfo, MethodRes, RcFn, Res, StringMethod, Tables,
-    TraitItem, VecFn, VecMethod,
+    ArgUse, Builtin, CallRes, Capture, CaptureBy, ChanMethod, ClosureInfo, ClosureMode, Coercion,
+    EnumFn, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo, MethodRes, RcFn, Res, StringMethod,
+    Tables, TraitItem, VecFn, VecMethod,
 };
 pub use test_fns::find_tests;
 pub use traits::{
     Bound, ImplDef, ImplId, ImplSource, Missing, Op, OpImpl, TraitDef, TraitId, TraitMethod, TyCtor,
 };
 pub use ty::{
-    AdtDef, AdtId, AdtKind, AdtTemplate, BuiltinEnum, FieldDef, FloatTy, FnTy, Home, IntTy,
-    ParamDef, ParamId, TemplateId, Ty, TyCtx, TyKind, VariantDef,
+    AdtDef, AdtId, AdtKind, AdtTemplate, BuiltinEnum, ChanEnd, FieldDef, FloatTy, FnTy, Home,
+    IntTy, ParamDef, ParamId, TemplateId, Ty, TyCtx, TyKind, VariantDef,
 };

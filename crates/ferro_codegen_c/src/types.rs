@@ -48,6 +48,7 @@ pub(crate) fn c_type(m: &FirModule, ty: Ty) -> String {
         TyKind::Vec(_) => format!("ferro_vec{}", type_num(ty)),
         TyKind::Fn { .. } => format!("ferro_fn{}", type_num(one_fn_ty(m, ty))),
         TyKind::FnRef { .. } => format!("ferro_fnref{}", type_num(one_fn_ty(m, ty))),
+        TyKind::Chan(..) => "ferro_chan *".to_string(),
     }
 }
 
@@ -91,6 +92,7 @@ fn type_ident(m: &FirModule, ty: Ty) -> String {
     match m.tcx.kind(ty) {
         TyKind::Box(_) => format!("ferro_box{}", type_num(ty)),
         TyKind::Rc(_) => format!("ferro_rc{}", type_num(ty)),
+        TyKind::Chan(..) => format!("ferro_chan{}", type_num(ty)),
         _ => c_type(m, ty),
     }
 }
@@ -170,10 +172,15 @@ fn is_heap_ptr(m: &FirModule, ty: Ty) -> bool {
     matches!(m.tcx.kind(ty), TyKind::Box(_) | TyKind::Rc(_))
 }
 
+/// The handles of channels: `Sender[T]` and `Receiver[T]`.
+fn is_chan(m: &FirModule, ty: Ty) -> bool {
+    matches!(m.tcx.kind(ty), TyKind::Chan(..))
+}
+
 /// Types whose clones are made by a generated function: compound types,
-/// boxes and `Rc`s.
+/// boxes, `Rc`s and channels.
 fn has_clone_fn(m: &FirModule, ty: Ty) -> bool {
-    is_compound(m, ty) || is_heap_ptr(m, ty)
+    is_compound(m, ty) || is_heap_ptr(m, ty) || is_chan(m, ty)
 }
 
 /// Every compound type in the program, each after the types it contains
@@ -309,7 +316,9 @@ pub(crate) fn empty_value(m: &FirModule, ty: Ty) -> String {
 pub(crate) fn const_ptr(m: &FirModule, ty: Ty, name: &str) -> String {
     match m.tcx.kind(ty) {
         // `const T **` would make the pointee const, not the pointer.
-        TyKind::Box(_) | TyKind::Rc(_) => format!("{} const *{name}", c_type(m, ty)),
+        TyKind::Box(_) | TyKind::Rc(_) | TyKind::Chan(..) => {
+            format!("{} const *{name}", c_type(m, ty))
+        }
         _ => format!("const {} *{name}", c_type(m, ty)),
     }
 }
@@ -324,10 +333,12 @@ pub(crate) struct GenTypes {
     printed: Vec<Ty>,
     /// The boxes and `Rc`s.
     boxes: Vec<Ty>,
+    /// The handles of channels.
+    chans: Vec<Ty>,
     /// Types with a clone function: `compound`, then `boxes`, without
     /// those that can't be cloned or have a function of the program.
     cloned: Vec<Ty>,
-    /// The types of `compound` and `boxes` with a drop function.
+    /// The types of `compound`, `boxes` and `chans` with a drop function.
     dropped: Vec<Ty>,
     /// The types with functions that compare or hash them.
     ops: OpFns,
@@ -337,12 +348,18 @@ impl GenTypes {
     pub(crate) fn new(m: &FirModule) -> GenTypes {
         let compound = compound_types_in_order(m);
         let boxes: Vec<Ty> = c_types(m).filter(|&ty| is_heap_ptr(m, ty)).collect();
+        let chans: Vec<Ty> = c_types(m).filter(|&ty| is_chan(m, ty)).collect();
         let printed = compound
             .iter()
             .copied()
             .filter(|&ty| !is_fn(m, ty) && !is_env(m, ty));
         let printed = printed.collect();
-        let all: Vec<Ty> = compound.iter().chain(&boxes).copied().collect();
+        let all: Vec<Ty> = compound
+            .iter()
+            .chain(&boxes)
+            .chain(&chans)
+            .copied()
+            .collect();
         let can_clone = |ty| m.tcx.all_clone() || m.tcx.satisfies(ty, Bound::Clone);
         let cloned = all.iter().copied().filter(|&ty| {
             is_used(m, Op::Clone, ty) && m.user_op(Op::Clone, ty).is_none() && can_clone(ty)
@@ -356,6 +373,7 @@ impl GenTypes {
             compound,
             printed,
             boxes,
+            chans,
             cloned,
             dropped,
             ops: OpFns::new(m),
@@ -573,6 +591,7 @@ pub(crate) fn emit_helpers(m: &FirModule, types: &GenTypes, out: &mut String) {
     for &ty in &types.dropped {
         emit_drop_fn(m, ty, out);
     }
+    emit_drop_elem_fns(m, types, out);
     types.ops.emit(m, out);
     if !types.compound.is_empty() || !types.boxes.is_empty() {
         out.push('\n');
@@ -804,6 +823,9 @@ fn emit_clone_fn(m: &FirModule, ty: Ty, out: &mut String) {
     } else if m.tcx.rc_inner(ty).is_some() {
         body.push(format!("ferro_rc_inc({});", heap_ptr(m, ty)));
         body.push(format!("{name} r = *p;"));
+    } else if let Some((end, _)) = m.tcx.chan_of(ty) {
+        body.push(format!("ferro_chan_clone_{}(*p);", chan_end(end)));
+        body.push(format!("{name} r = *p;"));
     } else if let Some(elem) = m.tcx.vec_elem(ty) {
         let t = c_type(m, elem);
         body.push(format!("{name} r = {{ NULL, p->len, p->len }};"));
@@ -871,6 +893,9 @@ fn emit_drop_fn(m: &FirModule, ty: Ty, out: &mut String) {
             ));
         }
         body.push("ferro_free(p->ptr);".to_string());
+    } else if let Some((end, _)) = m.tcx.chan_of(ty) {
+        // The channel drops what is left in it when it goes.
+        body.push(format!("ferro_chan_release_{}(*p);", chan_end(end)));
     } else if is_fn(m, ty) {
         body.push("if (p->drop) p->drop(p->env);".to_string());
     } else {
@@ -883,6 +908,66 @@ fn emit_drop_fn(m: &FirModule, ty: Ty, out: &mut String) {
         let _ = writeln!(out, "    {line}");
     }
     out.push_str("}\n");
+}
+
+/// The name of the type `ty` as a program writes it, for `{:?}`: `int` and
+/// `uint` for `i64` and `u64`, as in `Sender[int]`.
+fn shown_name(m: &FirModule, ty: Ty) -> String {
+    let name = m.tcx.display(ty);
+    let mut out = String::new();
+    let mut word = String::new();
+    for c in name.chars().chain(std::iter::once(' ')) {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+            continue;
+        }
+        out.push_str(match word.as_str() {
+            "i64" => "int",
+            "u64" => "uint",
+            w => w,
+        });
+        word.clear();
+        out.push(c);
+    }
+    out.pop();
+    out
+}
+
+/// The runtime's name for the end `end` of a channel, in its functions.
+fn chan_end(end: ChanEnd) -> &'static str {
+    match end {
+        ChanEnd::Sender => "sender",
+        ChanEnd::Receiver => "receiver",
+    }
+}
+
+/// The name of the function that the runtime calls to drop a value of
+/// type `elem` that is left in a channel, if it needs dropping.
+pub(crate) fn drop_elem_fn(m: &FirModule, elem: Ty) -> Option<String> {
+    m.tcx
+        .needs_drop(elem)
+        .then(|| format!("ferro_drop_elem{}", type_num(elem)))
+}
+
+/// The functions of `drop_elem_fn`, for the values of every channel. The
+/// runtime passes a `void *`.
+fn emit_drop_elem_fns(m: &FirModule, types: &GenTypes, out: &mut String) {
+    let elems: BTreeSet<Ty> = types
+        .chans
+        .iter()
+        .filter_map(|&ty| m.tcx.chan_of(ty))
+        .map(|(_, t)| t)
+        .collect();
+    for elem in elems {
+        if let Some(name) = drop_elem_fn(m, elem) {
+            let _ = writeln!(
+                out,
+                "static void {name}(void *p) {{\n    {}(({} *)p);\n}}",
+                drop_fn(m, elem),
+                c_type(m, elem)
+            );
+        }
+    }
 }
 
 /// The members of an enum's C struct: a tag, then a union with one struct
@@ -1030,6 +1115,9 @@ pub(crate) fn write_value(m: &FirModule, buf: &str, v: &str, ty: Ty, debug: bool
         // `{}` is up to `user_string`.
         TyKind::Dyn(_) => format!("{v}.vt->debug({buf}, {v}.data);"),
         TyKind::Fn { .. } | TyKind::FnRef { .. } => write_lit(buf, "<fn>"),
+        // `Sender[int]`: a channel's values can't be seen without taking
+        // them out.
+        TyKind::Chan(..) => write_lit(buf, &shown_name(m, ty)),
         TyKind::Env(_) => unreachable!("no program can print an environment"),
         TyKind::Param(_) => unreachable!("a type parameter in C"),
     }

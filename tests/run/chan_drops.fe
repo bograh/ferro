@@ -1,0 +1,75 @@
+// What happens to values that need dropping: `send` gives a value back when
+// every receiver is gone, and a channel drops what is left in it when the
+// last handle goes.
+type File struct {
+    fd: int
+}
+
+impl Drop for File {
+    fn drop(&mut self) {
+        println("close {}", self.fd)
+    }
+}
+
+fn main() {
+    let (tx, rx) = chan[File](4)
+    tx.send(File { fd: 1 })
+    tx.send(File { fd: 2 })
+    match rx.recv() {
+        Some(f) => println("received {}", f.fd)
+        None => println("closed")
+    }
+    // The receivers go: the value still in the channel is dropped, and a
+    // send gives its value back.
+    let rx2 = rx.clone()
+    std.mem.drop(rx)
+    println("one receiver left")
+    std.mem.drop(rx2)
+    println("no receivers")
+    match tx.send(File { fd: 3 }) {
+        Ok(_) => println("sent")
+        Err(f) => println("given back {}", f.fd)
+    }
+    // Ignored, the value given back is dropped.
+    tx.send(File { fd: 4 })
+    println("after 4")
+    std.mem.drop(tx)
+
+    // Values left when the senders and then the receiver are dropped.
+    let (tx, rx) = chan[Vec[File]](2)
+    tx.send(vec[File { fd: 5 }, File { fd: 6 }])
+    tx.send(vec[File { fd: 7 }])
+    std.mem.drop(tx)
+    println("senders gone")
+    std.mem.drop(rx)
+    println("channel gone")
+
+    // Strings and boxes, left at the end of `main`.
+    let (stx, srx) = chan[String](3)
+    stx.send("left")
+    stx.send(format("in {}", "the channel"))
+    println("{:?}", srx.recv())
+    let (btx, brx) = chan[Box[File]](1)
+    btx.send(Box.new(File { fd: 8 }))
+    println("end")
+}
+
+// sanitize: thread
+// expect:
+// received 1
+// close 1
+// one receiver left
+// close 2
+// no receivers
+// given back 3
+// close 3
+// close 4
+// after 4
+// senders gone
+// close 5
+// close 6
+// close 7
+// channel gone
+// Some("left")
+// end
+// close 8
