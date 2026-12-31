@@ -208,7 +208,9 @@ impl Specializer {
                 },
                 // What a goroutine calls has a value receiver, and no
                 // `dyn` value can be moved.
-                Callee::Go(GoFn::Fn(i, args)) => *i = self.target(*i, std::mem::take(args), *span)?,
+                Callee::Go(GoFn::Fn(i, args)) => {
+                    *i = self.target(*i, std::mem::take(args), *span)?
+                }
                 Callee::Dyn(..) => unreachable!("made here, once for each call"),
                 Callee::Op(op, ty) => {
                     if let Some(&Some(i)) = self.ops.get(&(*op, *ty)) {

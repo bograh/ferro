@@ -1,0 +1,54 @@
+// A goroutine owns what it is given: arguments, function values and
+// captures move into it, so the code that started it can't use them, and
+// a task is joined once. This is how two goroutines are kept from sharing
+// a value without a lock.
+type P struct {
+    n: int
+}
+
+trait Shape {
+    fn area(&self) -> int
+}
+
+impl Shape for P {
+    fn area(&self) -> int { self.n }
+}
+
+fn bump(p: P) -> P {
+    var p = p
+    p.n += 1
+    p
+}
+
+fn call(f: fn() -> int) -> int { f() }
+
+fn main() {
+    // An argument.
+    let p = P { n: 1 }
+    let a = go bump(p)
+    println("{}", p.n)  // error: E0301 @ 29:19
+
+    // A closure's capture, read or changed.
+    var q = P { n: 2 }
+    let b = go fn() { q.n += 1 }
+    q.n += 1  // error: E0301 @ 34:5
+    let v = vec[P { n: 1 }]
+    let c = go fn() -> int { v[0].n }
+    println("{}", v.len())  // error: E0301 @ 37:19
+
+    // A function value, called or passed.
+    var r = P { n: 3 }
+    let f = fn() -> int { r.n }
+    let d = go f()
+    let e = go call(f)  // error: E0301 @ 43:21
+
+    // A `dyn` value.
+    let sh: Box[dyn Shape] = Box.new(P { n: 4 })
+    let g = go fn() -> int { sh.area() }
+    println("{}", sh.area())  // error: E0301 @ 48:19
+
+    // A task.
+    let t = go fn() -> int { 5 }
+    let x = t.join()
+    let y = t.join()  // error: E0301 @ 53:13
+}

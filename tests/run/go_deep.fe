@@ -1,0 +1,19 @@
+// A goroutine recurses as deep as `main`: each has a stack of 8 MiB.
+
+fn down(n: int) -> int {
+    if n == 0 {
+        return 0
+    }
+    down(n - 1) + 1
+}
+
+fn main() {
+    let t = go down(20000)
+    println("{}", down(20000))
+    println("{}", t.join())
+}
+
+// sanitize: thread
+// expect:
+// 20000
+// 20000

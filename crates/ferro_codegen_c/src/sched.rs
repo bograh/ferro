@@ -116,7 +116,14 @@ fn emit_go_fn(m: &FirModule, n: usize, go: &GoFn, tys: &[Ty], result: Ty, out: &
 /// The C statement that starts `go` number `n` with the C expressions
 /// `args`, and stores the task in the lvalue `dest`. `loc` is where the
 /// `go` is, as a C string.
-pub(crate) fn go_call(m: &FirModule, n: usize, args: &[String], result: Ty, dest: &str, loc: &str) -> String {
+pub(crate) fn go_call(
+    m: &FirModule,
+    n: usize,
+    args: &[String],
+    result: Ty,
+    dest: &str,
+    loc: &str,
+) -> String {
     let name = format!("ferro_go{n}");
     let drop = match m.tcx.needs_drop(result) {
         true => format!("{name}_drop"),
@@ -151,7 +158,8 @@ fn size_at_most(m: &FirModule, ty: Ty) -> u64 {
             let def = m.tcx.adt(*id);
             if def.is_enum() {
                 let variants = def.variants().iter();
-                let sizes = variants.map(|v| all(&v.fields.iter().map(|f| f.ty).collect::<Vec<_>>()));
+                let sizes =
+                    variants.map(|v| all(&v.fields.iter().map(|f| f.ty).collect::<Vec<_>>()));
                 8 + sizes.max().unwrap_or(0)
             } else {
                 all(&def.all_field_tys())
@@ -174,7 +182,9 @@ pub(crate) fn stack_check(m: &FirModule, f: &FirFn, loc: &str) -> String {
     if !large_frame(m, f) {
         return format!("FERRO_STACK_CHECK({loc});");
     }
-    let sizes: Vec<String> = (0..f.locals.len()).map(|i| format!("sizeof(_{i})")).collect();
+    let sizes: Vec<String> = (0..f.locals.len())
+        .map(|i| format!("sizeof(_{i})"))
+        .collect();
     format!("FERRO_STACK_CHECK_FRAME({}, {loc});", sizes.join(" + "))
 }
 
@@ -194,9 +204,7 @@ pub(crate) fn check_helpers(helpers: &str) -> String {
                 n if n.starts_with("ferro_drop_") || n.starts_with("ferro_free_") => "a drop",
                 n if n.starts_with("ferro_clone_") => "a clone",
                 n if n.starts_with("ferro_dbg_") => "printing a value",
-                n if n.starts_with("ferro_eq_") || n.starts_with("ferro_cmp_") => {
-                    "a comparison"
-                }
+                n if n.starts_with("ferro_eq_") || n.starts_with("ferro_cmp_") => "a comparison",
                 n if n.starts_with("ferro_hash_") => "a hash",
                 _ => "a function of the runtime",
             };

@@ -2367,8 +2367,13 @@ mod tests {
         );
         assert_eq!(body("go self.f()"), "(block => (go (method self f)))");
         // Elsewhere `go` is a name.
-        assert_eq!(body("let go = 1
-go + 2"), "(block (let go 1) => (+ go 2))");
+        assert_eq!(
+            body(
+                "let go = 1
+go + 2"
+            ),
+            "(block (let go 1) => (+ go 2))"
+        );
         assert_eq!(body("go(1)"), "(block => (call go 1))");
         assert_eq!(body("go.f()"), "(block => (method go f))");
         assert_eq!(body("go\nf()"), "(block go; => (call f))");

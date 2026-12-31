@@ -1,0 +1,19 @@
+// A panic in a goroutine ends the whole program, and names the goroutine.
+
+fn at(v: Vec[int], i: int) -> int {
+    v[i]
+}
+
+fn main() {
+    let ok = go at(vec[1, 2], 1)
+    println("{}", ok.join())
+    let bad = go at(vec[1, 2], 5)
+    bad.join()
+    println("not reached")
+}
+
+// sanitize: thread
+// expect:
+// 2
+// expect-exit: 101
+// expect-stderr: panic in goroutine 2 at go_panic.fe:4:5: index out of bounds: the len is 2 but the index is 5

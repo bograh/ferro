@@ -436,6 +436,111 @@ fn read_line_raw_bytes() {
     );
 }
 
+/// Builds `src` as `name` with `sanitize` and runs it `runs` times with
+/// empty input.
+fn build_and_run(
+    name: &str,
+    src: &str,
+    sanitize: Sanitize,
+    runs: usize,
+) -> Vec<std::process::Output> {
+    let program = Program::from(SourceFile::new(&format!("{name}.fe"), src));
+    let dir = ferro_driver::temp_dir("ferro-go").unwrap();
+    let exe = dir.join(name);
+    let opts = BuildOptions {
+        sanitize,
+        release: false,
+        cc: None,
+    };
+    if let Err(e) = ferro_driver::build_executable(&program, &exe, &opts, &mut Timings::default()) {
+        panic!("{name}.fe failed to build: {e:?}");
+    }
+    let run = |_| Command::new(&exe).stdin(Stdio::null()).output().unwrap();
+    let outputs = (0..runs).map(run).collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    outputs
+}
+
+/// When `main` returns, the program ends while its goroutines print:
+/// every line that came out is whole.
+#[test]
+fn main_returns_while_goroutines_print() {
+    let src = r#"fn talk(n: int) {
+    var i = 0
+    while true {
+        println("goroutine {} says {}", n, i)
+        i += 1
+    }
+}
+
+fn wait() {
+    std.time.sleep_ms(60000)
+    println("never")
+}
+
+fn main() {
+    for n in 0..4 {
+        go talk(n)
+    }
+    go wait()
+    std.time.sleep_ms(20)
+    println("main ends")
+}
+"#;
+    for sanitize in [Sanitize::None, Sanitize::Address] {
+        let output = build_and_run("main_returns", src, sanitize, 1).remove(0);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{:?}: {stderr}", output.status);
+        assert_eq!(stderr, "");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.ends_with('\n'), "a line is cut short");
+        let mut ends = 0;
+        for line in stdout.lines() {
+            if line == "main ends" {
+                ends += 1;
+                continue;
+            }
+            let rest = line
+                .strip_prefix("goroutine ")
+                .unwrap_or_else(|| panic!("{line:?}"));
+            let (n, i) = rest
+                .split_once(" says ")
+                .unwrap_or_else(|| panic!("{line:?}"));
+            assert!(n.parse::<u8>().is_ok_and(|n| n < 4), "{line:?}");
+            assert!(i.parse::<u64>().is_ok(), "{line:?}");
+        }
+        assert_eq!(ends, 1, "{stdout}");
+    }
+}
+
+/// Two goroutines that panic at the same time print one message.
+#[test]
+fn two_panics_print_one_message() {
+    let src = r#"fn boom(n: int) {
+    var i = 0
+    while i < 1000 {
+        i += 1
+    }
+    panic("boom {}", n)
+}
+
+fn main() {
+    for n in 0..8 {
+        go boom(n)
+    }
+    std.time.sleep_ms(60000)
+}
+"#;
+    for output in build_and_run("two_panics", src, Sanitize::None, 5) {
+        assert_eq!(output.status.code(), Some(101));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let lines: Vec<&str> = stderr.lines().collect();
+        assert_eq!(lines.len(), 1, "{stderr}");
+        assert!(lines[0].starts_with("panic in goroutine "), "{stderr}");
+        assert!(lines[0].contains(": boom "), "{stderr}");
+    }
+}
+
 #[test]
 fn run_tests() {
     run_all(Sanitize::None, None);
@@ -491,6 +596,12 @@ fn generated_c_is_iso_c11() {
     let dir = ferro_driver::temp_dir("ferro-iso").unwrap();
     std::fs::write(dir.join(ferro_runtime::HEADER_NAME), ferro_runtime::HEADER).unwrap();
     std::fs::write(dir.join(ferro_runtime::SOURCE_NAME), ferro_runtime::SOURCE).unwrap();
+    // Programs with goroutines include it.
+    std::fs::write(
+        dir.join(ferro_runtime::SCHED_HEADER_NAME),
+        ferro_runtime::SCHED_HEADER,
+    )
+    .unwrap();
     let mut failures = vec![];
     let mut sources = vec![dir.join(ferro_runtime::SOURCE_NAME)];
     for path in run_files() {

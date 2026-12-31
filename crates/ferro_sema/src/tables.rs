@@ -814,6 +814,10 @@ pub struct Tables {
     pub fn_values: HashMap<ExprId, FnId>,
     /// What is known about each closure, by the literal.
     pub closures: HashMap<ExprId, ClosureInfo>,
+    /// The `go` expressions that end a block whose value is `()`, as in
+    /// `for c in conns { go serve(c) }`. Each is a statement: its task is
+    /// dropped and the block gives `()`.
+    pub go_stmts: std::collections::HashSet<ExprId>,
     pub main_fn: Option<FnId>,
     /// The tests, for `ferro test`: see `find_tests`.
     pub tests: Vec<FnId>,

@@ -1,0 +1,61 @@
+// One `Rc` shared by many goroutines: its count goes up and down from
+// several threads at once, and the value is dropped once, at the end.
+
+type Big struct {
+    items: Vec[String]
+}
+
+impl Drop for Big {
+    fn drop(&mut self) {
+        println("drop big of {}", self.items.len())
+    }
+}
+
+fn count(r: Rc[Big], i: int) -> int {
+    let copy = r.clone()
+    copy.items.len() + i - i
+}
+
+fn main() {
+    var items: Vec[String] = Vec.new()
+    for i in 0..3 {
+        items.push(format("item {}", i))
+    }
+    let shared = Rc.new(Big { items })
+    var tasks: Vec[Task[int]] = Vec.new()
+    for i in 0..200 {
+        let r = shared.clone()
+        if i % 2 == 0 {
+            tasks.push(go count(r, i))
+        } else {
+            tasks.push(go fn() -> int {
+                var n = 0
+                for _ in 0..20 {
+                    let again = r.clone()
+                    n += again.items.len()
+                }
+                n / 20
+            })
+        }
+    }
+    var sum = 0
+    while let Some(t) = tasks.pop() {
+        sum += t.join()
+    }
+    println("{} {}", sum, Rc.count(&shared))
+
+    // The last owner may be a goroutine; it drops the value there.
+    let last = go fn() -> int {
+        let r = shared
+        r.items.len()
+    }
+    println("{}", last.join())
+    println("end")
+}
+
+// sanitize: thread
+// expect:
+// 600 1
+// drop big of 3
+// 3
+// end

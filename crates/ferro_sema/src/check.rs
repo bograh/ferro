@@ -1134,6 +1134,20 @@ impl Checker<'_> {
             }
         }
         let ty = match b.tail {
+            // `go f()` on the last line of a block of `()` starts a
+            // goroutine nobody joins, as it does on any other line.
+            Some(t)
+                if expected == Some(Ty::UNIT) && matches!(self.m.expr(t).kind, ExprKind::Go(_)) =>
+            {
+                match self.expr(t) {
+                    Ty::NEVER => Ty::NEVER,
+                    Ty::ERROR => Ty::ERROR,
+                    _ => {
+                        self.t.go_stmts.insert(t);
+                        Ty::UNIT
+                    }
+                }
+            }
             Some(t) => self.expr_with(t, expected),
             None if diverges => Ty::NEVER,
             None => Ty::UNIT,

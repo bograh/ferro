@@ -356,9 +356,7 @@ impl Callee {
     /// or `None` for a built-in one and for a function value.
     pub fn function(&self) -> Option<(usize, &[Ty])> {
         match self {
-            Callee::Fn(i, type_args) | Callee::Go(GoFn::Fn(i, type_args)) => {
-                Some((*i, type_args))
-            }
+            Callee::Fn(i, type_args) | Callee::Go(GoFn::Fn(i, type_args)) => Some((*i, type_args)),
             Callee::Go(GoFn::Value) | Callee::TaskJoin | Callee::Time(_) => None,
             Callee::Dyn(..)
             | Callee::Value(_)

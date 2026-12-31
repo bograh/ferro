@@ -1,0 +1,15 @@
+// A task can't be cloned, compared or hashed, and neither can a type
+// that holds one.
+type H struct {
+    t: Task[int]
+}
+
+fn main() {
+    let t = go fn() -> int { 1 }
+    let u = t.clone()  // error: E0241 @ 9:15
+    let h = H { t: go fn() -> int { 2 } }
+    let i = h.clone()                                        // error: E0241 @ 11:15
+    let same = go fn() -> int { 3 } == go fn() -> int { 3 }  // error: E0219 @ 12:16
+    let n: Task[int] = 5                                     // error: E0202 @ 13:24
+    let w = t.wait()                                         // error: E0225 @ 14:15
+}

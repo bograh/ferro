@@ -74,3 +74,41 @@ fn sanitizer_reports_name_fe_lines() {
     }
     assert!(stderr.contains(&format!("{path}:2")), "{stderr}");
 }
+
+/// Emits the C of `src` as `prog.c` and returns it.
+fn emit(src: &str) -> String {
+    let dir = ferro_driver::temp_dir("ferro-emit-sched").unwrap();
+    std::fs::write(dir.join("prog.fe"), src).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ferro"))
+        .args(["build", "prog.fe", "--emit=c"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let c = std::fs::read_to_string(dir.join("prog.c")).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    c
+}
+
+/// A program without goroutines gets no scheduler, no stack checks and
+/// plain `Rc` counts. One with `go` gets all three.
+#[test]
+fn only_programs_with_goroutines_use_the_scheduler() {
+    let plain = emit(DEEP);
+    for word in ["FERRO_SCHED", "FERRO_STACK_CHECK", "ferro_sched_main"] {
+        assert!(!plain.contains(word), "{word} in:\n{plain}");
+    }
+    let go =
+        emit("fn main() {\n    let t = go fn() -> int { 7 }\n    println(\"{}\", t.join())\n}\n");
+    for word in [
+        "#define FERRO_SCHED 1",
+        "FERRO_STACK_CHECK(",
+        "ferro_sched_main(",
+    ] {
+        assert!(go.contains(word), "no {word} in:\n{go}");
+    }
+}

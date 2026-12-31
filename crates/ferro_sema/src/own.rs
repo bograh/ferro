@@ -998,8 +998,10 @@ impl MoveCheck<'_, '_> {
         for c in info.captures.clone() {
             match (mode, c.by) {
                 (ClosureMode::Own | ClosureMode::Go, CaptureBy::Move) => reported |= self.taken(c),
-                (ClosureMode::Own | ClosureMode::Borrow | ClosureMode::Once | ClosureMode::Go, _) => {
-                }
+                (
+                    ClosureMode::Own | ClosureMode::Borrow | ClosureMode::Once | ClosureMode::Go,
+                    _,
+                ) => {}
             }
         }
         // What the body does with the variable is about the same mistake.

@@ -1,0 +1,47 @@
+// What `go` refuses: anything that borrows (E0601), and anything that
+// isn't a call or a closure without parameters (E0602).
+type P struct {
+    n: int
+    s: String
+    cb: mut fn() -> int
+}
+
+impl P {
+    fn look(&self) -> int { self.n }
+    fn poke(&mut self) { self.n += 1 }
+}
+
+trait Shape {
+    fn area(&self) -> int
+}
+
+impl Shape for P {
+    fn area(&self) -> int { self.n }
+}
+
+fn see(p: &P) -> int { p.n }
+fn bump(p: &mut P) { p.n += 1 }
+fn area_of(s: &dyn Shape) -> int { s.area() }
+fn both(n: int, p: &P) -> int { n + p.n }
+fn borrowed(f: &fn() -> int) -> Task[int] { go f() }          // error: E0601 @ 26:48
+fn borrowed_mut(f: &mut fn() -> int) -> Task[int] { go f() }  // error: E0601 @ 27:56
+fn captures(p: &P) -> Task[int] { go fn() -> int { p.n } }    // error: E0601 @ 28:52
+
+fn main() {
+    var p = P { n: 1, s: "x".to_string(), cb: fn() => 2 }
+    let a = go see(&p)       // error: E0601 @ 32:20
+    let b = go bump(&mut p)  // error: E0601 @ 33:21
+    let c = go both(1, &p)   // error: E0601 @ 34:24
+    let d = go p.look()      // error: E0601 @ 35:16
+    let e = go p.poke()      // error: E0601 @ 36:16
+    let f = go area_of(&p)   // error: E0601 @ 37:24
+    let sh: Box[dyn Shape] = Box.new(P { n: 3, s: "y".to_string(), cb: fn() => 4 })
+    let g = go sh.area()  // error: E0601 @ 39:16
+    let i = go p.cb()     // error: E0306 @ 40:16
+
+    let j = go fn(x: int) -> int { x }  // error: E0602 @ 42:19
+    let k = go println("hi")            // error: E0602 @ 43:16
+    let l = go Some(3)                  // error: E0602 @ 44:16
+    let m = go p.n                      // error: E0602 @ 45:16
+    let n = go see                      // error: E0602 @ 46:16
+}

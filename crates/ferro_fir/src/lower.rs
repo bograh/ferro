@@ -415,6 +415,16 @@ impl<'a> FnLowerer<'a> {
             self.pop_scope(span);
         }
         match b.tail {
+            Some(tail) if self.t.go_stmts.contains(&tail) => {
+                // A `go` statement: its task is dropped at its end.
+                self.push_scope(ScopeKind::Temps);
+                let tmp = self.temp(self.t.value_ty(tail));
+                self.lower_into(&tmp, tail);
+                self.pop_scope(self.m.expr(tail).span);
+                if self.place_is_unit(dest) {
+                    self.assign_unit(dest, b.span);
+                }
+            }
             Some(tail) => self.lower_scoped(dest, tail),
             None => {
                 if self.place_is_unit(dest) {

@@ -180,7 +180,9 @@ impl Checker<'_> {
         if let Some(which) = self.t.tcx.builtin_enum_of(self_ty) {
             return self.builtin_enum_method(e, self_ty, which, name, args, expected);
         }
-        if let Some(result) = self.t.tcx.task_result(self_ty) {
+        if let Some(result) = self.t.tcx.task_result(self_ty)
+            && method == "join"
+        {
             self.check_call_args(e, "method `join`", &[], args);
             self.t.method.insert(e, MethodRes::TaskJoin);
             return result;

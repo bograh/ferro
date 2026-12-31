@@ -1,0 +1,25 @@
+// A goroutine that recurses too deep stops the program with a panic, not
+// a crash.
+
+fn down(n: int) -> int {
+    if n == 0 {
+        return 0
+    }
+    down(n - 1) + 1
+}
+
+fn forever(n: int) -> int {
+    forever(n + 1) + 1
+}
+
+fn main() {
+    println("{}", (go down(10000)).join())
+    let t = go forever(0)
+    println("{}", t.join())
+}
+
+// sanitize: thread
+// expect:
+// 10000
+// expect-exit: 101
+// expect-stderr: panic in goroutine 2 at go_stack_overflow.fe:11:4: stack overflow

@@ -1,0 +1,97 @@
+// `go` and `Task`: a call, a closure, results of several types, a task
+// nobody joins, and `go` as a name.
+
+type Noisy struct {
+    name: String
+}
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println("drop {}", self.name)
+    }
+}
+
+type Pair struct {
+    a: int
+    b: String
+}
+
+fn square(n: int) -> int {
+    n * n
+}
+
+fn greet(name: String) -> String {
+    format("hello {}", name)
+}
+
+fn words(n: int) -> Vec[String] {
+    var v: Vec[String] = Vec.new()
+    for i in 0..n {
+        v.push(format("w{}", i))
+    }
+    v
+}
+
+fn noisy(name: String) -> Noisy {
+    Noisy { name }
+}
+
+fn later() {
+    println("later")
+}
+
+fn go(n: int) -> int {
+    n + 1
+}
+
+fn main() {
+    let a = go square(7)
+    let b = go greet("bob".to_string())
+    let c = go words(3)
+    let d = go fn() -> Pair { Pair { a: 1, b: "one".to_string() } }
+    let e = go fn() -> Option[String] { Some("some".to_string()) }
+    let f = go fn() -> (int, bool) { (2, true) }
+    let g = go fn() {}
+    println("{}", a.join())
+    println("{}", b.join())
+    println("{:?}", c.join())
+    println("{:?}", d.join())
+    println("{:?}", e.join())
+    println("{:?}", f.join())
+    println("{:?}", g.join())
+
+    // The result of a task nobody joins is dropped where it ends.
+    let n = go words(1000)
+    std.mem.drop(n)
+    go words(10)
+    std.time.sleep_ms(5)
+    let kept = go noisy("joined".to_string())
+    let k = kept.join()
+    println("got {}", k.name)
+    std.mem.drop(k)
+
+    let t = go later()
+    t.join()
+    println("{:?}", go square(2))
+
+    // `go` stays a name when no name or `fn` follows it.
+    let go_ = go(1)
+    var go = 2
+    go += go_
+    println("{}", go)
+}
+
+// sanitize: thread
+// expect:
+// 49
+// hello bob
+// ["w0", "w1", "w2"]
+// Pair { a: 1, b: "one" }
+// Some("some")
+// (2, true)
+// ()
+// got joined
+// drop joined
+// later
+// Task[int]
+// 4

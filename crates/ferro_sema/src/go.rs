@@ -83,12 +83,9 @@ impl Checker<'_> {
     /// E0602 for `go inner`, written as `e`.
     fn not_a_go_call(&mut self, e: ExprId, inner: ExprId, label: &str) {
         self.err(
-            Diagnostic::error(
-                "E0602",
-                "`go` needs a call or a closure without parameters",
-            )
-            .primary(self.span(inner), label)
-            .hint("run it in a closure: `go fn() { ... }`"),
+            Diagnostic::error("E0602", "`go` needs a call or a closure without parameters")
+                .primary(self.span(inner), label)
+                .hint("run it in a closure: `go fn() { ... }`"),
         );
         self.t.expr_ty[e.0 as usize] = Ty::ERROR;
     }
@@ -107,7 +104,9 @@ impl Checker<'_> {
                     match self.t.tcx.fn_ty(ty) {
                         Some(f) if f.borrowed => {
                             let label = match self.is_place_form(callee) {
-                                true => format!("`{}` is a borrowed function", self.place_text(callee)),
+                                true => {
+                                    format!("`{}` is a borrowed function", self.place_text(callee))
+                                }
                                 false => "this is a borrowed function".to_string(),
                             };
                             self.borrows(self.span(callee), label);

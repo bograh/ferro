@@ -345,7 +345,9 @@ impl GenTypes {
             .filter(|&ty| !is_fn(m, ty) && !is_env(m, ty));
         let printed = printed.collect();
         // A task has only a drop function.
-        let tasks: Vec<Ty> = c_types(m).filter(|&ty| m.tcx.task_result(ty).is_some()).collect();
+        let tasks: Vec<Ty> = c_types(m)
+            .filter(|&ty| m.tcx.task_result(ty).is_some())
+            .collect();
         let all: Vec<Ty> = compound.iter().chain(&boxes).copied().collect();
         let can_clone = |ty| m.tcx.all_clone() || m.tcx.satisfies(ty, Bound::Clone);
         let cloned = all.iter().copied().filter(|&ty| {
