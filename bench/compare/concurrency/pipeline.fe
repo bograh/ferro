@@ -1,0 +1,31 @@
+// Pipeline: a chain of 1,000 goroutines, each adding one, joined by
+// unbuffered channels. 10,000 values go through it, ten million hops.
+
+fn add_one(input: Receiver[int], out: Sender[int]) {
+    while let Some(n) = input.recv() {
+        let _ = out.send(n + 1)
+    }
+}
+
+fn main() {
+    let (first, rx) = chan[int](0)
+    var input = rx
+    for _ in 0..1000 {
+        let (tx, next) = chan[int](0)
+        go add_one(input, tx)
+        input = next
+    }
+    let feed = go fn() {
+        for i in 0..10000 {
+            let _ = first.send(i)
+        }
+    }
+    var count = 0
+    var sum = 0
+    while let Some(n) = input.recv() {
+        count += 1
+        sum += n
+    }
+    feed.join()
+    println("{} values, sum {}", count, sum)
+}

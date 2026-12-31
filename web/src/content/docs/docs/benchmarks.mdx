@@ -1,9 +1,10 @@
 ---
 title: Benchmarks
-description: "How Ferro compares with Go, Rust, C and C++ at running and building programs, and how that was measured."
+description: "How Ferro compares with Go, Rust, C and C++ at running and building programs, how its goroutines compare with Go's, and how that was measured."
 ---
 
 import BenchmarkTables from '../../../components/BenchmarkTables.astro';
+import ConcurrencyTable from '../../../components/ConcurrencyTable.astro';
 
 These benchmarks compare Ferro with Go, Rust, C and C++ on two things: how fast programs run, and how long they take to build. They are small, and they come from one virtual machine in the cloud, with nothing else running, so read them as a rough position and not as a ranking.
 
@@ -45,6 +46,27 @@ The slow builds of C++ come from the program's 100 modules, which each have thei
 Optimized builds use `ferro build --release`, `go build`, `rustc -C opt-level=3`, and `-O2` for C and C++, which is also what Ferro asks its C compiler for. Debug builds use `ferro build`, `rustc -g`, and `-O0 -g` for C and C++. Go has only one mode. In optimized builds, integer overflow wraps in Ferro, Go and Rust, and is undefined in C and C++.
 
 Only one program ran at a time. Each round ran every language once, in a random order, so that heat and background work affected them alike. The whole benchmark ran twice, and these are the numbers of the second time. The medians of the first were within 6% of them, except for Go: up to 14%, on text parsing.
+
+## Goroutines and channels
+
+Four programs written the same way in Ferro and Go, each run with one thread per core. The aim for v0.4 is to be within three times of Go on each. Times are the median, with the fastest and slowest run below.
+
+<ConcurrencyTable show="programs" />
+
+- **Starting goroutines**: `main` starts 100,000 goroutines that each send one value on a channel and end, then receives them all. Most of the time goes into memory: each goroutine has its own stack, and its first page costs the kernel a page fault. Ferro takes the stack only when the goroutine first runs, so one that ended gives its warm stack to the next. Under 1 second and 1 GB, on a machine with Linux's default limit of 65,530 mappings.
+- **Channel round trip**: two goroutines pass a number back and forth a million times. The woken goroutine runs next on the same thread, so the two take turns on one core.
+- **Pipeline**: 10,000 values pass through a chain of 1,000 goroutines that each add one.
+- **Parallel word count**: `main` reads about 100 MB of text line by line and hands batches of 1,000 lines to four goroutines that count words; this is the program of section 1 of the v0.4 design. Ferro is slower here for the reason that text parsing is slow above: `split_whitespace` copies every word. The full `examples/wordcount/` isn't measured yet.
+
+<ConcurrencyTable show="setup" />
+
+Before v0.4's scheduler gave each thread its own queue of goroutines, the same machine took 3.5 seconds for the pipeline, 3.5 times as long as Go, and the word count took 3.0 times as long as Go's. To run these yourself, you need Go and Python 3:
+
+```console
+$ python3 bench/compare/concurrency.py
+```
+
+The programs are in [`bench/compare/concurrency/`](../../../../../bench/compare/concurrency/).
 
 ## Running them yourself
 

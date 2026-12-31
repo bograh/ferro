@@ -1,0 +1,64 @@
+---
+// Goroutines and channels, Ferro against Go, for the docs page.
+import { duration, spread } from '../lib/benchmarks';
+import { concurrency, concurrencyRows } from '../lib/concurrency';
+
+interface Props {
+  show: 'programs' | 'setup';
+}
+const { show } = Astro.props;
+const { machine, versions } = concurrency;
+---
+
+{
+  show === 'programs' && (
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Program</th>
+          <th scope="col">Ferro</th>
+          <th scope="col">Go</th>
+          <th scope="col">Ferro ÷ Go</th>
+          <th scope="col">Peak memory</th>
+        </tr>
+      </thead>
+      <tbody>
+        {concurrencyRows.map((row) => (
+          <tr>
+            <td>{row.title}<br /><small>{row.about}</small></td>
+            <td>{duration(row.ferro.median_ms)}<br /><small>{spread(row.ferro)}</small></td>
+            <td>{duration(row.go.median_ms)}<br /><small>{spread(row.go)}</small></td>
+            <td>{row.ratio.toFixed(2)}</td>
+            <td>{row.ferro.peak_mb} MB, Go {row.go.peak_mb} MB</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+{
+  show === 'setup' && (
+    <table>
+      <tbody>
+        <tr><th scope="row">Measured</th><td>{concurrency.date}, at commit <code>{concurrency.commit}</code></td></tr>
+        <tr><th scope="row">Machine</th><td>{machine.cpu}, {machine.threads} threads, {machine.system}, a limit of {concurrency.max_map_count.toLocaleString('en')} mappings</td></tr>
+        <tr><th scope="row">Ferro</th><td>{versions.ferro}, using {versions.cc}</td></tr>
+        <tr><th scope="row">Go</th><td>{versions.go}</td></tr>
+        <tr><th scope="row">Runs</th><td>{concurrency.runs} of each program</td></tr>
+      </tbody>
+    </table>
+  )
+}
+
+<style>
+  td:not(:first-child, th + td) {
+    white-space: nowrap;
+  }
+  small {
+    color: var(--sl-color-gray-3);
+    font-size: 0.875em;
+  }
+  td {
+    font-variant-numeric: tabular-nums;
+  }
+</style>

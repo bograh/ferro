@@ -692,6 +692,26 @@ bool ferro_read_line(ferro_string *out) {
     ferro_string line = ferro_string_new();
     int c = EOF;
     bool any = false;
+#if defined(__GLIBC__)
+    /* A line that is already in stdin's buffer is copied out at once,
+     * without a blocking call: with goroutines, that call would hand this
+     * thread's share to another for every line. If another goroutine holds
+     * the lock, this one takes the slow way and waits for it there. */
+    if (ftrylockfile(stdin) == 0) {
+        FILE_LOCKED(stdin);
+        char *p = stdin->_IO_read_ptr, *end = stdin->_IO_read_end;
+        char *nl = p != NULL && p < end ? memchr(p, '\n', (size_t)(end - p)) : NULL;
+        if (nl != NULL) {
+            string_append(&line, p, (size_t)(nl - p));
+            stdin->_IO_read_ptr = nl + 1;
+            any = true;
+            c = '\n';
+        }
+        FILE_UNLOCKING(stdin);
+        funlockfile(stdin);
+        if (any) goto done;
+    }
+#endif
     /* The lock is held for the whole line, so the line is read whole. */
     BLOCK_ENTER();
     flockfile(stdin);
@@ -705,6 +725,9 @@ bool ferro_read_line(ferro_string *out) {
     FILE_UNLOCKING(stdin);
     funlockfile(stdin);
     BLOCK_EXIT();
+#if defined(__GLIBC__)
+done:
+#endif
     if (!any) return false;
     if (c == '\n' && line.len > 0 && line.ptr[line.len - 1] == '\r') line.len--;
     *out = utf8_lossy(line);
