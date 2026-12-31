@@ -1,0 +1,9 @@
+// `find_from` inside a character panics.
+
+fn main() {
+    let s: String = "aé b"
+    println("{:?}", s.find_from(&"b", 2))
+}
+
+// expect-exit: 101
+// expect-stderr: panic at string_find_from_inside.fe:5:21: find_from at byte 2, which is inside a character

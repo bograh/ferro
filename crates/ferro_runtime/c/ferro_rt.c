@@ -496,6 +496,97 @@ ferro_string ferro_string_trim(const ferro_string *s) {
     return ferro_string_from(s->ptr + start, end - start);
 }
 
+bool ferro_string_is_char_boundary(const ferro_string *s, int64_t i) {
+    if (i < 0 || (uint64_t)i > s->len) return false;
+    return (uint64_t)i == s->len || ((unsigned char)s->ptr[i] & 0xC0) != 0x80;
+}
+
+/* Panics at `loc` with `what`, which says which call failed and why. */
+static _Noreturn void string_index_panic(const char *what, const char *loc) {
+    ferro_panic(what, loc);
+}
+
+ferro_string ferro_string_substring(const ferro_string *s, int64_t lo, int64_t hi, const char *loc) {
+    char msg[160];
+    if (lo < 0 || hi < lo || (uint64_t)hi > s->len) {
+        if (lo >= 0 && hi < lo) {
+            snprintf(msg, sizeof msg, "substring %" PRId64 "..%" PRId64 ": the start is after the end",
+                     lo, hi);
+        } else {
+            snprintf(msg, sizeof msg,
+                     "substring %" PRId64 "..%" PRId64 " is out of range for a string of %zu bytes",
+                     lo, hi, s->len);
+        }
+        string_index_panic(msg, loc);
+    }
+    int64_t bad = !ferro_string_is_char_boundary(s, lo)   ? lo
+                  : !ferro_string_is_char_boundary(s, hi) ? hi
+                                                          : -1;
+    if (bad >= 0) {
+        snprintf(msg, sizeof msg,
+                 "substring %" PRId64 "..%" PRId64 ": byte %" PRId64 " is inside a character", lo, hi,
+                 bad);
+        string_index_panic(msg, loc);
+    }
+    if (lo == hi) return ferro_string_new();
+    return ferro_string_from(s->ptr + lo, (size_t)(hi - lo));
+}
+
+/* Panics unless `from` is a char boundary of `s`; `what` names the call. */
+static void check_from(const ferro_string *s, int64_t from, const char *what, const char *loc) {
+    if (ferro_string_is_char_boundary(s, from)) return;
+    char msg[160];
+    if (from < 0 || (uint64_t)from > s->len) {
+        snprintf(msg, sizeof msg, "%s at byte %" PRId64 ", out of range for a string of %zu bytes",
+                 what, from, s->len);
+    } else {
+        snprintf(msg, sizeof msg, "%s at byte %" PRId64 ", which is inside a character", what, from);
+    }
+    string_index_panic(msg, loc);
+}
+
+int64_t ferro_string_find(const ferro_string *s, const ferro_string *pat, int64_t from,
+                          const char *loc) {
+    if (loc != NULL) check_from(s, from, "find_from", loc);
+    size_t i = (size_t)from, m = pat->len;
+    if (m == 0) return from;
+    if (m > s->len - i) return -1;
+    const char *hay = s->ptr, *last = s->ptr + (s->len - m);
+    unsigned char first = (unsigned char)pat->ptr[0];
+    /* memchr finds candidates for the first byte; a valid pattern in a
+     * valid string can only match at a char boundary. */
+    for (const char *p = hay + i; p <= last;) {
+        p = memchr(p, first, (size_t)(last - p) + 1);
+        if (p == NULL) return -1;
+        if (memcmp(p + 1, pat->ptr + 1, m - 1) == 0) return (int64_t)(p - hay);
+        p++;
+    }
+    return -1;
+}
+
+/* Whether a byte is ASCII whitespace, as `trim` sees it. */
+static const bool ascii_space[128] = {
+    ['\t'] = true, ['\n'] = true, ['\v'] = true, ['\f'] = true, ['\r'] = true, [' '] = true,
+};
+
+int64_t ferro_string_find_whitespace(const ferro_string *s, int64_t from, const char *loc) {
+    check_from(s, from, "find_whitespace_from", loc);
+    const unsigned char *u = (const unsigned char *)s->ptr;
+    size_t i = (size_t)from, len = s->len, n;
+    while (i < len) {
+        unsigned char c = u[i];
+        if (c < 0x80) {
+            if (ascii_space[c]) return (int64_t)i;
+            i++;
+        } else if (is_whitespace(utf8_decode(s->ptr + i, &n))) {
+            return (int64_t)i;
+        } else {
+            i += n;
+        }
+    }
+    return -1;
+}
+
 ferro_string ferro_string_to_upper(const ferro_string *s) {
     ferro_string r = ferro_string_clone(s);
     for (size_t i = 0; i < r.len; i++) {

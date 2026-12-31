@@ -159,6 +159,18 @@ void ferro_string_push_str(ferro_string *s, const ferro_string *t);
 /* A copy without leading and trailing whitespace (Unicode White_Space,
  * as Rust's `char::is_whitespace`). */
 ferro_string ferro_string_trim(const ferro_string *s);
+/* `s.substring(lo, hi)`: a copy of bytes lo..hi. Panics at `loc` unless
+ * 0 <= lo <= hi <= len and both are char boundaries. */
+ferro_string ferro_string_substring(const ferro_string *s, int64_t lo, int64_t hi, const char *loc);
+/* Whether byte `i` of `s` starts a char, or is its length. */
+bool ferro_string_is_char_boundary(const ferro_string *s, int64_t i);
+/* The byte position of the first `pat` in `s` at or after `from`, or -1.
+ * `from` must be a char boundary, else it panics at `loc`. */
+int64_t ferro_string_find(const ferro_string *s, const ferro_string *pat, int64_t from,
+                          const char *loc);
+/* The byte position of the first whitespace char of `s` at or after
+ * `from`, or -1; checked as `ferro_string_find` checks `from`. */
+int64_t ferro_string_find_whitespace(const ferro_string *s, int64_t from, const char *loc);
 /* Copies with ASCII letters changed; other characters are kept. */
 ferro_string ferro_string_to_upper(const ferro_string *s);
 ferro_string ferro_string_to_lower(const ferro_string *s);

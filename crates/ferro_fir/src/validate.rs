@@ -537,6 +537,7 @@ impl Validator<'_> {
             .collect::<Result<Vec<Ty>, String>>()?;
         let ref_to_string = |ty: Ty, mutable: bool| tcx.pointee(ty) == Some((Ty::STRING, mutable));
         let receiver_mut = m.receiver() == ReceiverKind::RefMut;
+        let int = |ty: Ty| ty == Ty::I64 || ty == Ty::NEVER;
         // A `!` argument (`s.push_str(&(return))`) is never passed.
         let args_ok = match (m, tys.as_slice()) {
             (StringMethod::Push, [r, c]) => {
@@ -546,6 +547,26 @@ impl Validator<'_> {
                 ref_to_string(*r, receiver_mut) && (ref_to_string(*s, false) || *s == Ty::NEVER)
             }
             (StringMethod::Push | StringMethod::PushStr, _) => false,
+            (StringMethod::Find, [r, p]) => {
+                ref_to_string(*r, false) && (ref_to_string(*p, false) || *p == Ty::NEVER)
+            }
+            (StringMethod::FindFrom, [r, p, i]) => {
+                ref_to_string(*r, false)
+                    && (ref_to_string(*p, false) || *p == Ty::NEVER)
+                    && int(*i)
+            }
+            (StringMethod::Substring, [r, lo, hi]) => ref_to_string(*r, false) && int(*lo) && int(*hi),
+            (StringMethod::FindWhitespaceFrom | StringMethod::IsCharBoundary, [r, i]) => {
+                ref_to_string(*r, false) && int(*i)
+            }
+            (
+                StringMethod::Find
+                | StringMethod::FindFrom
+                | StringMethod::Substring
+                | StringMethod::FindWhitespaceFrom
+                | StringMethod::IsCharBoundary,
+                _,
+            ) => false,
             (_, [r]) => ref_to_string(*r, receiver_mut),
             _ => false,
         };
@@ -572,6 +593,12 @@ impl Validator<'_> {
             StringMethod::ParseFloat => parsed(Ty::F64),
             StringMethod::Chars => tcx.vec_elem(dest_ty) == Some(Ty::CHAR),
             StringMethod::SplitWhitespace => tcx.vec_elem(dest_ty) == Some(Ty::STRING),
+            StringMethod::Substring => dest_ty == Ty::STRING,
+            StringMethod::Find | StringMethod::FindFrom | StringMethod::FindWhitespaceFrom => {
+                tcx.builtin_enum_of(dest_ty) == Some(BuiltinEnum::Option)
+                    && tcx.builtin_payload(dest_ty, BuiltinEnum::SOME) == Some(Ty::I64)
+            }
+            StringMethod::IsCharBoundary => dest_ty == Ty::BOOL,
         };
         if !dest_ok {
             return Err(format!(

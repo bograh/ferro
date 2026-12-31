@@ -1,0 +1,73 @@
+// Byte positions in strings: `find`, `find_from`, `find_whitespace_from`,
+// `is_char_boundary` and `substring`, on text that isn't all ASCII.
+
+// The words of `s`, cut at whitespace with the methods above. It gives
+// what `split_whitespace` gives.
+fn words(s: &String) -> Vec[String] {
+    var out: Vec[String] = Vec.new()
+    var at = 0
+    loop {
+        // Skip whitespace: one char at a time.
+        while at < s.len() && s.find_whitespace_from(at) == Some(at) {
+            at += 1
+            while !s.is_char_boundary(at) {
+                at += 1
+            }
+        }
+        if at == s.len() {
+            return out
+        }
+        let end = match s.find_whitespace_from(at) {
+            Some(i) => i,
+            None => s.len(),
+        }
+        out.push(s.substring(at, end))
+        at = end
+    }
+}
+
+fn main() {
+    // é and ö take two bytes, U+3000 (ideographic space) three.
+    let s: String = "héllo wörld\u{3000}x \t\ny\u{a0}é"
+    println("{}", s.len())
+    println("{}", s.substring(0, 6))
+    println("{:?}", s.substring(7, 13))
+    println("{:?}", s.substring(3, 3))
+    println("{:?}", s.substring(0, s.len()) == s)
+
+    println("{:?} {:?} {:?}", s.find(&"wö"), s.find(&"zz"), s.find(&""))
+    println("{:?} {:?}", s.find(&"é"), s.find_from(&"é", 3))
+    println("{:?} {:?}", s.find_from(&"l", 4), s.find_from(&"", s.len()))
+    println("{:?}", s.find(&"héllo wörld\u{3000}x \t\ny\u{a0}é!"))
+
+    println("{:?} {:?}", s.find_whitespace_from(0), s.find_whitespace_from(7))
+    println("{:?}", s.find_whitespace_from(s.len()))
+
+    var bounds = String.new()
+    for i in -1..4 {
+        bounds += if s.is_char_boundary(i) { "y" } else { "n" }
+    }
+    println("{} {} {}", bounds, s.is_char_boundary(s.len()), s.is_char_boundary(s.len() + 1))
+
+    println("{:?}", words(&s))
+    println("{}", words(&s) == s.split_whitespace())
+    let e: String = ""
+    println("{:?} {:?} {:?}", e.find(&""), e.find_whitespace_from(0), words(&e))
+}
+
+// expect:
+// 25
+// héllo
+// "wörld"
+// ""
+// true
+// Some(7) None Some(0)
+// Some(1) Some(23)
+// Some(4) Some(25)
+// None
+// Some(6) Some(13)
+// None
+// nyyny true false
+// ["héllo", "wörld", "x", "y", "é"]
+// true
+// Some(0) None []

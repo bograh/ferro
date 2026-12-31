@@ -739,8 +739,9 @@ impl FnGen<'_> {
 
     /// A call of the `String` method `m`, implemented by the runtime. The
     /// first argument is a pointer to the receiver.
-    fn string_call(&mut self, m: StringMethod, args: &[Operand], dest: &Place) {
+    fn string_call(&mut self, m: StringMethod, args: &[Operand], dest: &Place, span: Span) {
         let args: Vec<String> = args.iter().map(|a| self.operand(a)).collect();
+        let loc = self.loc(span);
         let dest_ty = self.f.place_ty(&self.m.tcx, dest);
         let dest = self.place(dest);
         let s = &args[0];
@@ -752,6 +753,30 @@ impl FnGen<'_> {
                 format!("ferro_string_push_str({s}, {}); {dest} = 0;", args[1])
             }
             StringMethod::Trim => format!("{dest} = ferro_string_trim({s});"),
+            StringMethod::Substring => format!(
+                "{dest} = ferro_string_substring({s}, {}, {}, {loc});",
+                args[1], args[2]
+            ),
+            StringMethod::IsCharBoundary => {
+                format!("{dest} = ferro_string_is_char_boundary({s}, {});", args[1])
+            }
+            // The runtime gives -1 for none.
+            StringMethod::Find | StringMethod::FindFrom | StringMethod::FindWhitespaceFrom => {
+                let call = match m {
+                    StringMethod::Find => format!("ferro_string_find({s}, {}, 0, NULL)", args[1]),
+                    StringMethod::FindFrom => {
+                        format!("ferro_string_find({s}, {}, {}, {loc})", args[1], args[2])
+                    }
+                    _ => format!("ferro_string_find_whitespace({s}, {}, {loc})", args[1]),
+                };
+                let option = c_type(self.m, dest_ty);
+                let (some, none) = (BuiltinEnum::SOME, BuiltinEnum::NONE);
+                format!(
+                    "{{ int64_t ferro_v = {call}; \
+                     if (ferro_v >= 0) {dest} = (({option}){{ .tag = {some}, .u.v{some} = {{ ferro_v }} }}); \
+                     else {dest}.tag = {none}; }}"
+                )
+            }
             StringMethod::ToUpper => format!("{dest} = ferro_string_to_upper({s});"),
             StringMethod::ToLower => format!("{dest} = ferro_string_to_lower({s});"),
             // The runtime fills in the vector's buffer, length and capacity.
@@ -1236,7 +1261,7 @@ impl FnGen<'_> {
                         let _ = writeln!(self.out, "    {} = *{a};", self.place(dest));
                         let _ = writeln!(self.out, "    *{a} = {empty};");
                     }
-                    Callee::String(sm) => self.string_call(*sm, args, dest),
+                    Callee::String(sm) => self.string_call(*sm, args, dest, *span),
                     Callee::Vec(vm) => self.vec_call(*vm, args, dest),
                     Callee::VecFn(vm) => {
                         let (recv, f) = (self.ty(&args[0]), self.ty(&args[1]));

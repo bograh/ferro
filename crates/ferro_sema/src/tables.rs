@@ -662,10 +662,25 @@ pub enum StringMethod {
     /// `split_whitespace() -> Vec[String]`: the words between runs of
     /// whitespace, without empty ones.
     SplitWhitespace,
+    /// `substring(lo: int, hi: int) -> String`: a copy of bytes `lo..hi`.
+    /// Panics unless `0 <= lo <= hi <= len` and both are char boundaries.
+    Substring,
+    /// `find(pat: &String) -> Option[int]`: the byte position of the
+    /// first `pat`.
+    Find,
+    /// `find_from(pat: &String, from: int) -> Option[int]`: the same,
+    /// starting at byte `from`, which must be a char boundary.
+    FindFrom,
+    /// `find_whitespace_from(from: int) -> Option[int]`: the byte position
+    /// of the first whitespace char at or after `from`, as `trim` sees it.
+    FindWhitespaceFrom,
+    /// `is_char_boundary(i: int) -> bool`: whether byte `i` starts a char,
+    /// or is the length.
+    IsCharBoundary,
 }
 
 impl StringMethod {
-    pub const ALL: [StringMethod; 11] = [
+    pub const ALL: [StringMethod; 16] = [
         StringMethod::Len,
         StringMethod::IsEmpty,
         StringMethod::Push,
@@ -677,6 +692,11 @@ impl StringMethod {
         StringMethod::ParseFloat,
         StringMethod::Chars,
         StringMethod::SplitWhitespace,
+        StringMethod::Substring,
+        StringMethod::Find,
+        StringMethod::FindFrom,
+        StringMethod::FindWhitespaceFrom,
+        StringMethod::IsCharBoundary,
     ];
 
     pub fn name(self) -> &'static str {
@@ -692,6 +712,11 @@ impl StringMethod {
             StringMethod::ParseFloat => "parse_float",
             StringMethod::Chars => "chars",
             StringMethod::SplitWhitespace => "split_whitespace",
+            StringMethod::Substring => "substring",
+            StringMethod::Find => "find",
+            StringMethod::FindFrom => "find_from",
+            StringMethod::FindWhitespaceFrom => "find_whitespace_from",
+            StringMethod::IsCharBoundary => "is_char_boundary",
         }
     }
 
@@ -712,7 +737,12 @@ impl StringMethod {
             | StringMethod::ParseInt
             | StringMethod::ParseFloat
             | StringMethod::Chars
-            | StringMethod::SplitWhitespace => ReceiverKind::Ref,
+            | StringMethod::SplitWhitespace
+            | StringMethod::Substring
+            | StringMethod::Find
+            | StringMethod::FindFrom
+            | StringMethod::FindWhitespaceFrom
+            | StringMethod::IsCharBoundary => ReceiverKind::Ref,
         }
     }
 }

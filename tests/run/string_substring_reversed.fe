@@ -1,0 +1,9 @@
+// `substring` with the start after the end panics.
+
+fn main() {
+    let s: String = "aé b"
+    println("{}", s.substring(3, 1))
+}
+
+// expect-exit: 101
+// expect-stderr: panic at string_substring_reversed.fe:5:19: substring 3..1: the start is after the end
