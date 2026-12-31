@@ -701,6 +701,10 @@ pub enum VecMethod {
     /// `contains(x: &T) -> bool`: whether an element is `==` to `x`. Only
     /// for element types that have `==`.
     Contains,
+    /// Reverses the order of the elements in place. Not a method a program
+    /// can call: a `for` loop that consumes a vector reverses it, then pops
+    /// each element.
+    Reverse,
 }
 
 impl VecMethod {
@@ -727,6 +731,7 @@ impl VecMethod {
             VecMethod::Swap => "swap",
             VecMethod::Clear => "clear",
             VecMethod::Contains => "contains",
+            VecMethod::Reverse => "reverse",
         }
     }
 
@@ -744,7 +749,8 @@ impl VecMethod {
             | VecMethod::Insert
             | VecMethod::Remove
             | VecMethod::Swap
-            | VecMethod::Clear => ReceiverKind::RefMut,
+            | VecMethod::Clear
+            | VecMethod::Reverse => ReceiverKind::RefMut,
         }
     }
 }
@@ -858,6 +864,26 @@ pub struct FnInfo {
     pub span: Span,
 }
 
+/// What a `for` loop iterates over, when it isn't a range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForKind {
+    /// A reference to a vector: the loop variable borrows each element.
+    VecRef,
+    /// A vector, which the loop consumes: each element is moved out.
+    Vec,
+    /// A `Receiver`, which the loop consumes.
+    Recv,
+    /// A reference to a `Receiver`.
+    RecvRef,
+}
+
+impl ForKind {
+    /// Whether the loop takes its target by value.
+    pub fn consumes(self) -> bool {
+        matches!(self, ForKind::Vec | ForKind::Recv)
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Tables {
     pub tcx: TyCtx,
@@ -901,6 +927,9 @@ pub struct Tables {
     pub fn_values: HashMap<ExprId, FnId>,
     /// What is known about each closure, by the literal.
     pub closures: HashMap<ExprId, ClosureInfo>,
+    /// What each `for` loop that isn't over a range iterates over, by its
+    /// target expression.
+    pub for_targets: HashMap<ExprId, ForKind>,
     /// The `go` expressions and the calls that end a block whose value is
     /// `()` but give something else, as in `for c in conns { go serve(c) }`
     /// or `while n > 0 { v.pop() }`. Each is a statement: its value is

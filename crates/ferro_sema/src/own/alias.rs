@@ -874,6 +874,12 @@ impl<'c, 'a> Uses<'c, 'a> {
                         u.value(lo);
                         u.value(hi);
                     }
+                    // A vector or a receiver by value is moved.
+                    ForTarget::Expr(t)
+                        if u.cx.t.for_targets.get(&t).is_some_and(|k| k.consumes()) =>
+                    {
+                        u.value(t)
+                    }
                     // `&v` borrows `v`; a reference lends its pointee.
                     // The loop variable never moves an element out.
                     ForTarget::Expr(t) => u.scrutinee(t, &[]),

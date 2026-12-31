@@ -953,8 +953,14 @@ impl MoveCheck<'_, '_> {
                         self.consumed(*lo);
                         self.consumed(*hi);
                     }
-                    // The vector is borrowed, never moved: its elements
-                    // are bound as references.
+                    // A vector or a receiver by value is moved into the
+                    // loop. Through a reference, it is borrowed: a
+                    // vector's elements are bound as references.
+                    ForTarget::Expr(t)
+                        if self.cx.t.for_targets.get(t).is_some_and(|k| k.consumes()) =>
+                    {
+                        self.consumed(*t)
+                    }
                     ForTarget::Expr(t) => self.visit(*t),
                 }
                 self.block(body);
