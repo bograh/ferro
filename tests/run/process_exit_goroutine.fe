@@ -1,0 +1,27 @@
+// `std.process.exit` in a goroutine ends the whole program, while other
+// goroutines print and `main` waits.
+
+fn main() {
+    let (tx, rx) = chan[int](0)
+    for i in 0..4 {
+        let tx = tx.clone()
+        go fn() {
+            var n = 0
+            loop {
+                n += 1
+                if i == 2 && n == 1000 {
+                    std.process.exit(7)
+                }
+                if n % 100 == 0 {
+                    tx.send(i)
+                }
+            }
+        }
+    }
+    std.mem.drop(tx)
+    while let Some(_) = rx.recv() {}
+    println("never")
+}
+
+// sanitize: thread
+// expect-exit: 7

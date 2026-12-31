@@ -3,7 +3,7 @@
 mod fmt;
 mod test;
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -13,6 +13,7 @@ use ferro_driver::{BuildError, BuildOptions, Program, Sanitize, Timings, interru
 
 const USAGE: &str = "\
 usage: ferro <command> [path] [options]
+       ferro run [path] [options] [--] [arguments for the program]...
        ferro fmt [--check] [<file.fe> | <directory> | -]...
 
 The path is a `.fe` file, or a directory whose `.fe` files are one package.
@@ -42,6 +43,9 @@ options for `run`, `build` and `test`:
 options for `run` and `build`:
   --emit=c       also write the generated C to <name>.c
   -o <path>      output path, only for `build` (default: <name>)
+
+For `run`, the arguments after the path go to the program. Write `--` before
+them if the first starts with `-`: `ferro run main.fe -- -v`.
 
 options for `test`:
   --filter <text>  only run tests with <text> in their names
@@ -80,6 +84,8 @@ struct Args {
     jobs: Option<usize>,
     /// How many seconds a test may run.
     timeout: u64,
+    /// For `run`: the arguments for the program.
+    program_args: Vec<OsString>,
 }
 
 impl Args {
@@ -137,8 +143,15 @@ fn auto_color(is_tty: bool, no_color: Option<&OsStr>) -> bool {
 }
 
 fn parse_args() -> Result<Request, String> {
-    let mut it = std::env::args().skip(1);
-    let command = it.next().ok_or("missing command")?;
+    parse_args_from(std::env::args_os().skip(1))
+}
+
+fn parse_args_from(all: impl Iterator<Item = OsString>) -> Result<Request, String> {
+    let mut all = all.peekable();
+    let command = all.next().ok_or("missing command")?;
+    let command = command
+        .into_string()
+        .map_err(|c| format!("unknown command `{}`", c.display()))?;
     match command.as_str() {
         "run" | "build" | "check" | "test" => {}
         "help" | "--help" | "-h" => return Ok(Request::Help),
@@ -173,9 +186,29 @@ fn parse_args() -> Result<Request, String> {
         filter: None,
         jobs: None,
         timeout: 60,
+        program_args: vec![],
     };
     let mut path = None;
-    while let Some(a) = it.next() {
+    // `run` hands the arguments after the path to the program. They need
+    // not be UTF-8.
+    let starts_program = |path: &Option<PathBuf>| command == "run" && path.is_some();
+    while let Some(a) = all.next() {
+        if starts_program(&path) && (a == "--" || !a.to_string_lossy().starts_with('-')) {
+            if a != "--" {
+                args.program_args.push(a);
+            }
+            args.program_args.extend(all.by_ref());
+            break;
+        }
+        if a == "--" && command == "run" {
+            // `ferro run -- -v`: the program in the current directory.
+            args.program_args.extend(all.by_ref());
+            break;
+        }
+        let a = a
+            .into_string()
+            .map_err(|a| format!("`{}` isn't valid UTF-8", a.display()))?;
+        let mut it = std::iter::from_fn(|| all.next().and_then(|a| a.into_string().ok()));
         match a.as_str() {
             "--help" | "-h" => return Ok(Request::Help),
             "--all" => {
@@ -218,6 +251,11 @@ fn parse_args() -> Result<Request, String> {
             }
             _ if a.starts_with("--color=") => {
                 args.color = ColorChoice::parse(&a["--color=".len()..])?;
+            }
+            _ if a.starts_with('-') && starts_program(&path) => {
+                return Err(format!(
+                    "unknown option `{a}`; to pass it to the program, write `--` before it"
+                ));
             }
             _ if a.starts_with('-') => return Err(format!("unknown option `{a}`")),
             _ if path.is_none() => path = Some(PathBuf::from(a)),
@@ -345,7 +383,7 @@ fn run(args: &Args, program: &Program, timings: &mut Timings) -> ExitCode {
         Ok(warnings) => {
             warn(&warnings, program, color);
             if args.command == "run" {
-                execute(&out)
+                execute(&out, &args.program_args)
             } else {
                 ExitCode::SUCCESS
             }
@@ -470,8 +508,8 @@ fn report_as(
     ExitCode::from(1)
 }
 
-fn execute(program: &Path) -> ExitCode {
-    match Command::new(program).status() {
+fn execute(program: &Path, args: &[OsString]) -> ExitCode {
+    match Command::new(program).args(args).status() {
         Ok(status) => match status.code() {
             Some(c) => ExitCode::from(c as u8),
             None => {

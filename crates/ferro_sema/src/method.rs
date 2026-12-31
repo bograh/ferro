@@ -12,7 +12,7 @@ use crate::expr::PlaceMut;
 use crate::generics::TypeRef;
 use crate::packages::PathKind;
 use crate::trait_call::{CallSite, Offer};
-use crate::{Bound, FnTy, MethodRes, Op, RcFn, TimeFn, Ty, TyKind};
+use crate::{Bound, FnTy, MethodRes, Op, ProcessFn, RcFn, TimeFn, Ty, TyKind};
 
 /// The functions of `std`, for hints.
 const STD_FNS: &str = "call its functions by their full path: `std.mem.swap(&mut a, &mut b)`, `std.time.sleep_ms(10)`";
@@ -590,6 +590,7 @@ impl Checker<'_> {
         match self.name(module.sym) {
             "mem" => self.mem_call(e, name, args, expected),
             "time" => self.time_call(e, name, args),
+            "process" => self.process_call(e, name, args),
             _ => {
                 self.check_args_only(args);
                 let msg = format!("cannot find module `std.{}`", self.name(module.sym));
@@ -597,7 +598,7 @@ impl Checker<'_> {
                     Diagnostic::error("E0201", msg)
                         .primary(module.span, "not found in `std`")
                         .hint(format!(
-                            "the modules of `std` are `std.mem` and `std.time`; {STD_FNS}"
+                            "the modules of `std` are `std.mem`, `std.process` and `std.time`; {STD_FNS}"
                         )),
                 );
                 Ty::ERROR
@@ -625,6 +626,29 @@ impl Checker<'_> {
         }
         let (params, ret) = f.sig(&self.t.tcx);
         let what = format!("function `std.time.{method}`");
+        self.check_call_args(e, &what, params, args);
+        ret
+    }
+
+    /// `std.process.exit(code)` or `std.process.args()`.
+    fn process_call(&mut self, e: ExprId, name: Ident, args: &[ExprId]) -> Ty {
+        let method = self.name(name.sym).to_string();
+        let Some(f) = ProcessFn::named(&method) else {
+            self.check_args_only(args);
+            let msg = format!("cannot find function `std.process.{method}`");
+            self.err(
+                Diagnostic::error("E0225", msg)
+                    .primary(name.span, "not found in `std.process`")
+                    .hint("`std.process` has `exit(code)` and `args()`"),
+            );
+            return Ty::ERROR;
+        };
+        self.t.method.insert(e, MethodRes::Process(f));
+        if f == ProcessFn::Args {
+            self.t.tcx.intern(TyKind::Vec(Ty::STRING));
+        }
+        let (params, ret) = f.sig(&self.t.tcx);
+        let what = format!("function `std.process.{method}`");
         self.check_call_args(e, &what, params, args);
         ret
     }

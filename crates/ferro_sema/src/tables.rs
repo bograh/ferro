@@ -226,6 +226,8 @@ pub enum MethodRes {
     TaskJoin,
     /// A function of `std.time`.
     Time(TimeFn),
+    /// A function of `std.process`.
+    Process(ProcessFn),
     /// `String.new()`: an empty string.
     StringNew,
     /// A method of `String`. The receiver is borrowed (through any
@@ -299,6 +301,7 @@ impl MethodRes {
             | MethodRes::MemTake
             | MethodRes::MemDrop
             | MethodRes::Time(_)
+            | MethodRes::Process(_)
             | MethodRes::StringNew
             | MethodRes::VecNew => None,
         }
@@ -314,6 +317,7 @@ impl MethodRes {
             | MethodRes::MemReplace
             | MethodRes::MemTake
             | MethodRes::Time(_)
+            | MethodRes::Process(_)
             | MethodRes::String(_)
             | MethodRes::Vec(_)
             | MethodRes::EnumFn(_)
@@ -542,6 +546,43 @@ impl TimeFn {
                 let rx = crate::TyKind::Chan(crate::ChanEnd::Receiver, crate::Ty::UNIT);
                 let rx = tcx.lookup(&rx).unwrap_or(crate::Ty::ERROR);
                 (&[crate::Ty::I64], rx)
+            }
+        }
+    }
+}
+
+/// The functions of `std.process`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessFn {
+    /// `exit(code: int) -> !`: ends the program with status `code`, which
+    /// must be in 0..=255. Flushes standard output; drops nothing.
+    Exit,
+    /// `args() -> Vec[String]`: the program's arguments, without its name.
+    Args,
+}
+
+impl ProcessFn {
+    pub const ALL: [ProcessFn; 2] = [ProcessFn::Exit, ProcessFn::Args];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ProcessFn::Exit => "exit",
+            ProcessFn::Args => "args",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<ProcessFn> {
+        ProcessFn::ALL.into_iter().find(|f| f.name() == name)
+    }
+
+    /// The parameters, and the result. The `Vec[String]` of `args` is made
+    /// by sema when it checks a call.
+    pub fn sig(self, tcx: &crate::TyCtx) -> (&'static [crate::Ty], crate::Ty) {
+        match self {
+            ProcessFn::Exit => (&[crate::Ty::I64], crate::Ty::NEVER),
+            ProcessFn::Args => {
+                let v = crate::TyKind::Vec(crate::Ty::STRING);
+                (&[], tcx.lookup(&v).unwrap_or(crate::Ty::ERROR))
             }
         }
     }

@@ -903,6 +903,11 @@ impl<'a> FnLowerer<'a> {
                 }
                 MethodRes::TaskJoin => self.lower_join(dest, *recv, span),
                 MethodRes::Time(f) => self.lower_time(dest, f, args, span),
+                MethodRes::Process(f) => {
+                    let ops = self.operands(args);
+                    let never = f == ProcessFn::Exit;
+                    self.emit_call_to(dest, Callee::Process(f), ops, span, never);
+                }
                 MethodRes::StringNew => self.assign(dest, Rvalue::Str(String::new()), span),
                 MethodRes::String(m) => self.lower_string_method(dest, m, *recv, args, span),
                 MethodRes::Rc(f) => self.lower_rc_fn(dest, f, args, span),

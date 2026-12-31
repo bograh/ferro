@@ -234,6 +234,17 @@ void ferro_string_split_whitespace(const ferro_string *s, ferro_string **ptr, si
  * of the input. Flushes stdout first. Invalid UTF-8 becomes U+FFFD. It
  * holds the lock on stdin while it reads the line. */
 bool ferro_read_line(ferro_string *out);
+
+/* ----- the process ----- */
+
+/* Keeps the arguments of `main` for `ferro_args`. */
+void ferro_set_args(int argc, char **argv);
+/* `std.process.args()`: the arguments without the program's name, as a
+ * `Vec[String]`. Invalid UTF-8 is replaced, as by `read_line`. */
+void ferro_args(ferro_string **ptr, size_t *len, size_t *cap);
+/* `std.process.exit(code)`: ends the program with `code`, which must be
+ * in 0..=255, else it panics at `loc`. Flushes stdout; drops nothing. */
+_Noreturn void ferro_exit(int64_t code, const char *loc);
 /* `read_file(path)`: stores the whole file in a new string in `*out` and
  * returns true. Otherwise stores a new message in `*err`, the path and
  * the reason (`notes.txt: No such file or directory (os error 2)`), and

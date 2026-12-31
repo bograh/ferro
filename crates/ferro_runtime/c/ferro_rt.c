@@ -833,3 +833,39 @@ void ferro_remove_panic(size_t len, int64_t index, const char *loc) {
              len);
     ferro_panic(msg, loc);
 }
+
+/* ----- the process -------------------------------------------------------- */
+
+static int arg_count;
+static char **arg_values;
+
+void ferro_set_args(int argc, char **argv) {
+    arg_count = argc;
+    arg_values = argv;
+}
+
+void ferro_args(ferro_string **ptr, size_t *len, size_t *cap) {
+    size_t n = arg_count > 1 ? (size_t)arg_count - 1 : 0;
+    ferro_string *args = n > 0 ? ferro_alloc(n * sizeof(ferro_string)) : NULL;
+    for (size_t i = 0; i < n; i++) {
+        const char *a = arg_values[i + 1];
+        args[i] = utf8_lossy(ferro_string_from(a, strlen(a)));
+    }
+    *ptr = args;
+    *len = *cap = n;
+}
+
+void ferro_exit(int64_t code, const char *loc) {
+    if (code < 0 || code > 255) {
+        char msg[96];
+        snprintf(msg, sizeof msg, "exit code %" PRId64 " is out of range 0..=255", code);
+        ferro_panic(msg, loc);
+    }
+#if FERRO_SCHED
+    /* The first to end the program wins; other goroutines stop. */
+    ferro_sched_panic_claim();
+#endif
+    fflush(stdout);
+    fflush(stderr);
+    _Exit((int)code);
+}

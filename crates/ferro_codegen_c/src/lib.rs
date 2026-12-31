@@ -103,7 +103,15 @@ fn emit_main(m: &FirModule, out: &mut String) {
     let start = m.main.filter(|_| m.tests.is_empty());
     if let Some(main) = start {
         let call = call(&m.fns[main].symbol);
-        let _ = writeln!(out, "int main(void) {{\n    {call}\n}}");
+        // Only a program that asks for its arguments keeps them.
+        if m.uses_args() {
+            let _ = writeln!(
+                out,
+                "int main(int argc, char **argv) {{\n    ferro_set_args(argc, argv);\n    {call}\n}}"
+            );
+        } else {
+            let _ = writeln!(out, "int main(void) {{\n    {call}\n}}");
+        }
         return;
     }
     out.push_str("#include <stdlib.h>\n");
@@ -1276,6 +1284,17 @@ impl FnGen<'_> {
                         let n = self.operand(&args[0]);
                         let dest = self.place(dest);
                         let _ = writeln!(self.out, "    {dest} = ferro_after_ms({n});");
+                    }
+                    Callee::Process(ProcessFn::Exit) => {
+                        let (code, loc) = (self.operand(&args[0]), self.loc(*span));
+                        let _ = writeln!(self.out, "    ferro_exit({code}, {loc});");
+                    }
+                    Callee::Process(ProcessFn::Args) => {
+                        let dest = self.place(dest);
+                        let _ = writeln!(
+                            self.out,
+                            "    ferro_args(&{dest}.ptr, &{dest}.len, &{dest}.cap);"
+                        );
                     }
                     Callee::Time(TimeFn::NowMs) => {
                         let dest = self.place(dest);

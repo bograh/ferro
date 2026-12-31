@@ -189,6 +189,7 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
                     Callee::Go(GoFn::Value) => "go".to_string(),
                     Callee::TaskJoin => "Task.join".to_string(),
                     Callee::Time(f) => format!("std.time.{}", f.name()),
+                    Callee::Process(f) => format!("std.process.{}", f.name()),
                 };
                 let target = target.map(|t| format!(" -> bb{}", t.0)).unwrap_or_default();
                 format!("{} = {}({}){}", place(dest), name, args.join(", "), target)

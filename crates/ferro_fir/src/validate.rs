@@ -1370,6 +1370,22 @@ impl Validator<'_> {
                         }
                         self.expect_dest(dest_ty, ret)
                     }
+                    Callee::Process(f) => {
+                        let (params, ret) = f.sig(&self.m.tcx);
+                        if target.is_none() != (ret == Ty::NEVER) {
+                            return Err(format!(
+                                "call to `std.process.{}` with a wrong return block",
+                                f.name()
+                            ));
+                        }
+                        if args.len() != params.len() {
+                            return Err(format!("a wrong call of `std.process.{}`", f.name()));
+                        }
+                        for (a, &p) in args.iter().zip(params) {
+                            self.expect_ty("argument", self.operand_ty(a)?, p)?;
+                        }
+                        self.expect_dest(dest_ty, ret)
+                    }
                 }
             }
         }

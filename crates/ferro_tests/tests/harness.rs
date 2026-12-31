@@ -24,6 +24,8 @@
 //!
 //! Each `expect-stderr` text must appear as a full line of stderr, in order.
 //!
+//! `// args: a b c` gives the program arguments, split at whitespace.
+//!
 //! `// stdin: text` gives the program a line of standard input; the lines
 //! of all `stdin` annotations, in order, each end with a newline. Without
 //! any, standard input is empty. `// stdin:` alone gives an empty line.
@@ -200,6 +202,8 @@ struct Expect {
     stdin: String,
     /// Whether the ThreadSanitizer pass runs it.
     thread: bool,
+    /// The program's arguments.
+    args: Vec<String>,
 }
 
 fn parse_expect(src: &str) -> Expect {
@@ -209,6 +213,7 @@ fn parse_expect(src: &str) -> Expect {
     let mut release = false;
     let mut thread = false;
     let mut stdin = String::new();
+    let mut args = vec![];
     let mut in_block = false;
     for line in src.lines() {
         let line = line.trim();
@@ -221,6 +226,8 @@ fn parse_expect(src: &str) -> Expect {
         } else if let Some(text) = line.strip_prefix("// expect-stderr:") {
             // The second line of a message can start with spaces.
             stderr.push(text.strip_prefix(' ').unwrap_or(text).to_string());
+        } else if let Some(text) = line.strip_prefix("// args:") {
+            args.extend(text.split_whitespace().map(String::from));
         } else if let Some(text) = line.strip_prefix("// stdin:") {
             stdin.push_str(text.strip_prefix(' ').unwrap_or(text));
             stdin.push('\n');
@@ -243,6 +250,7 @@ fn parse_expect(src: &str) -> Expect {
         release,
         stdin,
         thread,
+        args,
     }
 }
 
@@ -368,6 +376,7 @@ fn run_one(
         Err(e) => return Err(format!("{}: build error: {e:?}", program.name)),
     }
     let mut child = Command::new(&exe)
+        .args(&expect.args)
         .current_dir(root())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -1,0 +1,15 @@
+// What was printed is flushed before the program ends, though standard
+// output is a pipe here. Exit 0 ends it too, in the middle of `main`.
+
+fn main() {
+    for i in 0..3 {
+        println("line {}", i)
+    }
+    std.process.exit(0)
+    println("never")
+}
+
+// expect:
+// line 0
+// line 1
+// line 2

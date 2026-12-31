@@ -236,7 +236,8 @@ impl Specializer {
                 | Callee::ReadFile
                 | Callee::Go(GoFn::Value)
                 | Callee::TaskJoin
-                | Callee::Time(_) => {}
+                | Callee::Time(_)
+                | Callee::Process(_) => {}
             }
         }
         Ok(())

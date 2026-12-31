@@ -368,6 +368,7 @@ impl Checker<'_> {
             | MethodRes::MemTake
             | MethodRes::TaskJoin
             | MethodRes::Time(_)
+            | MethodRes::Process(_)
             | MethodRes::StringNew
             | MethodRes::String(_)
             | MethodRes::VecNew
