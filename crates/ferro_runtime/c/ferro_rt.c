@@ -8,6 +8,7 @@
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 /* Around calls that may block the thread: with goroutines, the thread
  * hands its share of them to another while it waits. */
@@ -299,9 +300,8 @@ static void string_reserve(ferro_string *s, size_t extra) {
     size_t cap = s->cap * 2;
     if (cap < s->len + extra) cap = s->len + extra;
     if (cap < 8) cap = 8;
-    char *ptr = ferro_alloc(cap);
-    if (s->len > 0) memcpy(ptr, s->ptr, s->len);
-    ferro_free(s->ptr);
+    char *ptr = realloc(s->ptr, cap);
+    if (ptr == NULL) out_of_memory();
     s->ptr = ptr;
     s->cap = cap;
 }
@@ -438,7 +438,13 @@ static size_t utf8_check(const unsigned char *u, size_t n, size_t *bad) {
 static size_t utf8_valid_prefix(const char *p, size_t n) {
     const unsigned char *u = (const unsigned char *)p;
     size_t i = 0, len, bad;
-    while (i < n && (len = utf8_check(u + i, n - i, &bad)) > 0) i += len;
+    for (;;) {
+        /* Eight ASCII bytes at a time, while there are. */
+        uint64_t w;
+        while (n - i >= 8 && (memcpy(&w, u + i, 8), (w & UINT64_C(0x8080808080808080)) == 0)) i += 8;
+        if (i == n || (len = utf8_check(u + i, n - i, &bad)) == 0) break;
+        i += len;
+    }
     return i;
 }
 
@@ -462,6 +468,17 @@ static bool is_whitespace(uint32_t c) {
     return c == ' ' || (c >= 0x09 && c <= 0x0D) || c == 0x85 || c == 0xA0 || c == 0x1680 ||
            (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F ||
            c == 0x205F || c == 0x3000;
+}
+
+/* Whether the char at `p` is whitespace; `*n` is its length. ASCII, which
+ * most text is, needs no decoding. */
+static inline bool whitespace_at(const char *p, size_t *n) {
+    unsigned char c = (unsigned char)*p;
+    if (c < 0x80) {
+        *n = 1;
+        return c == ' ' || (c >= 0x09 && c <= 0x0D);
+    }
+    return is_whitespace(utf8_decode(p, n));
 }
 
 ferro_string ferro_string_trim(const ferro_string *s) {
@@ -611,14 +628,21 @@ void ferro_write_string(ferro_buf *f, ferro_string s, bool debug) {
 }
 
 void ferro_string_chars(const ferro_string *s, uint32_t **ptr, size_t *len, size_t *cap) {
+    /* A string is valid UTF-8: each byte but a continuation byte starts a
+     * char. */
+    const unsigned char *u = (const unsigned char *)s->ptr;
     size_t count = 0, n;
-    for (size_t i = 0; i < s->len; i += n) {
-        utf8_decode(s->ptr + i, &n);
-        count++;
-    }
+    for (size_t i = 0; i < s->len; i++) count += (u[i] & 0xC0) != 0x80;
     uint32_t *chars = count > 0 ? ferro_alloc(count * sizeof(uint32_t)) : NULL;
     size_t k = 0;
-    for (size_t i = 0; i < s->len; i += n) chars[k++] = utf8_decode(s->ptr + i, &n);
+    for (size_t i = 0; i < s->len; i += n) {
+        if (u[i] < 0x80) {
+            chars[k++] = u[i];
+            n = 1;
+        } else {
+            chars[k++] = utf8_decode(s->ptr + i, &n);
+        }
+    }
     *ptr = chars;
     *len = *cap = count;
 }
@@ -628,10 +652,10 @@ void ferro_string_split_whitespace(const ferro_string *s, ferro_string **ptr, si
     ferro_string *words = NULL;
     size_t count = 0, room = 0, i = 0, n;
     for (;;) {
-        while (i < s->len && is_whitespace(utf8_decode(s->ptr + i, &n))) i += n;
+        while (i < s->len && whitespace_at(s->ptr + i, &n)) i += n;
         if (i == s->len) break;
         size_t start = i;
-        while (i < s->len && !is_whitespace(utf8_decode(s->ptr + i, &n))) i += n;
+        while (i < s->len && !whitespace_at(s->ptr + i, &n)) i += n;
         if (count == room) words = ferro_vec_grow(words, count, &room, sizeof(ferro_string));
         words[count++] = ferro_string_from(s->ptr + start, i - start);
     }
@@ -720,10 +744,23 @@ bool ferro_read_file(const ferro_string *path, ferro_string *out, ferro_string *
         return file_error(err, path, strerror(code), code);
     }
     ferro_string text = ferro_string_new();
+    /* A regular file is read straight into a buffer of its size, with a
+     * byte to spare to see the end. Others grow the buffer as they go. */
+    struct stat st;
+    if (fstat(fileno(f), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+        string_reserve(&text, (size_t)st.st_size + 1);
+    }
     errno = 0;
-    char buf[4096];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof buf, f)) > 0) string_append(&text, buf, n);
+    for (;;) {
+        if (text.cap - text.len < 4096) string_reserve(&text, 4096);
+        size_t n = fread(text.ptr + text.len, 1, text.cap - text.len, f);
+        if (n == 0) break;
+        text.len += n;
+    }
+    if (text.len == 0) {
+        ferro_string_drop(&text);
+        text = ferro_string_new();
+    }
     /* Reading a directory fails here, with EISDIR. */
     int code = ferror(f) ? (errno != 0 ? errno : EIO) : 0;
     fclose(f);
@@ -745,9 +782,10 @@ bool ferro_read_file(const ferro_string *path, ferro_string *out, ferro_string *
 void *ferro_vec_grow(void *ptr, size_t len, size_t *cap, size_t size) {
     size_t room = *cap * 2;
     if (room < 4) room = 4;
-    void *grown = ferro_alloc(room * size);
-    if (len > 0) memcpy(grown, ptr, len * size);
-    ferro_free(ptr);
+    (void)len;
+    /* realloc moves a large buffer by remapping its pages, without a copy. */
+    void *grown = realloc(ptr, room * size == 0 ? 1 : room * size);
+    if (grown == NULL) out_of_memory();
     *cap = room;
     return grown;
 }
