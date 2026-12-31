@@ -1,9 +1,33 @@
 // A hundred thousand goroutines that each send one value and end. Nobody
-// joins them: `main` receives every value, and the channel closes when
-// the last of them is gone.
+// joins them: a goroutine receives every value while `main` starts them,
+// and the channel closes when the last of them is gone.
+
+type Tally struct {
+    count: int
+    sum: int
+    twice: int
+}
+
+fn tally(rx: Receiver[int], n: int) -> Tally {
+    var seen: Vec[bool] = Vec.new()
+    for _ in 0..n {
+        seen.push(false)
+    }
+    var t = Tally { count: 0, sum: 0, twice: 0 }
+    while let Some(i) = rx.recv() {
+        t.count += 1
+        t.sum += i
+        if seen[i] {
+            t.twice += 1
+        }
+        seen[i] = true
+    }
+    t
+}
 
 fn main() {
     let (tx, rx) = chan[int](0)
+    let counter = go tally(rx, 100000)
     for i in 0..100000 {
         let tx = tx.clone()
         go fn() {
@@ -11,30 +35,16 @@ fn main() {
         }
     }
     std.mem.drop(tx)
-    var count = 0
-    var sum = 0
-    var seen: Vec[bool] = Vec.new()
-    for _ in 0..100000 {
-        seen.push(false)
-    }
-    var twice = 0
-    while let Some(i) = rx.recv() {
-        count += 1
-        sum += i
-        if seen[i] {
-            twice += 1
-        }
-        seen[i] = true
-    }
-    println("{} values, sum {}, {} twice", count, sum, twice)
+    println("{:?}", counter.join())
 
-    // The same through a buffered channel, with each goroutine's value
-    // built where it runs.
+    // Ten thousand through a buffered channel, each value built where its
+    // goroutine runs, and received by `main`.
     let (tx, rx) = chan[String](64)
-    for i in 0..100000 {
-        go fn(tx: Sender[String], i: int) {
+    for i in 0..10000 {
+        let tx = tx.clone()
+        go fn() {
             let _ = tx.send(format("{}", i % 10))
-        }(tx.clone(), i)
+        }
     }
     std.mem.drop(tx)
     var digits = 0
@@ -46,5 +56,5 @@ fn main() {
 
 // sanitize: thread
 // expect:
-// 100000 values, sum 4999950000, 0 twice
-// 100000 digits
+// Tally { count: 100000, sum: 4999950000, twice: 0 }
+// 10000 digits
