@@ -74,7 +74,7 @@ impl<'a> FnLowerer<'a> {
     fn for_start(&mut self, target: ForTarget) -> Option<Start> {
         let never = |s: &Self, e: ExprId| s.t.value_ty(e) == Ty::NEVER;
         match target {
-            ForTarget::Range(lo, hi) => {
+            ForTarget::Range(lo, hi, _) => {
                 if never(self, lo) || never(self, hi) {
                     self.temp_of(lo);
                     self.temp_of(hi);

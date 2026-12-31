@@ -310,8 +310,9 @@ pub struct Pat {
 pub enum PatKind {
     /// `_`
     Wild,
-    /// A name that binds the matched value.
-    Binding(Ident),
+    /// A name that binds the matched value. The flag is true for
+    /// `var x`, which makes this one binding mutable.
+    Binding(Ident, bool),
     /// `(p, q)`; `(p,)` is a one-element tuple pattern.
     Tuple(Vec<PatId>),
     /// `1`, `-1`, `'a'`, `true`
@@ -485,21 +486,31 @@ pub struct Closure {
 
 #[derive(Debug)]
 pub struct ClosureParam {
-    /// `None` for `_`.
+    /// `None` for `_`. For a parameter written as a pattern, a hidden name
+    /// that no source can write: the body is a `match` on it (see `pat`).
     pub name: Option<Ident>,
+    /// `var x`: the parameter is mutable.
+    pub mutable: bool,
     pub ty: Option<TypeExpr>,
-    /// The name or `_`.
+    /// The name, `_` or the pattern.
     pub span: Span,
+    /// A parameter written as a pattern other than a name or `_`, such as
+    /// `(k, v)`. The parser makes the closure's body a one-arm `match` of
+    /// the hidden parameter against it, around the body as written, so
+    /// the pattern follows the rules of `match`.
+    pub pat: Option<PatId>,
 }
 
 /// What a `for` loop iterates over.
 #[derive(Clone, Copy, Debug)]
 pub enum ForTarget {
     /// `lo..hi`: the integers from `lo` up to, but not including, `hi`.
-    /// A range is only allowed here.
-    Range(ExprId, ExprId),
-    /// Any other expression. The type checker accepts a reference to a
-    /// vector: `&v`, `&mut v`, or a reference parameter.
+    /// With the flag, `lo..=hi`, which includes `hi`. A range is only
+    /// allowed here.
+    Range(ExprId, ExprId, bool),
+    /// Any other expression. The type checker accepts a vector, which the
+    /// loop consumes, a reference to one (`&v`, `&mut v`, or a reference
+    /// parameter), and a `Receiver` or a reference to one.
     Expr(ExprId),
 }
 

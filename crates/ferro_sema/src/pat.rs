@@ -49,12 +49,13 @@ impl Checker<'_> {
         let kind = &self.m.pat(p).kind;
         // A bare name is a unit variant if the (dereferenced) type is an
         // enum with a variant of that name.
+        // `var x` is always a binding.
         let unit_variant = match kind {
-            PatKind::Binding(name) => self.variant_of(self.t.tcx.strip_refs(ty), name.sym),
+            PatKind::Binding(name, false) => self.variant_of(self.t.tcx.strip_refs(ty), name.sym),
             _ => None,
         };
         let structural =
-            !matches!(kind, PatKind::Wild | PatKind::Binding(_)) || unit_variant.is_some();
+            !matches!(kind, PatKind::Wild | PatKind::Binding(..)) || unit_variant.is_some();
         let (ty, mode) = if structural {
             self.peel_refs(ty, mode)
         } else {
@@ -68,7 +69,7 @@ impl Checker<'_> {
         }
         match kind {
             PatKind::Wild => {}
-            PatKind::Binding(name) => match unit_variant {
+            PatKind::Binding(name, var) => match unit_variant {
                 Some(vi) => self.variant_pat(p, ty, vi, None, span, mode, mutable, b),
                 None => {
                     // `Some`, `None`, `Ok` and `Err` are never bindings.
@@ -106,7 +107,11 @@ impl Checker<'_> {
                         self.bind_names_as_error(p, mutable, b);
                         return;
                     }
-                    self.binding(p, *name, ty, mode, mutable, b)
+                    if *var && self.var_through_ref(*name, ty, mode, span) {
+                        self.bind_names_as_error(p, mutable, b);
+                        return;
+                    }
+                    self.binding(p, *name, ty, mode, mutable || *var, b)
                 }
             },
             PatKind::Tuple(elems) => {
@@ -361,6 +366,35 @@ impl Checker<'_> {
         b.list.push((name.sym, local, name.span));
     }
 
+    /// E0302 for `var name`, at `span`, if the binding would be a
+    /// reference into a value matched through a reference. Returns true if
+    /// it reported it.
+    fn var_through_ref(&mut self, name: Ident, ty: Ty, mode: BindMode, span: Span) -> bool {
+        let BindMode::Ref(m) = mode else {
+            return false;
+        };
+        if self.t.tcx.is_copy(ty) {
+            return false;
+        }
+        let name = self.name(name.sym).to_string();
+        let r = if m { "&mut" } else { "&" };
+        let msg = format!("`{name}` can't be declared with `var`");
+        let d = Diagnostic::error("E0302", msg)
+            .primary(span, format!("this binding is a `{r}` into the matched value"))
+            .note("the value is matched through a reference, so its parts are borrowed, not copied or moved");
+        let d = if m {
+            d.hint(format!(
+                "change the value through the reference instead: `*{name} = ...`"
+            ))
+        } else {
+            d.hint(format!(
+                "to change a copy, make one in the body: `var {name} = {name}.clone()`"
+            ))
+        };
+        self.err(d);
+        true
+    }
+
     /// Binds every name in `p` with the error type, so that later uses of
     /// the names don't report E0201. Marking `p` as an error also keeps
     /// the exhaustiveness checks from reporting on it.
@@ -368,8 +402,8 @@ impl Checker<'_> {
         self.t.pat_ty[p.0 as usize] = Ty::ERROR;
         let subs: Vec<PatId> = match &self.m.pat(p).kind {
             // `None` is never a variable.
-            PatKind::Binding(name) if BuiltinEnum::of_variant(name.sym).is_some() => vec![],
-            PatKind::Binding(name) => {
+            PatKind::Binding(name, _) if BuiltinEnum::of_variant(name.sym).is_some() => vec![],
+            PatKind::Binding(name, _) => {
                 let name = *name;
                 if !b.list.iter().any(|(s, _, _)| *s == name.sym) {
                     let local = match b.reuse.get(&name.sym) {
@@ -669,7 +703,7 @@ impl Checker<'_> {
         let variant = self.t.pat_variant.get(&p).copied();
         Some(match &self.m.pat(p).kind {
             PatKind::Wild => DPat::wild(),
-            PatKind::Binding(_) => match variant {
+            PatKind::Binding(..) => match variant {
                 Some(v) => {
                     // `A` for a variant with fields (E0405).
                     let (_, def) = self.t.tcx.adt_of(ty)?;

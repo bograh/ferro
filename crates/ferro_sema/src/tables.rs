@@ -982,7 +982,7 @@ impl Tables {
     /// The first binding in `pat` whose type satisfies `pred`.
     fn binding_where(&self, m: &Module, pat: PatId, pred: &dyn Fn(Ty) -> bool) -> Option<PatId> {
         match &m.pat(pat).kind {
-            PatKind::Binding(_) => {
+            PatKind::Binding(..) => {
                 let local = self.pat_local.get(&pat)?;
                 pred(self.local(*local).ty).then_some(pat)
             }

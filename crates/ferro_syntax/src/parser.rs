@@ -88,6 +88,7 @@ fn parse_file(
         origin,
         no_struct_lit: false,
         in_brackets: false,
+        interner,
     };
     *module = parser.parse_module();
     module.origins.resize(module.items.len(), origin);
@@ -99,6 +100,8 @@ struct Parser<'a> {
     /// The program so far. The items of this file are added to it.
     module: Module,
     diags: &'a mut Diagnostics,
+    /// For the hidden names of closure parameters written as patterns.
+    interner: &'a mut Interner,
     /// The symbol for `_`, which is a wildcard pattern rather than a name.
     underscore: Symbol,
     /// The symbols for `self` and `Self`, which are keywords in the lexer but
@@ -1441,19 +1444,41 @@ impl Parser<'_> {
                 let span = span.to(self.prev_span());
                 Some(self.module.alloc_pat(PatKind::Range(lo, hi), span))
             }
-            TokenKind::Var => {
-                self.diags.push(
-                    Diagnostic::error("E0101", "expected a pattern, found `var`")
-                        .primary(span, "")
-                        .hint("to change what a pattern binds, start the body with `var x = x`"),
-                );
-                None
-            }
+            TokenKind::Var => self.parse_var_binding(),
             _ => {
                 self.error_expected("a pattern");
                 None
             }
         }
+    }
+
+    /// `var x` in a pattern: a binding that is mutable.
+    fn parse_var_binding(&mut self) -> Option<PatId> {
+        let start = self.bump().span; // var
+        let name = match *self.peek() {
+            TokenKind::Ident(sym) if sym != self.underscore => {
+                let after = self.peek_at(1);
+                let more = matches!(
+                    after,
+                    TokenKind::LParen | TokenKind::Dot | TokenKind::LBrace
+                );
+                (!more).then(|| self.expect_ident("a name").unwrap())
+            }
+            _ => None,
+        };
+        let Some(name) = name else {
+            let found = self.peek().describe();
+            self.diags.push(
+                Diagnostic::error("E0101", format!("expected a name after `var`, found {found}"))
+                    .primary(self.peek_span(), "")
+                    .hint("`var` makes one binding mutable: write it before each name, as in `(var a, b)`"),
+            );
+            return None;
+        };
+        Some(
+            self.module
+                .alloc_pat(PatKind::Binding(name, true), start.to(name.span)),
+        )
     }
 
     /// `-1`, `'a'`, `true` in a pattern.
@@ -1535,7 +1560,10 @@ impl Parser<'_> {
                 );
                 Some(self.module.alloc_pat(PatKind::Wild, first.span))
             }
-            _ => Some(self.module.alloc_pat(PatKind::Binding(first), first.span)),
+            _ => Some(
+                self.module
+                    .alloc_pat(PatKind::Binding(first, false), first.span),
+            ),
         }
     }
 
@@ -1566,11 +1594,15 @@ impl Parser<'_> {
                 self.skip_newlines();
                 break;
             }
+            // `var x` is the shorthand for `x: var x`.
+            let var = self.at(&TokenKind::Var).then(|| self.bump().span);
             let field = self.expect_ident("a field name")?;
-            let pat = if self.eat(&TokenKind::Colon) {
+            let pat = if var.is_none() && self.eat(&TokenKind::Colon) {
                 self.parse_pattern()?
             } else {
-                self.module.alloc_pat(PatKind::Binding(field), field.span)
+                let span = var.map_or(field.span, |v| v.to(field.span));
+                self.module
+                    .alloc_pat(PatKind::Binding(field, var.is_some()), span)
             };
             fields.push(FieldPat { name: field, pat });
             self.skip_newlines();
@@ -2028,8 +2060,8 @@ impl Parser<'_> {
         );
     }
 
-    /// `for pat in target { body }`. The target is a range `lo..hi` or an
-    /// expression, with no struct literals at its top level, as for the
+    /// `for pat in target { body }`. The target is a range `lo..hi` or
+    /// `lo..=hi`, or an expression, with no struct literals at its top level, as for the
     /// condition of `while`.
     fn parse_for(&mut self) -> Option<ExprId> {
         let start = self.bump().span; // for
@@ -2042,18 +2074,15 @@ impl Parser<'_> {
             }
             let lo = p.parse_binary(1)?;
             match p.peek() {
-                TokenKind::DotDot => {
+                TokenKind::DotDot | TokenKind::DotDotEq => {
+                    let inclusive = p.peek() == &TokenKind::DotDotEq;
                     let dots = p.bump().span;
                     if p.at(&TokenKind::LBrace) {
                         p.missing_bound("upper", dots);
                         return None;
                     }
                     let hi = p.parse_binary(1)?;
-                    Some(ForTarget::Range(lo, hi))
-                }
-                TokenKind::DotDotEq => {
-                    p.range_error();
-                    None
+                    Some(ForTarget::Range(lo, hi, inclusive))
                 }
                 _ => Some(ForTarget::Expr(lo)),
             }
@@ -2207,7 +2236,7 @@ impl Parser<'_> {
             return None;
         }
         self.bump();
-        let (params, _, _) = self.parse_parenthesized(Self::parse_closure_param)?;
+        let (mut params, _, _) = self.parse_parenthesized(Self::parse_closure_param)?;
         let ret = if self.eat(&TokenKind::Arrow) {
             Some(self.parse_type()?)
         } else {
@@ -2229,31 +2258,59 @@ impl Parser<'_> {
             return None;
         };
         let span = start.to(self.span_of(body));
+        let body = self.match_param_pats(&mut params, body);
         let closure = Closure { params, ret, body };
         Some(self.alloc(ExprKind::Closure(closure), span))
     }
 
-    /// `x`, `x: T` or `_` in a closure's parameters.
+    /// A closure parameter: a pattern, with or without `: T`. A name, `var`
+    /// and a name, or `_` is a parameter as it is; for any other pattern,
+    /// `match_param_pats` gives the parameter a hidden name.
     fn parse_closure_param(&mut self) -> Option<ClosureParam> {
-        if self.at(&TokenKind::LParen) {
-            self.diags.push(
-                Diagnostic::error("E0101", "expected a parameter name, found `(`")
-                    .primary(self.peek_span(), "")
-                    .hint("name the parameter, and take it apart in the body: `let (a, b) = pair`"),
-            );
-            return None;
-        }
-        let name = self.expect_ident("a parameter name")?;
+        let pat = self.parse_pattern()?;
         let ty = if self.eat(&TokenKind::Colon) {
             Some(self.parse_type()?)
         } else {
             None
         };
+        let span = self.module.pat(pat).span;
+        let (name, mutable, pat) = match self.module.pat(pat).kind {
+            PatKind::Wild => (None, false, None),
+            PatKind::Binding(name, mutable) if name.sym != self.self_type => {
+                (Some(name), mutable, None)
+            }
+            _ => (None, false, Some(pat)),
+        };
         Some(ClosureParam {
-            name: (name.sym != self.underscore).then_some(name),
+            name,
+            mutable,
             ty,
-            span: name.span,
+            span,
+            pat,
         })
+    }
+
+    /// Gives each parameter written as a pattern a hidden name, and wraps
+    /// `body` in a one-arm `match` of that name against the pattern, the
+    /// first parameter's outermost. Returns the new body.
+    fn match_param_pats(&mut self, params: &mut [ClosureParam], body: ExprId) -> ExprId {
+        let mut body = body;
+        for (i, p) in params.iter_mut().enumerate().rev() {
+            let Some(pat) = p.pat else { continue };
+            // A name with a space can't be written in a program.
+            let sym = self.interner.intern(&format!("parameter {}", i + 1));
+            let name = Ident { sym, span: p.span };
+            p.name = Some(name);
+            let scrut = self.alloc(ExprKind::Name(sym), p.span);
+            let arm = Arm {
+                pat,
+                guard: None,
+                body,
+            };
+            let span = self.span_of(body);
+            body = self.alloc(ExprKind::Match(scrut, vec![arm]), span);
+        }
+        body
     }
 
     /// At `fn` or `mut fn` in brackets: true for a function type, false for

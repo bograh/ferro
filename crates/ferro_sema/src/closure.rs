@@ -219,7 +219,7 @@ impl Checker<'_> {
                 || underscore.expect("`_` is interned by the parser"),
                 |n| n.sym,
             );
-            let l = self.new_local(Ident { sym, span: p.span }, ty, false);
+            let l = self.new_local(Ident { sym, span: p.span }, ty, p.mutable);
             self.closure_params.insert(l);
             locals.push(l);
             if let Some(name) = p.name
@@ -286,6 +286,10 @@ impl Checker<'_> {
         }
         if known.is_none() && !silent {
             let (what, example) = match p.name {
+                Some(_) if p.pat.is_some() => (
+                    "this parameter".to_string(),
+                    "`fn((a, b): (int, int)) => ...`".into(),
+                ),
                 Some(name) => {
                     let name = self.name(name.sym);
                     (format!("`{name}`"), format!("`fn({name}: int) => ...`"))

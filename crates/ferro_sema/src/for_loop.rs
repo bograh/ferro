@@ -22,7 +22,7 @@ impl Checker<'_> {
     /// checked outside the scope of the loop variable.
     pub(crate) fn for_expr(&mut self, pat: PatId, target: ForTarget, body: &Block) -> Ty {
         let item = match target {
-            ForTarget::Range(lo, hi) => self.range_target(lo, hi),
+            ForTarget::Range(lo, hi, _) => self.range_target(lo, hi),
             ForTarget::Expr(e) => self.vec_target(e),
         };
         self.scopes.push(HashMap::new());
