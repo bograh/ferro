@@ -170,6 +170,8 @@ static inline bool ferro_threads_started(void) {
  * library. There is no guard page: functions check the stack pointer. */
 #define FERRO_STACK_SIZE ((uintptr_t)8 << 20)
 #define FERRO_STACK_RESERVE ((uintptr_t)64 << 10)
+/* A free slot keeps this much of the top of its stack in memory. */
+#define FERRO_STACK_KEEP ((uintptr_t)64 << 10)
 
 static inline uintptr_t ferro_stack_pointer(void) {
     uintptr_t sp;
@@ -180,13 +182,22 @@ static inline uintptr_t ferro_stack_pointer(void) {
 /* Panics with "stack overflow". */
 _Noreturn void ferro_stack_overflow(const char *loc);
 
+/* The checks below call this once the stack goes below the part a free
+ * slot keeps: `height` is where the frame starts, above the slot's base,
+ * and `frame` its size. It panics with "stack overflow" if the frame
+ * reaches into the lowest FERRO_STACK_RESERVE bytes, and otherwise notes
+ * that the slot must give memory back when it is free. */
+void ferro_stack_deep(uintptr_t height, uintptr_t frame, const char *loc);
+
 /* At the start of a function: panics if the stack pointer is less than
  * FERRO_STACK_RESERVE above the base of its slot. The slot is aligned, so
- * the low bits of the stack pointer are its height above the base. */
-#define FERRO_STACK_CHECK(loc)                                                     \
-    do {                                                                           \
-        if ((ferro_stack_pointer() & (FERRO_STACK_SIZE - 1)) < FERRO_STACK_RESERVE) \
-            ferro_stack_overflow(loc);                                             \
+ * the low bits of the stack pointer are its height above the base. It is
+ * one comparison while the stack is in the kept part. */
+#define FERRO_STACK_CHECK(loc)                                                    \
+    do {                                                                          \
+        uintptr_t ferro_height_ = ferro_stack_pointer() & (FERRO_STACK_SIZE - 1); \
+        if (ferro_height_ < FERRO_STACK_SIZE - FERRO_STACK_KEEP)                  \
+            ferro_stack_deep(ferro_height_, 0, loc);                              \
     } while (0)
 
 /* The same for a function whose locals may take `frame` bytes or more. It
@@ -195,11 +206,12 @@ _Noreturn void ferro_stack_overflow(const char *loc);
  * function must not be inlined, which could make its frame larger than
  * `frame`. The driver turns off gcc's stack clash protection in these
  * builds: it touches every page of a large frame before this check. */
-#define FERRO_STACK_CHECK_FRAME(frame, loc)                                        \
-    do {                                                                           \
-        if (((uintptr_t)__builtin_frame_address(0) & (FERRO_STACK_SIZE - 1)) <     \
-            FERRO_STACK_RESERVE + (uintptr_t)(frame))                              \
-            ferro_stack_overflow(loc);                                             \
+#define FERRO_STACK_CHECK_FRAME(frame, loc)                                         \
+    do {                                                                            \
+        uintptr_t ferro_height_ =                                                   \
+            (uintptr_t)__builtin_frame_address(0) & (FERRO_STACK_SIZE - 1);         \
+        if (ferro_height_ < FERRO_STACK_SIZE - FERRO_STACK_KEEP + (uintptr_t)(frame)) \
+            ferro_stack_deep(ferro_height_, (uintptr_t)(frame), loc);               \
     } while (0)
 
 /* ----- starting and ending ------------------------------------------------ */

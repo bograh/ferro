@@ -15,7 +15,9 @@
  *     releases it. Spinlocks have no owner, so that is allowed (and
  *     ThreadSanitizer doesn't mind).
  *   Order: a spinlock, then S.lock. Never two spinlocks, except all the
- *   channels of a `select`, in address order.
+ *   channels of a `select`, in address order. The timers' spinlock and
+ *   stack_lock are taken alone; code that holds S.lock reads `T.next`
+ *   instead of taking the timers' lock.
  *
  * Nothing here blocks the thread while it holds a spinlock, and no lock is
  * held while a goroutine is switched out, apart from that moment. */
@@ -150,6 +152,7 @@ struct ferro_g {
     ferro_task *task;
     ferro_g *next;          /* in the run queue */
     bool live;              /* started and not ended */
+    bool deep;              /* its stack went below the kept part */
     const char *what, *loc; /* where it waits */
     uint64_t rand;                /* for `select` */
 #if FERRO_ASAN
@@ -221,14 +224,14 @@ static uint64_t next_id = 1;
 /* ----- stack slots -----------------------------------------------------------
  * Areas of AREA_SLOTS slots are reserved without access, and made readable
  * and writable CHUNK_SLOTS slots at a time as they are first used. Slots
- * that are free again wait in a pool. A slot keeps the top KEEP_BYTES of
- * its stack in memory; if it used more, the rest is given back. Beyond
- * POOL_WARM free slots, all of it is. Giving memory back is a system call
+ * that are free again wait in a pool. A free slot keeps the top KEEP_BYTES
+ * of its stack in memory and gives the rest back. Beyond POOL_WARM free
+ * slots, it gives all of it back. Giving memory back is a system call
  * that can take several microseconds, so it is done as little as
  * possible. */
 #define AREA_SLOTS 1024
 #define CHUNK_SLOTS 64
-#define KEEP_BYTES ((uintptr_t)16 << 10)
+#define KEEP_BYTES FERRO_STACK_KEEP
 #define POOL_WARM 1024
 #define MAX_AREAS 16384
 
@@ -307,43 +310,56 @@ static void pool_add(char **slots, size_t n) {
     pool_len += n;
 }
 
-/* Slots beyond POOL_WARM wait here, and are given back in one go, so that
- * slots next to each other take one system call. */
+/* Slots beyond POOL_WARM wait here with only their kept part in memory,
+ * and give that back in one go, so that slots next to each other take one
+ * system call. */
 #define COLD_BATCH 256
 static char *cold[COLD_BATCH];
 static size_t ncold;
 
-/* Whether the stack of `slot` went below the part that is kept: the word
- * just below it reads 0 until something writes there. Reading it maps a
- * page, so this is only asked when the slot is kept warm. */
-static bool slot_deep(char *slot) {
-    uint64_t *mark = (uint64_t *)(void *)(slot + FERRO_STACK_SIZE - KEEP_BYTES - 8);
 #if FERRO_ASAN
-    __asan_unpoison_memory_region(mark, 8);
-#endif
-    return *mark != 0;
+/* Clears what ASan knows about the pages of [from, to) that are in
+ * memory: the frames that never returned left their red zones behind.
+ * Only those pages had frames, and clearing the rest would fill ASan's
+ * own map of them. */
+static void unpoison_used(char *from, char *to) {
+    unsigned char in[(FERRO_STACK_SIZE - KEEP_BYTES) / 4096];
+    size_t pages = (size_t)(to - from) / 4096;
+    if (mincore(from, (size_t)(to - from), in) != 0) {
+        __asan_unpoison_memory_region(from, (size_t)(to - from));
+        return;
+    }
+    for (size_t i = 0; i < pages;) {
+        if (!(in[i] & 1)) {
+            i++;
+            continue;
+        }
+        size_t j = i + 1;
+        while (j < pages && (in[j] & 1)) j++;
+        __asan_unpoison_memory_region(from + i * 4096, (j - i) * 4096);
+        i = j;
+    }
 }
+#endif
 
-/* Puts a slot back in the pool. Called in the scheduler context. */
-static void slot_free(char *slot) {
+/* Puts a slot back in the pool. Called in the scheduler context. `deep`
+ * says the stack checks saw it go below the kept part; then that part is
+ * given back. Frames that skip the checks, in the C library, or a small
+ * function's locals, may touch a few pages just below it, which stay. */
+static void slot_free(char *slot, bool deep) {
     char *keep = slot + FERRO_STACK_SIZE - KEEP_BYTES;
 #if FERRO_ASAN
-    /* The frames that never returned left their red zones behind. */
     __asan_unpoison_memory_region(keep, KEEP_BYTES - RECORD_SIZE);
-    if (slot_deep(slot)) __asan_unpoison_memory_region(slot, (size_t)(keep - slot));
+    if (deep) unpoison_used(slot, keep);
 #endif
+    if (deep) madvise(slot, (size_t)(keep - slot), MADV_DONTNEED);
+    char *batch[COLD_BATCH];
     pthread_mutex_lock(&stack_lock);
-    bool warm = pool_len < POOL_WARM;
-    pthread_mutex_unlock(&stack_lock);
-    if (warm) {
-        if (slot_deep(slot)) madvise(slot, (size_t)(keep - slot), MADV_DONTNEED);
-        pthread_mutex_lock(&stack_lock);
+    if (pool_len < POOL_WARM) {
         pool_add(&slot, 1);
         pthread_mutex_unlock(&stack_lock);
         return;
     }
-    char *batch[COLD_BATCH];
-    pthread_mutex_lock(&stack_lock);
     cold[ncold++] = slot;
     if (ncold < COLD_BATCH) {
         pthread_mutex_unlock(&stack_lock);
@@ -566,11 +582,9 @@ static timer timer_pop(void) {
     return top;
 }
 
+/* Whether a timer waits. Without T.lock, so S.lock may be held. */
 static bool timers_pending(void) {
-    spin_lock(&T.lock);
-    bool any = T.len > 0;
-    spin_unlock(&T.lock);
-    return any;
+    return (int64_t)ferro_atomic_load_acquire(&T.next) != NEVER;
 }
 
 /* The time `ms` milliseconds from now. */
@@ -871,7 +885,7 @@ static void g_free(ferro_g *g) {
 #if FERRO_TSAN
     __tsan_destroy_fiber(g->tsan_fiber);
 #endif
-    slot_free(g_slot(g));
+    slot_free(g_slot(g), g->deep);
 }
 
 /* Gives `g` its number and queues it. */
@@ -1437,7 +1451,7 @@ void ferro_sleep_ms(int64_t ms) {
 
 ferro_chan *ferro_after_ms(int64_t ms) {
     worker *w = cur_g()->worker;
-    ferro_chan *c = ferro_chan_new(1, sizeof(ferro_unit), NULL, NULL);
+    ferro_chan *c = ferro_chan_new(1, sizeof(ferro_unit), NULL, "<runtime>");
     if (ms <= 0) {
         ferro_unit unit = 0;
         chan_send_now(c, &unit, w);
@@ -1521,6 +1535,11 @@ void ferro_sched_panic_claim(void) {
 
 void ferro_stack_overflow(const char *loc) { ferro_panic("stack overflow", loc); }
 
+void ferro_stack_deep(uintptr_t height, uintptr_t frame, const char *loc) {
+    if (height < FERRO_STACK_RESERVE + frame) ferro_stack_overflow(loc);
+    cur_g()->deep = true;
+}
+
 /* The report lists at most this many goroutines. */
 #define REPORT_MAX 20
 
@@ -1600,7 +1619,7 @@ int ferro_sched_main(void (*main_fn)(void)) {
     S.main_fn = main_fn;
     worker *w = worker_new();
     worker_init_sanitizers(w);
-    ferro_g *g = g_new(NULL);
+    ferro_g *g = g_new("<runtime>");
     g_start(g, true);
     worker_loop(w);
 }
