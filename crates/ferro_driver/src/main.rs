@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use ferro_diag::{Diagnostic, Severity, SourceMap};
-use ferro_driver::{BuildError, BuildOptions, Program, Timings, interrupt};
+use ferro_driver::{BuildError, BuildOptions, Program, Sanitize, Timings, interrupt};
 
 const USAGE: &str = "\
 usage: ferro <command> [path] [options]
@@ -90,7 +90,7 @@ impl Args {
     fn build_options(&self) -> BuildOptions {
         BuildOptions {
             release: self.release,
-            sanitize: false,
+            sanitize: Sanitize::None,
             cc: self.cc.clone(),
         }
     }

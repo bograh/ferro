@@ -45,6 +45,7 @@ fn main() {
     println("end")
 }
 
+// sanitize: thread
 // expect:
 // close 1
 // after a

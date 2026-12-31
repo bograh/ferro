@@ -146,6 +146,7 @@ fn main() {
     println("{} {} {}", steps, chain.name, Rc.count(&chain))
 }
 
+// sanitize: thread
 // expect:
 // start: 1
 // inner: 3

@@ -53,7 +53,8 @@ jobs:
       - name: Install tcc
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tcc
       - run: rustc --version && gcc --version && tcc -v && python3 --version
-      - run: cargo test --workspace --locked -- --show-output | tee "$RUNNER_TEMP/test.log"
+      # The clang job runs the ThreadSanitizer pass.
+      - run: cargo test --workspace --locked -- --show-output --skip run_tests_thread_sanitized | tee "$RUNNER_TEMP/test.log"
       - name: Check that no test was skipped
         run: |
           if grep '^skipping ' "$RUNNER_TEMP/test.log"; then exit 1; fi
@@ -74,7 +75,11 @@ jobs:
         with:
           persist-credentials: false
       - run: rustc --version && clang --version && python3 --version
-      # The tcc pass doesn't depend on CC; the job above runs it.
+      # ThreadSanitizer can't map its memory when the kernel randomizes
+      # addresses with more bits than it expects.
+      - run: sudo sysctl vm.mmap_rnd_bits=28
+      # The tcc pass doesn't depend on CC; the job above runs it. This job
+      # runs the ThreadSanitizer pass.
       - run: cargo test -p ferro_tests --locked -- --show-output --skip run_tests_tcc | tee "$RUNNER_TEMP/test.log"
       - name: Check that no test was skipped
         run: |
