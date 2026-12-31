@@ -1,6 +1,6 @@
 # Ferro
 
-Ferro is a compiled programming language for people who like Go's simple syntax and fast builds but want Rust's memory safety: ownership instead of a garbage collector, enums with data, and `Option`/`Result` instead of nil. It is an early learning project at v0.3, and it is not ready for production use.
+Ferro is a compiled programming language for people who like Go's simple syntax, fast builds and goroutines but want Rust's memory safety: ownership instead of a garbage collector, enums with data, `Option`/`Result` instead of nil, and no data races. It is an early learning project at v0.4, and it is not ready for production use.
 
 ## What it can do
 
@@ -17,8 +17,13 @@ Ferro is a compiled programming language for people who like Go's simple syntax 
 - Has functions as values and closures, which own what they capture or borrow it for a call, and methods such as `map`, `filter` and `sort_by` that take them.
 - Mixes types behind one trait with `dyn`: `Vec[Box[dyn Shape]]`, `fn show(s: &dyn Shape)`.
 - Prints your own types with `{}` once they implement `Display`, and builds strings with `format`.
+- Runs functions at the same time with `go`, on every core, and waits for their results with `Task[T]`. A hundred thousand goroutines at once is normal.
+- Passes values between goroutines through channels, `chan[T](capacity)`, and waits on several at once with `select`, with timeouts from `std.time.after_ms`.
+- Rules out data races with ownership alone: a goroutine owns what it is given, an `Rc` can be shared but not changed, and a `Mutex[T]` changes a shared value. There is no `Send`, `Sync` or `Arc`.
+- Stops a program in which every goroutine waits forever, and says who waits where.
+- Starts no threads and compiles no scheduler for a program that doesn't use goroutines.
 - Reads standard input with `read_line` and files with `read_file`.
-- Panics with a source location on overflow, division by zero, out-of-bounds indexing, and `unwrap` of `None`/`Err`.
+- Panics with a source location on overflow, division by zero, out-of-bounds indexing, `unwrap` of `None`/`Err`, and a stack overflow, also in a goroutine.
 - Has `assert(cond)` and `assert_eq(a, b)`, which panic with the condition or both values, and `panic` with a format string like that of `println`.
 - Reports errors with a code, the source line, and a hint when a fix is mechanical.
 - Runs programs with `ferro run`, builds them with `ferro build`, and type-checks them without generating code with `ferro check`, or every package of a module with `ferro check --all`.
@@ -63,4 +68,4 @@ The [language guide](web/src/content/docs/docs/index.md) covers every feature, a
    hello, 42
    ```
 
-To use a C compiler other than the default, set `$CC` or pass `--cc=<path>`. To run the compiler's test suite, use `cargo test --workspace`. [CI](.github/workflows/ci.yml) runs it with gcc, tcc and clang on every pull request, along with `ferro test` and `ferro fmt --check` on the examples, `cargo fmt`, `cargo clippy`, a build with Rust 1.88 and a build of the website.
+To use a C compiler other than the default, set `$CC` or pass `--cc=<path>`. To run the compiler's test suite, use `cargo test --workspace`. [CI](.github/workflows/ci.yml) runs it with gcc, tcc and clang on every pull request, under AddressSanitizer and UndefinedBehaviorSanitizer, and the goroutine programs under ThreadSanitizer, along with `ferro test` and `ferro fmt --check` on the examples, `cargo fmt`, `cargo clippy`, a build with Rust 1.88 and a build of the website.
