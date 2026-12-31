@@ -1,0 +1,35 @@
+// Handles given to a goroutine are moved into it, as any other value is,
+// and so is a task sent on a channel. (That a goroutine can't borrow a
+// handle, as in `go peek(&rx)`, is E0601, tested with the other borrows
+// in `go_errors.fe`.)
+
+fn drain(rx: Receiver[int]) -> int {
+    var n = 0
+    while let Some(v) = rx.recv() {
+        n += v
+    }
+    n
+}
+
+fn square(n: int) -> int {
+    n * n
+}
+
+fn main() {
+    // An argument.
+    let (tx, rx) = chan[int](1)
+    let t = go drain(rx)
+    println("{:?}", rx.recv())  // error: E0301 @ 22:21
+
+    // A capture.
+    let (tx2, rx2) = chan[int](1)
+    let q = go fn() { let _ = tx2.send(1) }
+    let _ = tx2.send(2)  // error: E0301 @ 27:13
+
+    // A task sent on a channel belongs to whoever receives it.
+    let (tasks, inbox) = chan[Task[int]](1)
+    let s = go square(3)
+    let _ = tasks.send(s)
+    println("{}", s.join())  // error: E0301 @ 33:19
+    println("{:?} {:?} {:?}", inbox.recv(), tx, rx2)
+}
