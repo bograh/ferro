@@ -76,8 +76,13 @@ pub fn generate(m: &FirModule, sources: &SourceMap, opts: &CodegenOptions) -> St
 /// `m.tests` is its argument. With the scheduler, that runs as goroutine 0,
 /// and the program ends when it returns.
 fn emit_main(m: &FirModule, out: &mut String) {
+    if m.uses_scheduler() {
+        // The scheduler calls a `void` function.
+        out.push_str("static ferro_unit (*ferro_start)(void);\n");
+        out.push_str("static void ferro_run_start(void) {\n    ferro_start();\n}\n");
+    }
     let call = |symbol: &str| match m.uses_scheduler() {
-        true => format!("return ferro_sched_main({symbol});"),
+        true => format!("ferro_start = {symbol};\n    return ferro_sched_main(ferro_run_start);"),
         false => format!("{symbol}();\n    return 0;"),
     };
     let start = m.main.filter(|_| m.tests.is_empty());

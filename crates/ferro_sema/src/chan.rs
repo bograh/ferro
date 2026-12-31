@@ -117,7 +117,7 @@ impl Checker<'_> {
         // argument (E0310).
         self.t.method.insert(e, MethodRes::Chan(m));
         let what = format!("method `{method}`");
-        let ret = match m {
+        match m {
             ChanMethod::Send => {
                 self.check_call_args(e, &what, &[elem], args);
                 self.t.tcx.result(Ty::UNIT, elem)
@@ -126,7 +126,6 @@ impl Checker<'_> {
                 self.check_call_args(e, &what, &[], args);
                 self.t.tcx.option(elem)
             }
-        };
-        ret
+        }
     }
 }

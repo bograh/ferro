@@ -1,0 +1,18 @@
+// A handle is moved like any other value, and `send` moves what it sends.
+type Job struct { id: int }
+
+fn keep(tx: Sender[Job]) -> Sender[Job] {
+    tx
+}
+
+fn main() {
+    let (tx, rx) = chan[Job](2)
+    let job = Job { id: 1 }
+    tx.send(job)
+    println("{}", job.id)  // error: E0301 @ 12
+    let moved = keep(tx)
+    tx.send(Job { id: 2 })  // error: E0301 @ 14
+    std.mem.drop(rx)
+    println("{:?}", rx.recv())  // error: E0301 @ 16
+    println("{:?}", moved)
+}

@@ -104,7 +104,7 @@
     "types": {
       "patterns": [
         { "name": "support.type.primitive.ferro", "match": "\\b(?:i8|i16|i32|i64|u8|u16|u32|u64|int|uint|f32|f64|bool|char)\\b" },
-        { "name": "support.type.builtin.ferro", "match": "\\b(?:String|Vec|Box|Rc|Option|Result|Self)\\b" },
+        { "name": "support.type.builtin.ferro", "match": "\\b(?:String|Vec|Box|Rc|Sender|Receiver|Option|Result|Self)\\b" },
         { "name": "constant.other.variant.ferro", "match": "\\b(?:Some|None|Ok|Err)\\b" },
         { "name": "entity.name.type.ferro", "match": "\\b[A-Z][A-Za-z0-9_]*\\b" }
       ]
@@ -113,6 +113,7 @@
       "patterns": [
         { "name": "support.function.builtin.ferro", "match": "\\b(?:print|println|eprintln|format|panic|assert_eq|assert|read_line|read_file)\\b(?=\\s*\\()" },
         { "name": "support.function.builtin.ferro", "match": "\\bvec\\b(?=\\[)" },
+        { "name": "support.function.builtin.ferro", "match": "\\bchan\\b(?=\\s*[\\[(])" },
         { "name": "entity.name.function.call.ferro", "match": "\\b[a-z_][A-Za-z0-9_]*\\b(?=\\(|(?<args>\\[(?:[^\\[\\]]|\\g<args>)*\\])\\()" }
       ]
     },

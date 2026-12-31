@@ -1,0 +1,56 @@
+// Channels in `main`, without goroutines: a buffered channel holds what is
+// sent until it is received.
+fn main() {
+    let (tx, rx) = chan[int](3)
+    println("{:?} {:?}", tx, rx)
+    // As the last expression of a block, a result has to be ignored with
+    // `let _ =`.
+    for i in 1..4 {
+        let _ = tx.send(i * 10)
+    }
+    println("{:?} {:?} {:?}", rx.recv(), rx.recv(), rx.recv())
+
+    // First in, first out, around the end of the buffer.
+    for round in 0..3 {
+        tx.send(round)
+        tx.send(round + 100)
+        print("{:?} ", rx.recv())
+        println("{:?}", rx.recv())
+    }
+
+    // `send` gives back `Ok(())`; ignoring it is allowed.
+    let sent: Result[(), int] = tx.send(7)
+    println("{:?}", sent)
+
+    // Clones are handles to the same channel.
+    let tx2 = tx.clone()
+    let rx2 = rx.clone()
+    tx2.send(8)
+    println("{:?} {:?}", rx2.recv(), rx.recv())
+
+    // The channel closes when the last sender is dropped. What is left is
+    // still received, then `None`.
+    tx.send(1)
+    tx2.send(2)
+    std.mem.drop(tx)
+    println("one sender left")
+    tx2.send(3)
+    std.mem.drop(tx2)
+    var sum = 0
+    while let Some(v) = rx.recv() {
+        sum += v
+    }
+    println("sum {}, then {:?} and {:?}", sum, rx.recv(), rx2.recv())
+}
+
+// sanitize: thread
+// expect:
+// Sender[int] Receiver[int]
+// Some(10) Some(20) Some(30)
+// Some(0) Some(100)
+// Some(1) Some(101)
+// Some(2) Some(102)
+// Ok(())
+// Some(7) Some(8)
+// one sender left
+// sum 6, then None and None
