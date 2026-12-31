@@ -29,9 +29,13 @@ pub fn ops_of(tcx: &TyCtx, f: &FirFn) -> Vec<(Op, Ty, Span)> {
         }
         match &bb.term {
             Terminator::Call {
-                callee, args, span, ..
+                callee,
+                args,
+                dest,
+                span,
+                ..
             } => {
-                let found = callee_ops(tcx, f, callee, args).into_iter();
+                let found = callee_ops(tcx, f, callee, args, dest).into_iter();
                 ops.extend(found.map(|(op, ty)| (op, ty, *span)));
             }
             Terminator::Goto(_)
@@ -111,9 +115,22 @@ fn dyn_ops(tcx: &TyCtx, f: &FirFn, value: &Operand, ty: Ty) -> Vec<(Op, Ty)> {
     ops
 }
 
-fn callee_ops(tcx: &TyCtx, f: &FirFn, callee: &Callee, args: &[Operand]) -> Vec<(Op, Ty)> {
+fn callee_ops(
+    tcx: &TyCtx,
+    f: &FirFn,
+    callee: &Callee,
+    args: &[Operand],
+    dest: &Place,
+) -> Vec<(Op, Ty)> {
     match callee {
         Callee::Op(op, ty) => vec![(*op, *ty)],
+        // A result that nobody joins is dropped where the goroutine ends.
+        Callee::Go(_) => {
+            let result = tcx.task_result(f.place_ty(tcx, dest));
+            let result = result.expect("`go` gives a task");
+            let drop = tcx.needs_drop(result).then_some((Op::Drop, result));
+            drop.into_iter().collect()
+        }
         Callee::Print { pieces, .. }
         | Callee::Format { pieces }
         | Callee::Panic {
@@ -173,6 +190,8 @@ fn callee_ops(tcx: &TyCtx, f: &FirFn, callee: &Callee, args: &[Operand]) -> Vec<
         | Callee::String(_)
         | Callee::Rc(_)
         | Callee::ReadLine
-        | Callee::ReadFile => vec![],
+        | Callee::ReadFile
+        | Callee::TaskJoin
+        | Callee::Time(_) => vec![],
     }
 }

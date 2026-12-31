@@ -46,6 +46,7 @@ use closure::Closures;
 
 mod closure;
 mod for_loop;
+mod go;
 mod option;
 mod panic;
 mod pat;
@@ -885,6 +886,8 @@ impl<'a> FnLowerer<'a> {
                     }
                     self.assign_unit(dest, span);
                 }
+                MethodRes::TaskJoin => self.lower_join(dest, *recv, span),
+                MethodRes::Time(f) => self.lower_time(dest, f, args, span),
                 MethodRes::StringNew => self.assign(dest, Rvalue::Str(String::new()), span),
                 MethodRes::String(m) => self.lower_string_method(dest, m, *recv, args, span),
                 MethodRes::Rc(f) => self.lower_rc_fn(dest, f, args, span),
@@ -948,6 +951,7 @@ impl<'a> FnLowerer<'a> {
                 self.assign_unit(dest, span);
             }
             ExprKind::Call(callee, args) => self.call(dest, e, *callee, args),
+            ExprKind::Go(inner) => self.lower_go(dest, e, *inner, span),
             ExprKind::Try(a) => self.lower_try(dest, *a, span),
             ExprKind::If(cond, then, els) => {
                 let cond = self.scoped_operand(*cond);

@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use ferro_diag::Span;
 pub use ferro_sema::{
-    AdtDef, EnumFn, FloatTy, FmtPiece, IntTy, ParamId, RcFn, StringMethod, TraitId, Ty, TyCtx,
-    TyKind, VecFn, VecMethod,
+    AdtDef, EnumFn, FloatTy, FmtPiece, IntTy, ParamId, RcFn, StringMethod, TimeFn, TraitId, Ty,
+    TyCtx, TyKind, VecFn, VecMethod,
 };
 pub use ferro_sema::{Bound, Op};
 pub use ferro_syntax::ast::PackageId;
@@ -330,6 +330,25 @@ pub enum Callee {
     /// `read_file(path)`: the contents of the file at the `&String`
     /// argument, as a `Result[String, String]` whose error is a message.
     ReadFile,
+    /// `go`: starts a goroutine that calls the function with the
+    /// arguments, which all move into it. The destination is the
+    /// `Task[T]`, where `T` is what the function returns.
+    Go(GoFn),
+    /// `t.join()`: waits for the goroutine of the `Task[T]` argument, which
+    /// is moved, and gives its `T`.
+    TaskJoin,
+    /// A function of `std.time`, with its arguments.
+    Time(TimeFn),
+}
+
+/// What a goroutine calls.
+#[derive(Clone, Debug)]
+pub enum GoFn {
+    /// A function of the program, as in `Callee::Fn`.
+    Fn(usize, Vec<Ty>),
+    /// The function value that is the first argument, an owned `fn(..)` or
+    /// `mut fn(..)`. It is called with the other arguments, and dropped.
+    Value,
 }
 
 impl Callee {
@@ -337,7 +356,10 @@ impl Callee {
     /// or `None` for a built-in one and for a function value.
     pub fn function(&self) -> Option<(usize, &[Ty])> {
         match self {
-            Callee::Fn(i, type_args) => Some((*i, type_args)),
+            Callee::Fn(i, type_args) | Callee::Go(GoFn::Fn(i, type_args)) => {
+                Some((*i, type_args))
+            }
+            Callee::Go(GoFn::Value) | Callee::TaskJoin | Callee::Time(_) => None,
             Callee::Dyn(..)
             | Callee::Value(_)
             | Callee::Op(..)
@@ -359,8 +381,9 @@ impl Callee {
     /// The types written in the callee, to change them.
     pub fn types_mut(&mut self) -> &mut [Ty] {
         match self {
-            Callee::Fn(_, type_args) => type_args,
+            Callee::Fn(_, type_args) | Callee::Go(GoFn::Fn(_, type_args)) => type_args,
             Callee::Op(_, ty) => std::slice::from_mut(ty),
+            Callee::Go(GoFn::Value) | Callee::TaskJoin | Callee::Time(_) => &mut [],
             Callee::Dyn(..)
             | Callee::Value(_)
             | Callee::Print { .. }
