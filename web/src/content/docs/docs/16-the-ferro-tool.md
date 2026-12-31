@@ -93,6 +93,7 @@ And these only for `test`:
 |---|---|
 | `--filter <text>` | Only run the tests with this text in their names. |
 | `--jobs <n>` | Run at most this many tests at once. The default is the number of cores. |
+| `--timeout=<seconds>` | Stop a test that runs for longer, and count it as failed. The default is 60. |
 
 `ferro fmt` takes `--color`, and one of its own:
 

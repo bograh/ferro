@@ -299,10 +299,9 @@ impl MethodRes {
             | MethodRes::EnumFn(_)
             | MethodRes::VecFn(_)
             | MethodRes::Field { .. } => ArgUse::Params,
-            MethodRes::BoxNew
-            | MethodRes::BoxInner
-            | MethodRes::UnwrapOr
-            | MethodRes::MemDrop => ArgUse::Owned,
+            MethodRes::BoxNew | MethodRes::BoxInner | MethodRes::UnwrapOr | MethodRes::MemDrop => {
+                ArgUse::Owned
+            }
             MethodRes::Rc(f) => f.args(),
             MethodRes::Cast(_)
             | MethodRes::Clone

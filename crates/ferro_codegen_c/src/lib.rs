@@ -834,13 +834,20 @@ impl FnGen<'_> {
             [] => return,
             [FmtPiece::Lit(s)] => {
                 let text = c_string(s);
-                let _ = writeln!(self.out, "    ferro_print_str({stream}, {text}, {});", s.len());
+                let _ = writeln!(
+                    self.out,
+                    "    ferro_print_str({stream}, {text}, {});",
+                    s.len()
+                );
                 return;
             }
             _ => {}
         }
         let strings = user_strings(self.m, &pieces, values, self.out);
-        let _ = writeln!(self.out, "    {{ ferro_buf ferro_b; ferro_buf_init(&ferro_b);");
+        let _ = writeln!(
+            self.out,
+            "    {{ ferro_buf ferro_b; ferro_buf_init(&ferro_b);"
+        );
         write_pieces(self.m, "&ferro_b", &pieces, values, &strings, self.out);
         let _ = writeln!(self.out, "    ferro_buf_print(&ferro_b, {stream}); }}");
         drop_strings(&strings, self.out);
@@ -866,7 +873,10 @@ impl FnGen<'_> {
             return;
         }
         let strings = user_strings(self.m, pieces, values, self.out);
-        let _ = writeln!(self.out, "    {{ ferro_buf ferro_b; ferro_buf_init(&ferro_b);");
+        let _ = writeln!(
+            self.out,
+            "    {{ ferro_buf ferro_b; ferro_buf_init(&ferro_b);"
+        );
         write_pieces(self.m, "&ferro_b", pieces, values, &strings, self.out);
         let _ = writeln!(self.out, "    {dest} = ferro_buf_string(&ferro_b); }}");
         drop_strings(&strings, self.out);

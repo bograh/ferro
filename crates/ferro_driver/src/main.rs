@@ -46,6 +46,8 @@ options for `run` and `build`:
 options for `test`:
   --filter <text>  only run tests with <text> in their names
   --jobs <n>       run at most <n> tests at once (default: one per core)
+  --timeout=<s>    fail a test that runs for more than <s> seconds
+                   (default: 60)
 
 option for `fmt`, which only takes `--color` besides it:
   --check        change nothing, and list the files that would change
@@ -76,6 +78,8 @@ struct Args {
     filter: Option<String>,
     /// How many tests may run at once.
     jobs: Option<usize>,
+    /// How many seconds a test may run.
+    timeout: u64,
 }
 
 impl Args {
@@ -168,6 +172,7 @@ fn parse_args() -> Result<Request, String> {
         color: ColorChoice::Auto,
         filter: None,
         jobs: None,
+        timeout: 60,
     };
     let mut path = None;
     while let Some(a) = it.next() {
@@ -200,6 +205,12 @@ fn parse_args() -> Result<Request, String> {
                 let jobs = it.next().and_then(|n| n.parse().ok());
                 let jobs = jobs.filter(|&n| n > 0);
                 args.jobs = Some(jobs.ok_or("`--jobs` needs a number, 1 or more")?);
+            }
+            _ if a == "--timeout" || a.starts_with("--timeout=") => {
+                only_for("--timeout", &["test"])?;
+                let secs = a.strip_prefix("--timeout=").and_then(|n| n.parse().ok());
+                let secs = secs.filter(|&n| n > 0);
+                args.timeout = secs.ok_or("`--timeout` needs a number of seconds, 1 or more")?;
             }
             _ if a.starts_with("--cc=") => {
                 only_for("--cc", &compiling)?;

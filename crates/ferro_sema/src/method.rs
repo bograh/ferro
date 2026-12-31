@@ -18,7 +18,8 @@ use crate::{Bound, FnTy, MethodRes, Op, RcFn, Ty, TyKind};
 const STD_FNS: &str = "call its functions by their full path: `std.mem.swap(&mut a, &mut b)`, `std.mem.replace(&mut place, value)`";
 
 /// The functions of `std.mem`, for hints.
-const STD_MEM_FNS: &str = "`swap(&mut a, &mut b)`, `replace(&mut place, value)`, `take(&mut place)` and `drop(value)`";
+const STD_MEM_FNS: &str =
+    "`swap(&mut a, &mut b)`, `replace(&mut place, value)`, `take(&mut place)` and `drop(value)`";
 
 /// The types `std.mem.take` works on (see `TyCtx::has_empty_value`), for
 /// hints.
