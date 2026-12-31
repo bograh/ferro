@@ -180,6 +180,8 @@ struct worker {
     int action_n;
     ferro_g *runnext;  /* the goroutine it runs next; see `ready` */
     bool runnext_seen; /* a watcher saw it there */
+    int64_t slice_start; /* when its time slice started, or 0 */
+    int inherited;       /* `runnext` picks since it took one from the queue */
     bool blocking;     /* its goroutine is in a blocking call */
     worker *next;
 #if FERRO_ASAN
@@ -667,6 +669,22 @@ static void wait_until(pthread_cond_t *c, int64_t deadline) {
     pthread_cond_timedwait(c, &S.lock, &ts);
 }
 
+/* A goroutine taken from `runnext` runs in the time slice of the one
+ * before it. When the slice is over, the queue gets a turn: otherwise two
+ * goroutines that wake each other would keep a worker for good. */
+#define SLICE_NS 10000000
+#define SLICE_PICKS 61
+
+/* Whether the queue gets a turn before the `runnext` of `w`. The clock
+ * starts at the first look, so a slice that nobody waits for costs
+ * nothing. Needs S.lock. */
+static bool slice_over(worker *w) {
+    if (w->inherited >= SLICE_PICKS) return true;
+    int64_t now = now_ns();
+    if (w->slice_start == 0) w->slice_start = now;
+    return now - w->slice_start >= SLICE_NS;
+}
+
 /* How long a watcher waits before it looks at the `runnext`s again. */
 #define WATCH_NS 1000000
 /* How long a worker without work spins before it sleeps. Waking a thread
@@ -710,8 +728,18 @@ static _Noreturn void worker_loop(worker *w) {
                 g = w->runnext;
                 w->runnext = NULL;
                 S.nrunnext--;
-            } else {
+                w->inherited++;
+                if (S.runq_head != NULL && slice_over(w)) {
+                    runq_push(g);
+                    g = NULL;
+                }
+            }
+            if (g == NULL) {
                 g = runq_pop();
+                if (g != NULL) {
+                    w->slice_start = 0;
+                    w->inherited = 0;
+                }
             }
         }
         if (g != NULL) {
