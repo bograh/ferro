@@ -1,0 +1,103 @@
+// A pool of workers that fetch pages, and a deadline for all of them. The
+// pages come from no network: each one takes a set time, which a worker
+// waits out with `std.time.sleep_ms`. One page never answers in time.
+//
+// Shows a worker pool: jobs on one channel and answers on another, `select`
+// with a timeout from `std.time.after_ms`, and a count that all workers
+// change through `Rc[Mutex[int]]`.
+
+type Page struct {
+    path: String
+    ms: int
+}
+
+type Answer struct {
+    path: String
+    size: int
+}
+
+// "Fetches" a page: waits for as long as it takes, and makes up its size.
+fn fetch(path: &String, ms: int) -> int {
+    std.time.sleep_ms(ms)
+    path.len() * 100 + ms
+}
+
+// Takes pages until there are none left. Each page it fetched is counted in
+// `fetched` before its answer goes out, so the count is never behind the
+// answers.
+fn worker(pages: Receiver[Page], answers: Sender[Answer], fetched: Rc[Mutex[int]]) {
+    while let Some(Page { path, ms }) = pages.recv() {
+        let size = fetch(&path, ms)
+        fetched.lock(fn(n) { *n += 1 })
+        if answers.send(Answer { path, size }).is_err() {
+            return
+        }
+    }
+}
+
+fn main() {
+    var site = vec[
+        Page { path: "/", ms: 30 },
+        Page { path: "/about", ms: 10 },
+        Page { path: "/blog", ms: 40 },
+        Page { path: "/blog/goroutines", ms: 20 },
+        Page { path: "/docs", ms: 25 },
+        Page { path: "/shop", ms: 60000 },  // never answers in time
+        Page { path: "/contact", ms: 5 },
+    ]
+    let total = site.len()
+
+    let (pages_tx, pages) = chan[Page](total)
+    let (answers_tx, answers) = chan[Answer](total)
+    let fetched = Rc.new(Mutex.new(0))
+    for _ in 0..3 {
+        go worker(pages.clone(), answers_tx.clone(), fetched.clone())
+    }
+    while let Some(page) = site.pop() {
+        pages_tx.send(page)
+    }
+    // From here on the workers hold the only handles. The pages channel
+    // closes when it is empty, and the answers channel when the last
+    // worker has ended.
+    std.mem.drop(pages_tx)
+    std.mem.drop(answers_tx)
+
+    // One deadline for all the pages: the timer starts here, and `select`
+    // gives up on the answers when it fires.
+    let deadline = std.time.after_ms(500)
+    var got: Vec[Answer] = Vec.new()
+    var timed_out = false
+    while got.len() < total && !timed_out {
+        select {
+            a = answers.recv() => match a {
+                Some(a) => got.push(a)
+                None => break
+            }
+            _ = deadline.recv() => timed_out = true
+        }
+    }
+
+    // The answers come in the order the workers finish, which changes from
+    // run to run. Sorted, they don't.
+    got.sort_by(fn(a, b) => a.path < b.path)
+    for a in &got {
+        println("{} {} bytes", a.path, a.size)
+    }
+    if timed_out {
+        println("gave up after 500 ms, with {} of {} pages", got.len(), total)
+    }
+    println("fetched: {}", fetched.lock(fn(n) => *n))
+    // `main` returns while one worker still waits for "/shop": the program
+    // ends anyway.
+}
+
+// sanitize: thread
+// expect:
+// / 130 bytes
+// /about 610 bytes
+// /blog 540 bytes
+// /blog/goroutines 1620 bytes
+// /contact 805 bytes
+// /docs 525 bytes
+// gave up after 500 ms, with 6 of 7 pages
+// fetched: 6
