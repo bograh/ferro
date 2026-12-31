@@ -37,7 +37,9 @@ static void ferro_main(void) {
     ferro_sleep_ms(-5);
     printf("now_ms goes forward: %s\n", ferro_now_ms() >= start + 30 ? "yes" : "no");
 
-    /* after_ms: not ready at once, ready after its time, then closed. */
+    /* after_ms: not ready at once, ready after its time, then closed. The
+     * clock starts before the timer, so time spent below counts. */
+    start = ferro_now_ms();
     ferro_chan *t = ferro_after_ms(30);
     ferro_unit u;
     ferro_select_arm arm = {t, &u, false};
@@ -45,9 +47,8 @@ static void ferro_main(void) {
     ferro_chan *never = ferro_chan_new(0, sizeof(ferro_unit), NULL, "timers.c:45:25");
     ferro_unit nu;
     ferro_select_arm arms[2] = {{never, &nu, false}, {t, &u, false}};
-    start = ferro_now_ms();
     int i = ferro_select(arms, 2, false, "select", "timers.c:49:13");
-    printf("timeout arm %d after enough time: %s\n", i, ferro_now_ms() - start >= 25 ? "yes" : "no");
+    printf("timeout arm %d after enough time: %s\n", i, ferro_now_ms() - start >= 30 ? "yes" : "no");
     printf("then: %s\n", ferro_chan_recv(t, &u, "t.recv()", "timers.c:51:26") ? "value" : "closed");
     ferro_chan_release_receiver(t);
     ferro_chan_release_sender(never);
