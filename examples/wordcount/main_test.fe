@@ -4,9 +4,19 @@ fn test_normalize() {
     assert_eq(normalize(&"--"), "")
 }
 
-fn test_count_lines() {
-    assert_eq(count_lines(&""), 0)
-    assert_eq(count_lines(&"one"), 1)
-    assert_eq(count_lines(&"one\ntwo\n"), 2)
-    assert_eq(count_lines(&"one\n\nthree"), 3)
+fn test_newlines() {
+    assert_eq(newlines(&""), 0)
+    assert_eq(newlines(&"one"), 0)
+    assert_eq(newlines(&"one\ntwo\n"), 2)
+    assert_eq(newlines(&"one\n\nthree"), 2)
+}
+
+fn test_cuts() {
+    // At whitespace, so no word is cut: "aaa bb" in two is "aaa" and " bb".
+    assert_eq(cuts(&"aaa bb", 2), vec[0, 3, 6])
+    // A cut never falls inside a character: é is two bytes.
+    assert_eq(cuts(&"éé éé", 2), vec[0, 4, 9])
+    // Without whitespace, the first piece is the whole text.
+    assert_eq(cuts(&"abcdef", 3), vec[0, 6, 6, 6])
+    assert_eq(cuts(&"", 2), vec[0, 0, 0])
 }
