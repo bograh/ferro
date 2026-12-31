@@ -1,0 +1,64 @@
+// `std.mem.drop(x)`: moves `x` in and drops it there, before the end of
+// its scope.
+type File struct {
+    fd: int
+}
+
+impl Drop for File {
+    fn drop(&mut self) {
+        println("close {}", self.fd)
+    }
+}
+
+fn discard[T](x: T) {
+    std.mem.drop(x)
+    println("discarded")
+}
+
+fn main() {
+    let a = File { fd: 1 }
+    let b = File { fd: 2 }
+    std.mem.drop(a)
+    println("after a")
+    // An `Rc` drops one handle; the value goes with the last one.
+    let r = Rc.new(File { fd: 3 })
+    let s = r.clone()
+    std.mem.drop(r)
+    println("{} handle", Rc.count(&s))
+    std.mem.drop(s)
+    println("after r")
+    // A value that is computed, a box, a vector and a Copy value.
+    std.mem.drop(File { fd: 4 })
+    std.mem.drop(Box.new(File { fd: 5 }))
+    std.mem.drop(vec[File { fd: 6 }, File { fd: 7 }])
+    std.mem.drop(8)
+    discard(File { fd: 8 })
+    // In a branch: dropped once, there or at the end.
+    let c = File { fd: 9 }
+    let d = File { fd: 10 }
+    if b.fd == 2 {
+        std.mem.drop(c)
+    }
+    if b.fd == 0 {
+        std.mem.drop(d)
+    }
+    println("end")
+}
+
+// sanitize: thread
+// expect:
+// close 1
+// after a
+// 1 handle
+// close 3
+// after r
+// close 4
+// close 5
+// close 6
+// close 7
+// close 8
+// discarded
+// close 9
+// end
+// close 10
+// close 2

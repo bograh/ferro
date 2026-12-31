@@ -4,7 +4,7 @@
 use std::process::Command;
 
 use ferro_diag::SourceFile;
-use ferro_driver::{BuildOptions, Timings};
+use ferro_driver::{BuildOptions, Sanitize, Timings};
 
 /// Recurses until the stack runs out: a sanitizer report from line 2.
 const DEEP: &str = "\
@@ -59,7 +59,7 @@ fn sanitizer_reports_name_fe_lines() {
     file.path = Some(path.clone());
     let exe = dir.join("deep");
     let opts = BuildOptions {
-        sanitize: true,
+        sanitize: Sanitize::Address,
         ..BuildOptions::default()
     };
     ferro_driver::build_executable(&file.into(), &exe, &opts, &mut Timings::default()).unwrap();

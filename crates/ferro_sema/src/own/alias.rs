@@ -1343,7 +1343,10 @@ impl AliasCheck<'_, '_> {
         let callee = self.cx.name(name.sym);
         // Only for the message.
         let callee = match res {
-            MethodRes::MemSwap | MethodRes::MemReplace | MethodRes::MemTake => {
+            MethodRes::MemSwap
+            | MethodRes::MemReplace
+            | MethodRes::MemTake
+            | MethodRes::MemDrop => {
                 format!("std.mem.{callee}")
             }
             MethodRes::Field { .. } => self.cx.callee_text(recv, Some(*name)),

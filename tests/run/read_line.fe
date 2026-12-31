@@ -46,6 +46,7 @@ fn main() {
 // stdin: after the error
 // stdin: last line
 
+// sanitize: thread
 // expect:
 // Some("hello, world")
 // "héllo ✓" 10 bytes, 7 chars

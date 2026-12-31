@@ -4,7 +4,8 @@
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, mpsc};
+use std::time::Duration;
 
 /// Everything there is to clean up. An interrupt takes the lock for good:
 /// nothing new starts then, and nobody mistakes a process it killed for one
@@ -39,7 +40,22 @@ pub fn remove_dir(dir: &Path) {
 /// Runs `cmd` to its end, with an empty standard input. Returns what it
 /// wrote to its standard output and error, in the order it was written. An
 /// interrupt kills it.
-pub fn run(mut cmd: Command) -> io::Result<(ExitStatus, Vec<u8>)> {
+pub fn run(cmd: Command) -> io::Result<(ExitStatus, Vec<u8>)> {
+    let ran = run_for(cmd, None)?;
+    Ok((ran.status, ran.output))
+}
+
+/// How a command that `run_for` ran ended.
+pub struct Ran {
+    pub status: ExitStatus,
+    /// What it wrote to its standard output and error.
+    pub output: Vec<u8>,
+    /// Whether it was killed because it ran for too long.
+    pub timed_out: bool,
+}
+
+/// Like `run`, but kills the command if it runs for longer than `limit`.
+pub fn run_for(mut cmd: Command, limit: Option<Duration>) -> io::Result<Ran> {
     let (mut reader, writer) = io::pipe()?;
     cmd.stdin(Stdio::null())
         .stdout(writer.try_clone()?)
@@ -56,7 +72,23 @@ pub fn run(mut cmd: Command) -> io::Result<(ExitStatus, Vec<u8>)> {
     // `cmd` holds the other end of the pipe, which would never close.
     drop(cmd);
     let mut output = vec![];
-    let read = reader.read_to_end(&mut output);
+    let (done, finished) = mpsc::channel();
+    let (read, timed_out) = std::thread::scope(|scope| {
+        let reading = scope.spawn(|| {
+            let read = reader.read_to_end(&mut output);
+            let _ = done.send(());
+            read
+        });
+        // The output closes when the command ends.
+        let timed_out = limit.is_some_and(|limit| {
+            let late = finished.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout);
+            if late {
+                kill(id);
+            }
+            late
+        });
+        (reading.join().expect("reading doesn't panic"), timed_out)
+    });
     let mut left = left();
     let at = left.children.iter().position(|c| c.id() == id);
     let mut child = left
@@ -65,7 +97,24 @@ pub fn run(mut cmd: Command) -> io::Result<(ExitStatus, Vec<u8>)> {
     // It has closed its output, so this doesn't hold up the others.
     let status = child.wait()?;
     read?;
-    Ok((status, output))
+    Ok(Ran {
+        status,
+        output,
+        timed_out,
+    })
+}
+
+/// Kills the process `id` that `run_for` started, and what it started in
+/// turn if it has a group of its own. It hasn't been waited for yet.
+fn kill(id: u32) {
+    let mut left = left();
+    #[cfg(unix)]
+    if signals::kill_group(id) {
+        return;
+    }
+    if let Some(child) = left.children.iter_mut().find(|c| c.id() == id) {
+        let _ = child.kill();
+    }
 }
 
 /// From now on, a signal that asks `ferro` to stop cleans up before it does.
@@ -143,6 +192,16 @@ mod signals {
         if REPORT.load(Ordering::Relaxed) != -1 {
             cmd.process_group(0);
         }
+    }
+
+    /// Kills the group of the process `id`, if `start_group` gave it one.
+    pub fn kill_group(id: u32) -> bool {
+        if REPORT.load(Ordering::Relaxed) == -1 {
+            return false;
+        }
+        // SAFETY: the process hasn't been waited for, so the number of its
+        // group is still its own.
+        unsafe { kill(-(id as i32), SIGKILL) == 0 }
     }
 
     /// Cleans up, and ends the process the way `signal` would have.

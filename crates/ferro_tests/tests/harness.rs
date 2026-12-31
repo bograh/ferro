@@ -16,6 +16,12 @@
 //! `// mode: release` builds the file in release mode (integer overflow wraps).
 //! The sanitized pass builds it with sanitizers and release semantics too.
 //!
+//! `// sanitize: thread` adds the program to the ThreadSanitizer pass, which
+//! builds it with clang and `-fsanitize=thread` and runs it by the same
+//! rules. TSan can't be combined with ASan, so it is a pass of its own, and
+//! only for the programs that say so: a few that use `Rc` counts,
+//! printing, `read_line` and `std.mem.drop`, which threads would share.
+//!
 //! Each `expect-stderr` text must appear as a full line of stderr, in order.
 //!
 //! `// stdin: text` gives the program a line of standard input; the lines
@@ -54,7 +60,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use ferro_diag::SourceFile;
-use ferro_driver::{BuildError, BuildOptions, Program, Timings};
+use ferro_driver::{BuildError, BuildOptions, Program, Sanitize, Timings};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -143,6 +149,8 @@ struct Expect {
     stderr: Vec<String>,
     release: bool,
     stdin: String,
+    /// Whether the ThreadSanitizer pass runs it.
+    thread: bool,
 }
 
 fn parse_expect(src: &str) -> Expect {
@@ -150,6 +158,7 @@ fn parse_expect(src: &str) -> Expect {
     let mut exit = 0;
     let mut stderr = vec![];
     let mut release = false;
+    let mut thread = false;
     let mut stdin = String::new();
     let mut in_block = false;
     for line in src.lines() {
@@ -158,6 +167,8 @@ fn parse_expect(src: &str) -> Expect {
             exit = code.trim().parse().expect("bad expect-exit");
         } else if line == "// mode: release" {
             release = true;
+        } else if line == "// sanitize: thread" {
+            thread = true;
         } else if let Some(text) = line.strip_prefix("// expect-stderr:") {
             // The second line of a message can start with spaces.
             stderr.push(text.strip_prefix(' ').unwrap_or(text).to_string());
@@ -182,6 +193,7 @@ fn parse_expect(src: &str) -> Expect {
         stderr,
         release,
         stdin,
+        thread,
     }
 }
 
@@ -261,8 +273,14 @@ fn matches_annotations(expected: &[Reported], got: &[Reported]) -> bool {
     left.is_empty()
 }
 
-/// Builds and runs one run program; `Err` describes the failure.
-fn run_one(path: &Path, out_dir: &Path, sanitize: bool, cc: &Option<String>) -> Result<(), String> {
+/// Builds and runs one run program; `Err` describes the failure. The
+/// ThreadSanitizer pass skips a program without `// sanitize: thread`.
+fn run_one(
+    path: &Path,
+    out_dir: &Path,
+    sanitize: Sanitize,
+    cc: &Option<String>,
+) -> Result<(), String> {
     let program = load(path);
     let text = all_text(&program);
     let mut expect = parse_expect(&text);
@@ -272,6 +290,9 @@ fn run_one(path: &Path, out_dir: &Path, sanitize: bool, cc: &Option<String>) -> 
             "{}: an example needs an `// expect:` block",
             program.name
         ));
+    }
+    if sanitize == Sanitize::Thread && !expect.thread {
+        return Ok(());
     }
     let exe = out_dir.join(path.file_stem().unwrap());
     let opts = BuildOptions {
@@ -332,7 +353,7 @@ fn run_one(path: &Path, out_dir: &Path, sanitize: bool, cc: &Option<String>) -> 
 }
 
 /// Runs every `tests/run` program and example, several at a time.
-fn run_all(sanitize: bool, cc: Option<String>) {
+fn run_all(sanitize: Sanitize, cc: Option<String>) {
     let out_dir = ferro_driver::temp_dir("ferro-tests").unwrap();
     let files = run_files();
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
@@ -385,7 +406,7 @@ fn read_line_raw_bytes() {
     let dir = ferro_driver::temp_dir("ferro-raw").unwrap();
     let exe = dir.join("raw_bytes");
     let opts = BuildOptions {
-        sanitize: true,
+        sanitize: Sanitize::Address,
         release: false,
         cc: None,
     };
@@ -417,12 +438,30 @@ fn read_line_raw_bytes() {
 
 #[test]
 fn run_tests() {
-    run_all(false, None);
+    run_all(Sanitize::None, None);
 }
 
 #[test]
 fn run_tests_sanitized() {
-    run_all(true, None);
+    run_all(Sanitize::Address, None);
+}
+
+/// The programs marked `// sanitize: thread`, under ThreadSanitizer.
+#[test]
+fn run_tests_thread_sanitized() {
+    if !on_path("clang") {
+        eprintln!("skipping run_tests_thread_sanitized: `clang` is not on PATH");
+        return;
+    }
+    let marked = run_files().into_iter().filter(|path| {
+        let program = load(path);
+        parse_expect(&all_text(&program)).thread
+    });
+    assert!(
+        marked.count() > 0,
+        "no run program has `// sanitize: thread`"
+    );
+    run_all(Sanitize::Thread, Some("clang".into()));
 }
 
 /// Whether an executable called `name` is in a directory on `PATH`.
@@ -437,7 +476,7 @@ fn run_tests_tcc() {
         eprintln!("skipping run_tests_tcc: `tcc` is not on PATH");
         return;
     }
-    run_all(false, Some("tcc".into()));
+    run_all(Sanitize::None, Some("tcc".into()));
 }
 
 /// The generated C for every run program and example, and the runtime, must be
@@ -598,7 +637,7 @@ fn check_bench_program(flags: &[&str]) {
     }
     let exe = dir.join("bench");
     let opts = BuildOptions {
-        sanitize: false,
+        sanitize: Sanitize::None,
         release: false,
         cc: None,
     };

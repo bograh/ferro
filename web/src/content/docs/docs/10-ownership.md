@@ -7,7 +7,7 @@ sidebar:
 
 Ferro manages memory without a garbage collector, the way Rust does: every value has one owner, and other code can *borrow* it through a reference. Unlike Rust, Ferro has no lifetimes. References can't be stored or returned, so a reference never outlives the call, `match` or loop that made it.
 
-[Functions](21-closures.md) are values with an owner as well, and what a closure captured belongs to it or is borrowed by it. This chapter covers moves, `.clone()`, references, the aliasing rules, `std.mem.swap` and `std.mem.replace`, and drops, which free memory when its owner goes away. Boxes, the values that own heap memory, have [their own chapter](11-boxes.md), and so does [`Rc`](18-rc.md), for values with several owners.
+[Functions](21-closures.md) are values with an owner as well, and what a closure captured belongs to it or is borrowed by it. This chapter covers moves, `.clone()`, references, the aliasing rules, `std.mem.swap` and `std.mem.replace`, and drops, with `std.mem.drop`, which free memory when its owner goes away. Boxes, the values that own heap memory, have [their own chapter](11-boxes.md), and so does [`Rc`](18-rc.md), for values with several owners.
 
 ## Moves
 
@@ -496,7 +496,7 @@ The type `T` comes from the first argument, which must be a `&mut T` (E0202 for 
 
 Both are calls, so the [aliasing rules](#within-one-call-e0303) apply: the two arguments can't overlap. `std.mem.swap(&mut a, &mut a)` and `std.mem.replace(&mut p, p)` are E0303, while `std.mem.swap(&mut p.x, &mut p.y)` swaps two different fields.
 
-`std` is not a module you can use on its own: its functions are always called by their full path. `std` by itself is E0201, and so is a module other than `std.mem`. A function that `std.mem` doesn't have is E0225. [`std.mem.take`](13-strings.md#stdmemtake) takes a `String`, an `Option` or a `Vec` out and leaves `""`, `None` or an empty vector behind. To exchange two elements of one vector, use its [`swap(i, j)`](14-vectors.md#methods) method.
+`std` is not a module you can use on its own: its functions are always called by their full path. `std` by itself is E0201, and so is a module other than `std.mem`. A function that `std.mem` doesn't have is E0225. [`std.mem.drop`](#dropping-a-value-early) drops a value before the end of its block. [`std.mem.take`](13-strings.md#stdmemtake) takes a `String`, an `Option` or a `Vec` out and leaves `""`, `None` or an empty vector behind. To exchange two elements of one vector, use its [`swap(i, j)`](14-vectors.md#methods) method.
 
 ## Drops
 
@@ -557,4 +557,19 @@ A part whose type implements `Drop` can't be taken apart in turn, because its `d
 When a match guard fails, nothing is dropped: the next arm gets the value whole.
 
 A `panic` ends the program at once, without dropping anything. The operating system reclaims the memory.
+
+### Dropping a value early
+
+`std.mem.drop(x)` moves `x` in and drops it there, before the end of its block. It frees memory early, or runs a [`Drop`](20-traits.md#your-own-drop) at a chosen point:
+
+```ferro
+fn main() {
+    let a = Guard { name: "a" }
+    let b = Guard { name: "b" }
+    std.mem.drop(a)  // bye a
+    println("end")   // end, bye b
+}
+```
+
+It is a move like any other: using `x` afterwards is E0301, and if the call may or may not run, `x` is dropped at the end of its block only if it didn't. For an `Rc`, it drops one handle; the value goes with the last one. A reference can't be dropped: `std.mem.drop(&x)` and `std.mem.drop(r)` with `r` a reference are E0310.
 

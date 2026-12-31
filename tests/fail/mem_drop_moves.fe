@@ -1,0 +1,12 @@
+// E0301 with `std.mem.drop`: the value is moved in, so it can't be used
+// afterwards or dropped twice.
+type File struct { fd: int }
+
+fn main() {
+    let f = File { fd: 1 }
+    std.mem.drop(f)
+    println("{}", f.fd)  // error: E0301 @ 8
+    let g = File { fd: 2 }
+    std.mem.drop(g)
+    std.mem.drop(g)  // error: E0301 @ 11
+}
