@@ -1147,7 +1147,25 @@ impl Checker<'_> {
                     Ty::NEVER => Ty::NEVER,
                     Ty::ERROR => Ty::ERROR,
                     _ => {
-                        self.t.go_stmts.insert(t);
+                        self.t.stmt_tails.insert(t);
+                        Ty::UNIT
+                    }
+                }
+            }
+            // So is a call there, such as `tx.send(v)` or `v.pop()`: its
+            // value is dropped. `()` stays the hint, so a call that gives
+            // `()` is checked as before.
+            Some(t)
+                if expected == Some(Ty::UNIT)
+                    && matches!(
+                        self.m.expr(t).kind,
+                        ExprKind::Call(..) | ExprKind::MethodCall(..)
+                    ) =>
+            {
+                match self.expr_with(t, expected) {
+                    ty @ (Ty::NEVER | Ty::ERROR | Ty::UNIT) => ty,
+                    _ => {
+                        self.t.stmt_tails.insert(t);
                         Ty::UNIT
                     }
                 }
