@@ -447,7 +447,9 @@ pub fn build_c(
 
     cmd.arg("-std=c11");
     if sched {
-        cmd.arg("-DFERRO_SCHED=1");
+        // Functions check the stack themselves; probing it before they can
+        // would touch the stack below a goroutine's (`ferro_sched.h`).
+        cmd.args(["-DFERRO_SCHED=1", "-fno-stack-clash-protection"]);
     }
     match opts.sanitize {
         Sanitize::Address => {

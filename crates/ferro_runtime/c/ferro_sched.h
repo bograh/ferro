@@ -190,7 +190,10 @@ _Noreturn void ferro_stack_overflow(const char *loc);
 
 /* The same for a function whose locals may take `frame` bytes or more. It
  * measures from the frame address, which is above the locals, so a frame
- * that reaches below the slot is caught too. */
+ * that reaches below the slot is caught before it is written. Such a
+ * function must not be inlined, which could make its frame larger than
+ * `frame`. The driver turns off gcc's stack clash protection in these
+ * builds: it touches every page of a large frame before this check. */
 #define FERRO_STACK_CHECK_FRAME(frame, loc)                                        \
     do {                                                                           \
         if (((uintptr_t)__builtin_frame_address(0) & (FERRO_STACK_SIZE - 1)) <     \

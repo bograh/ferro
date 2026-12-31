@@ -148,9 +148,9 @@ struct ferro_g {
     void (*fn)(void *arg, void *result);
     void *arg;
     ferro_task *task;
-    ferro_g *next;               /* in the run queue */
-    ferro_g *all_prev, *all_next; /* in the list of all goroutines */
-    const char *what, *loc;       /* where it waits */
+    ferro_g *next;          /* in the run queue */
+    bool live;              /* started and not ended */
+    const char *what, *loc; /* where it waits */
     uint64_t rand;                /* for `select` */
 #if FERRO_ASAN
     void *asan_fake_stack;
@@ -208,10 +208,9 @@ static struct {
     bool watcher;         /* an idle worker watches the `runnext`s */
     ferro_g *runq_head, *runq_tail;
     uint64_t runq_len; /* read by spinning workers without the lock */
-    ferro_g *all_head, *all_tail;
     worker *workers;
     void (*main_fn)(void);
-} S = {PTHREAD_MUTEX_INITIALIZER};
+} S = {PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP};
 
 /* Set by whatever ends the program first: a panic, a deadlock or `main`. */
 static uint64_t ending;
@@ -312,32 +311,37 @@ static void pool_add(char **slots, size_t n) {
 static char *cold[COLD_BATCH];
 static size_t ncold;
 
-/* Puts a slot back in the pool. The word just below the part that is kept
- * tells whether the stack went deeper: it reads 0 until something writes
- * there. Called in the scheduler context. */
-static void slot_free(char *slot) {
-    char *top = slot + FERRO_STACK_SIZE - RECORD_SIZE;
-    char *keep = slot + FERRO_STACK_SIZE - KEEP_BYTES;
-    uint64_t *mark = (uint64_t *)(void *)(keep - 8);
+/* Whether the stack of `slot` went below the part that is kept: the word
+ * just below it reads 0 until something writes there. Reading it maps a
+ * page, so this is only asked when the slot is kept warm. */
+static bool slot_deep(char *slot) {
+    uint64_t *mark = (uint64_t *)(void *)(slot + FERRO_STACK_SIZE - KEEP_BYTES - 8);
 #if FERRO_ASAN
-    /* The frames that never returned left their red zones behind. */
-    __asan_unpoison_memory_region(keep, (size_t)(top - keep));
     __asan_unpoison_memory_region(mark, 8);
 #endif
-    (void)top;
-    if (*mark != 0) {
+    return *mark != 0;
+}
+
+/* Puts a slot back in the pool. Called in the scheduler context. */
+static void slot_free(char *slot) {
+    char *keep = slot + FERRO_STACK_SIZE - KEEP_BYTES;
 #if FERRO_ASAN
-        __asan_unpoison_memory_region(slot, (size_t)(keep - slot));
+    /* The frames that never returned left their red zones behind. */
+    __asan_unpoison_memory_region(keep, KEEP_BYTES - RECORD_SIZE);
+    if (slot_deep(slot)) __asan_unpoison_memory_region(slot, (size_t)(keep - slot));
 #endif
-        madvise(slot, (size_t)(keep - slot), MADV_DONTNEED);
-    }
-    char *batch[COLD_BATCH];
     pthread_mutex_lock(&stack_lock);
-    if (pool_len < POOL_WARM) {
+    bool warm = pool_len < POOL_WARM;
+    pthread_mutex_unlock(&stack_lock);
+    if (warm) {
+        if (slot_deep(slot)) madvise(slot, (size_t)(keep - slot), MADV_DONTNEED);
+        pthread_mutex_lock(&stack_lock);
         pool_add(&slot, 1);
         pthread_mutex_unlock(&stack_lock);
         return;
     }
+    char *batch[COLD_BATCH];
+    pthread_mutex_lock(&stack_lock);
     cold[ncold++] = slot;
     if (ncold < COLD_BATCH) {
         pthread_mutex_unlock(&stack_lock);
@@ -457,30 +461,6 @@ static ferro_g *runq_pop(void) {
         ferro_atomic_store_release(&S.runq_len, S.runq_len - 1);
     }
     return g;
-}
-
-static void all_append(ferro_g *g) {
-    g->all_next = NULL;
-    g->all_prev = S.all_tail;
-    if (S.all_tail != NULL) {
-        S.all_tail->all_next = g;
-    } else {
-        S.all_head = g;
-    }
-    S.all_tail = g;
-}
-
-static void all_remove(ferro_g *g) {
-    if (g->all_prev != NULL) {
-        g->all_prev->all_next = g->all_next;
-    } else {
-        S.all_head = g->all_next;
-    }
-    if (g->all_next != NULL) {
-        g->all_next->all_prev = g->all_prev;
-    } else {
-        S.all_tail = g->all_prev;
-    }
 }
 
 /* Makes `g` runnable. `w` is the worker of the goroutine that calls, or
@@ -751,8 +731,9 @@ static _Noreturn void worker_loop(worker *w) {
             pthread_mutex_unlock(&S.lock);
             report_deadlock();
         }
-        /* One worker at a time spins before it sleeps. */
-        if (!spun && S.nspinning == 0 && S.nshare_wait == 0 && S.nrunning < S.nprocs) {
+        /* Up to half the workers spin before they sleep, as in Go. */
+        if (!spun && 2 * S.nspinning < S.nprocs && S.nshare_wait == 0 &&
+            S.nrunning < S.nprocs) {
             spun = true;
             S.nspinning++;
             pthread_mutex_unlock(&S.lock);
@@ -858,9 +839,7 @@ static ferro_g *g_new(const char *loc) {
 }
 
 static void g_free(ferro_g *g) {
-    pthread_mutex_lock(&S.lock);
-    all_remove(g);
-    pthread_mutex_unlock(&S.lock);
+    g->live = false;
 #if FERRO_TSAN
     __tsan_destroy_fiber(g->tsan_fiber);
 #endif
@@ -869,11 +848,11 @@ static void g_free(ferro_g *g) {
 
 /* Gives `g` its number and queues it. */
 static void g_start(ferro_g *g, bool is_main) {
-    pthread_mutex_lock(&S.lock);
-    g->id = is_main ? 0 : (int64_t)next_id++;
-    g->rand = ((uint64_t)g->id + 1) * 0x9E3779B97F4A7C15u ^ (uint64_t)now_ns();
+    g->id = is_main ? 0 : (int64_t)ferro_atomic_add_relaxed(&next_id, 1);
+    g->rand = ((uint64_t)g->id + 1) * 0x9E3779B97F4A7C15u ^ (uint64_t)(uintptr_t)g;
     if (g->rand == 0) g->rand = 1;
-    all_append(g);
+    g->live = true;
+    pthread_mutex_lock(&S.lock);
     runq_push(g);
     bool wake = want_worker();
     pthread_mutex_unlock(&S.lock);
@@ -1516,22 +1495,45 @@ void ferro_stack_overflow(const char *loc) { ferro_panic("stack overflow", loc);
 /* The report lists at most this many goroutines. */
 #define REPORT_MAX 20
 
+static int compare_ids(const void *a, const void *b) {
+    int64_t x = (*(ferro_g *const *)a)->id, y = (*(ferro_g *const *)b)->id;
+    return (x > y) - (x < y);
+}
+
+/* Every live goroutine, in the order they started, in a new array. Every
+ * goroutine waits, so their records stay as they are. */
+static ferro_g **live_goroutines(size_t *n) {
+    size_t len = 0, cap = 64;
+    ferro_g **list = malloc(cap * sizeof *list);
+    if (list == NULL) fatal("out of memory");
+    pthread_mutex_lock(&stack_lock);
+    for (uint64_t i = 0; i < nareas; i++) {
+        char *end = i + 1 == nareas ? area_next : areas[i] + (size_t)AREA_SLOTS * FERRO_STACK_SIZE;
+        for (char *slot = areas[i]; slot < end; slot += FERRO_STACK_SIZE) {
+            ferro_g *g = slot_g((uintptr_t)slot);
+            if (!g->live) continue;
+            if (len == cap) {
+                cap *= 2;
+                ferro_g **grown = realloc(list, cap * sizeof *list);
+                if (grown == NULL) fatal("out of memory");
+                list = grown;
+            }
+            list[len++] = g;
+        }
+    }
+    pthread_mutex_unlock(&stack_lock);
+    qsort(list, len, sizeof *list, compare_ids);
+    *n = len;
+    return list;
+}
+
 static _Noreturn void report_deadlock(void) {
     if (!claim_ending()) lose();
     stop_stdout();
     flockfile(stderr);
-    ferro_g *list[REPORT_MAX];
-    int n = 0;
-    int64_t more = 0;
-    pthread_mutex_lock(&S.lock);
-    for (ferro_g *g = S.all_head; g != NULL; g = g->all_next) {
-        if (n < REPORT_MAX) {
-            list[n++] = g;
-        } else {
-            more++;
-        }
-    }
-    pthread_mutex_unlock(&S.lock);
+    size_t total;
+    ferro_g **list = live_goroutines(&total);
+    int n = total < REPORT_MAX ? (int)total : REPORT_MAX;
     char names[REPORT_MAX][40];
     int name_width = 0, what_width = 0;
     for (int i = 0; i < n; i++) {
@@ -1551,7 +1553,7 @@ static _Noreturn void report_deadlock(void) {
         const char *loc = list[i]->loc != NULL ? list[i]->loc : "?";
         fprintf(stderr, "  %-*s  %-*s at %s\n", name_width, names[i], what_width, what, loc);
     }
-    if (more > 0) fprintf(stderr, "  and %" PRId64 " more\n", more);
+    if (total > (size_t)n) fprintf(stderr, "  and %zu more\n", total - (size_t)n);
     fflush(stderr);
     _Exit(101);
 }
