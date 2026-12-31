@@ -1257,7 +1257,7 @@ fn main() {
         let presumed = presumed_lines(&c);
         let print = c
             .lines()
-            .position(|l| l.contains("ferro_write_str(stdout"))
+            .position(|l| l.contains("ferro_print_str(stdout"))
             .unwrap();
         let path = "/a \\042b\\042\\134t.fe".to_string();
         assert_eq!(presumed[print], Some((path, 1)), "{c}");
