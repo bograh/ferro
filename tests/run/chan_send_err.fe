@@ -1,0 +1,122 @@
+// `send` gives its value back as `Err` once every receiver is gone, also
+// to a goroutine that was already waiting in `send` when that happened.
+
+type File struct {
+    fd: int
+}
+
+impl Drop for File {
+    fn drop(&mut self) {
+        println("close {}", self.fd)
+    }
+}
+
+// Sends 0, 1, 2, ... until that fails, and gives back how many were sent
+// and the value given back.
+fn count_up(tx: Sender[int]) -> (int, int) {
+    var n = 0
+    loop {
+        match tx.send(n) {
+            Ok(()) => n += 1
+            Err(v) => return (n, v)
+        }
+    }
+}
+
+fn take(rx: Receiver[int], n: int) -> int {
+    var sum = 0
+    for _ in 0..n {
+        sum += rx.recv().unwrap_or(-1000)
+    }
+    sum
+}
+
+fn main() {
+    // Four goroutines send until `main` drops the receiver. Each gets back
+    // the value it tried to send, whether it was waiting or not.
+    let (tx, rx) = chan[int](2)
+    var tasks: Vec[Task[(int, int)]] = Vec.new()
+    for _ in 0..4 {
+        tasks.push(go count_up(tx.clone()))
+    }
+    std.mem.drop(tx)
+    for _ in 0..50 {
+        let _ = rx.recv()
+    }
+    std.mem.drop(rx)
+    var sent = 0
+    var i = 0
+    while let Some(t) = tasks.pop() {
+        let (n, back) = t.join()
+        println("goroutine {} got its value back: {}", i, n == back)
+        sent += n
+        i += 1
+    }
+    // Up to two values were still in the channel.
+    println("sent 50 to 52: {}", sent >= 50 && sent <= 52)
+
+    // A goroutine waits in `send` on an unbuffered channel until the
+    // receiver goes. The value it gets back is dropped there.
+    let (tx, rx) = chan[File](0)
+    let t = go fn() {
+        match tx.send(File { fd: 7 }) {
+            Ok(()) => println("sent")
+            Err(f) => println("given back {}", f.fd)
+        }
+    }
+    std.time.sleep_ms(20)
+    std.mem.drop(rx)
+    t.join()
+    println("joined")
+
+    // The last receiver is in a goroutine that takes three values and
+    // ends. `main` sends until that fails.
+    let (tx, rx) = chan[int](0)
+    let t = go take(rx, 3)
+    var n = 0
+    loop {
+        match tx.send(n + 1) {
+            Ok(()) => n += 1
+            Err(v) => {
+                println("main sent {}, then Err({})", n, v)
+                break
+            }
+        }
+    }
+    println("taken {}", t.join())
+
+    // Receivers in many goroutines, each taking one value: once they have
+    // all ended, a send fails.
+    let (tx, rx) = chan[String](0)
+    var takers: Vec[Task[Option[String]]] = Vec.new()
+    for _ in 0..10 {
+        let rx = rx.clone()
+        takers.push(go fn() -> Option[String] { rx.recv() })
+    }
+    std.mem.drop(rx)
+    for i in 0..10 {
+        let _ = tx.send(format("v{}", i))
+    }
+    var got: Vec[String] = Vec.new()
+    while let Some(t) = takers.pop() {
+        got.push(t.join().unwrap_or("none"))
+    }
+    got.sort_by(fn(a, b) => *a < *b)
+    println("{:?}", got)
+    println("{:?}", tx.send("late"))
+}
+
+// sanitize: thread
+// expect:
+// goroutine 0 got its value back: true
+// goroutine 1 got its value back: true
+// goroutine 2 got its value back: true
+// goroutine 3 got its value back: true
+// sent 50 to 52: true
+// given back 7
+// close 7
+// joined
+// main sent 3, then Err(4)
+// taken 6
+// ["v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9"]
+// Err("late")
