@@ -1,6 +1,6 @@
 {
   "date": "2026-12-31",
-  "commit": "ff5495a",
+  "commit": "857db7e",
   "machine": {
     "cpu": "AMD EPYC",
     "threads": 4,
@@ -8,7 +8,7 @@
   },
   "max_map_count": 65530,
   "versions": {
-    "ferro": "0.3",
+    "ferro": "0.4",
     "cc": "cc (Debian 14.2.0-19) 14.2.0",
     "go": "1.27.5"
   },
@@ -18,66 +18,66 @@
     {
       "name": "spawn",
       "ferro": {
-        "median_ms": 202.8,
-        "min_ms": 127.4,
-        "max_ms": 423.9,
-        "peak_mb": 405.2
+        "median_ms": 217.1,
+        "min_ms": 124.5,
+        "max_ms": 279.9,
+        "peak_mb": 404.5
       },
       "go": {
-        "median_ms": 149.0,
-        "min_ms": 119.2,
-        "max_ms": 527.0,
-        "peak_mb": 266.6
+        "median_ms": 145.0,
+        "min_ms": 118.0,
+        "max_ms": 194.3,
+        "peak_mb": 265.7
       },
-      "ratio": 1.36
+      "ratio": 1.5
     },
     {
       "name": "pingpong",
       "ferro": {
-        "median_ms": 96.5,
-        "min_ms": 93.4,
-        "max_ms": 149.3,
-        "peak_mb": 1.7
+        "median_ms": 94.6,
+        "min_ms": 91.8,
+        "max_ms": 100.0,
+        "peak_mb": 1.4
       },
       "go": {
-        "median_ms": 223.0,
-        "min_ms": 206.5,
-        "max_ms": 296.4,
+        "median_ms": 213.8,
+        "min_ms": 204.8,
+        "max_ms": 222.3,
         "peak_mb": 1.8
       },
-      "ratio": 0.43
+      "ratio": 0.44
     },
     {
       "name": "pipeline",
       "ferro": {
-        "median_ms": 279.8,
-        "min_ms": 198.1,
-        "max_ms": 341.1,
-        "peak_mb": 5.7
+        "median_ms": 280.0,
+        "min_ms": 199.7,
+        "max_ms": 350.0,
+        "peak_mb": 5.4
       },
       "go": {
-        "median_ms": 1012.5,
-        "min_ms": 479.7,
-        "max_ms": 1420.4,
+        "median_ms": 1038.8,
+        "min_ms": 482.3,
+        "max_ms": 1477.4,
         "peak_mb": 4.6
       },
-      "ratio": 0.28
+      "ratio": 0.27
     },
     {
       "name": "wordcount",
       "ferro": {
-        "median_ms": 387.5,
-        "min_ms": 289.2,
-        "max_ms": 600.2,
-        "peak_mb": 2.0
+        "median_ms": 1007.4,
+        "min_ms": 982.4,
+        "max_ms": 1035.8,
+        "peak_mb": 875.4
       },
       "go": {
-        "median_ms": 238.2,
-        "min_ms": 154.7,
-        "max_ms": 337.2,
-        "peak_mb": 13.8
+        "median_ms": 476.8,
+        "min_ms": 468.5,
+        "max_ms": 533.6,
+        "peak_mb": 437.4
       },
-      "ratio": 1.63
+      "ratio": 2.11
     }
   ]
 }
