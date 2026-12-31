@@ -444,7 +444,7 @@ fn build_and_run(
     sanitize: Sanitize,
     runs: usize,
 ) -> Vec<std::process::Output> {
-    let program = Program::from(SourceFile::new(&format!("{name}.fe"), src));
+    let program = Program::from(SourceFile::new(format!("{name}.fe"), src));
     let dir = ferro_driver::temp_dir("ferro-go").unwrap();
     let exe = dir.join(name);
     let opts = BuildOptions {
