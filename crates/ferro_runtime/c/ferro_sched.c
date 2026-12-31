@@ -175,18 +175,44 @@ static ferro_g *cur_g(void) { return slot_g(ferro_stack_pointer()); }
 
 static char *g_slot(ferro_g *g) { return (char *)g + RECORD_SIZE - FERRO_STACK_SIZE; }
 
-/* A thread that runs goroutines. */
+/* A runnable goroutine in a queue: a `ferro_g`, or a `ferro_task` with the
+ * low bit set for a goroutine that hasn't started. Its stack slot is taken
+ * by `go`, but nothing is written there until a worker starts it, so the
+ * first touch of its memory, which costs a page fault or two, is made by
+ * the worker that runs it rather than by the goroutine that said `go`. */
+typedef uint64_t entry;
+#define UNSTARTED 1
+
+/* The ring of runnable goroutines that each worker has. A power of two. */
+#define RING 256
+/* At most this many workers, the threads for blocking calls included. */
+#define MAX_WORKERS 8192
+
+/* A thread that runs goroutines. While it runs them it holds a share: one
+ * of the S.nprocs that limit how many run at once. */
 struct worker {
     void *sched_sp; /* the scheduler context while a goroutine runs */
     enum action action;
     void *action_arg;
     int action_n;
-    ferro_g *runnext;  /* the goroutine it runs next; see `ready` */
-    bool runnext_seen; /* a watcher saw it there */
-    int64_t slice_start; /* when its time slice started, or 0 */
-    int inherited;       /* `runnext` picks since it took one from the queue */
-    bool blocking;     /* its goroutine is in a blocking call */
-    worker *next;
+    /* Its run queue: a ring that only this worker pushes to, at `tail`,
+     * and that any worker takes from, at `head`, with a CAS. The entries
+     * are `ferro_g` pointers. As in Go. */
+    uint64_t head, tail;
+    uint64_t ring[RING];
+    uint64_t runnext;      /* the goroutine it runs next, or 0; see `ready` */
+    uint64_t runnext_seen; /* what the watcher saw there; under S.lock */
+    int64_t slice_start;   /* when its time slice started, or 0 */
+    int inherited;         /* `runnext` picks since it took one from a queue */
+    uint32_t ticks;        /* picks, for the global queue's turn */
+    uint64_t rand;         /* for the order in which it steals */
+    bool blocking;         /* its goroutine is in a blocking call */
+    bool spinning;         /* counted in S.nspinning */
+    /* Under S.lock: */
+    bool idle;   /* asleep on `cond`, without a share, in `idle_workers` */
+    bool handed; /* woken with a share */
+    bool watch;  /* woken to watch the `runnext`s */
+    pthread_cond_t cond;
 #if FERRO_ASAN
     void *asan_fake_stack;
     const void *stack_bottom;
@@ -197,25 +223,31 @@ struct worker {
 #endif
 };
 
+/* The counts that are read without S.lock are written with atomic stores,
+ * under it, except `nspinning`, which changes without it. */
 static struct {
     pthread_mutex_t lock;
-    pthread_cond_t work;  /* idle workers wait here */
-    pthread_cond_t share; /* goroutines leaving a blocking call wait here */
-    int nprocs;           /* workers that may run goroutines at once */
-    int nrunning;         /* workers running a goroutine */
-    int nblocking;        /* goroutines in a blocking call */
-    int nidle;            /* workers waiting on `work` */
-    int nwaking;          /* of those, signalled and not yet awake */
-    int nspinning;        /* workers looking for work before they sleep */
-    int nfiring;          /* workers firing timers */
-    int nshare_wait;      /* goroutines waiting on `share` */
-    int nrunnext;         /* workers with a `runnext` */
-    bool watcher;         /* an idle worker watches the `runnext`s */
-    ferro_g *runq_head, *runq_tail;
-    uint64_t runq_len; /* read by spinning workers without the lock */
-    worker *workers;
+    pthread_cond_t share;  /* goroutines leaving a blocking call wait here */
+    int nprocs;            /* shares: workers that may run goroutines at once */
+    uint64_t nfree;        /* shares that no worker holds */
+    uint64_t nidle;        /* workers in `idle_workers` */
+    uint64_t nspinning;    /* workers looking for goroutines to steal */
+    uint64_t nshare_wait;  /* goroutines waiting on `share` */
+    uint64_t watcher;      /* an idle worker watches the `runnext`s */
+    uint64_t gq_len;       /* the global queue's length */
+    int nblocking;         /* goroutines in a blocking call */
+    int nfiring;           /* idle workers firing timers */
+    entry *gq;             /* the global queue, a ring of `gq_cap` */
+    uint64_t gq_cap, gq_start;
+    uint64_t nworkers;     /* in `all_workers`; written under the lock */
     void (*main_fn)(void);
 } S = {PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP};
+
+static worker *all_workers[MAX_WORKERS];
+static worker *idle_workers[MAX_WORKERS]; /* under S.lock */
+
+#define GET(x) ferro_atomic_load_relaxed(&(x))
+#define SET(x, v) ferro_atomic_store_release(&(x), (uint64_t)(v))
 
 /* Set by whatever ends the program first: a panic, a deadlock or `main`. */
 static uint64_t ending;
@@ -252,41 +284,65 @@ static bool in_slot(uintptr_t addr) {
     return false;
 }
 
-/* A fresh slot, or NULL when there is no memory for one. */
-static char *slot_alloc(void) {
-    char *slot = NULL;
+static void pool_add(char **slots, size_t n);
+
+/* Slots promised to goroutines that haven't started: `go` reserves one,
+ * and the goroutine takes it when it starts. So `go` fails when memory
+ * runs out, and a goroutine that starts gets the slot that was freed last,
+ * whose top is still in memory and likely in the cache. */
+static size_t promised;
+
+/* Reserves a slot for `slot_take`; false when there is no memory for one. */
+static bool slot_reserve(void) {
+    bool ok = false;
     pthread_mutex_lock(&stack_lock);
-    if (pool_len > 0) {
-        slot = pool[--pool_len];
-        goto done;
-    }
-    if (area_next == area_end) {
-        size_t size = (size_t)AREA_SLOTS * FERRO_STACK_SIZE;
-        if (nareas == MAX_AREAS) goto done;
-        char *p = mmap(NULL, size + FERRO_STACK_SIZE, PROT_NONE,
-                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        if (p == MAP_FAILED) goto done;
-        /* Align to the slot size and give back the ends. */
-        char *base = (char *)(((uintptr_t)p + FERRO_STACK_SIZE - 1) & ~(FERRO_STACK_SIZE - 1));
-        if (base > p) munmap(p, (size_t)(base - p));
-        if (base + size < p + size + FERRO_STACK_SIZE) {
-            munmap(base + size, (size_t)(p + size + FERRO_STACK_SIZE - (base + size)));
+    while (promised >= pool_len + (size_t)(area_ready - area_next) / FERRO_STACK_SIZE) {
+        if (area_ready == area_end) {
+            size_t size = (size_t)AREA_SLOTS * FERRO_STACK_SIZE;
+            if (nareas == MAX_AREAS) goto done;
+            char *p = mmap(NULL, size + FERRO_STACK_SIZE, PROT_NONE,
+                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+            if (p == MAP_FAILED) goto done;
+            /* Align to the slot size and give back the ends. */
+            char *base = (char *)(((uintptr_t)p + FERRO_STACK_SIZE - 1) & ~(FERRO_STACK_SIZE - 1));
+            if (base > p) munmap(p, (size_t)(base - p));
+            if (base + size < p + size + FERRO_STACK_SIZE) {
+                munmap(base + size, (size_t)(p + size + FERRO_STACK_SIZE - (base + size)));
+            }
+            /* A huge page would make a small stack take 2 MiB. */
+            madvise(base, size, MADV_NOHUGEPAGE);
+            /* The old area's ready slots that are left go to the pool. */
+            while (area_next < area_ready) {
+                pool_add(&area_next, 1);
+                area_next += FERRO_STACK_SIZE;
+            }
+            areas[nareas] = base;
+            ferro_atomic_store_release(&nareas, nareas + 1);
+            area_next = area_ready = base;
+            area_end = base + size;
         }
-        /* A huge page would make a small stack take 2 MiB. */
-        madvise(base, size, MADV_NOHUGEPAGE);
-        areas[nareas] = base;
-        ferro_atomic_store_release(&nareas, nareas + 1);
-        area_next = area_ready = base;
-        area_end = base + size;
-    }
-    if (area_next == area_ready) {
         size_t size = (size_t)CHUNK_SLOTS * FERRO_STACK_SIZE;
         if (mprotect(area_ready, size, PROT_READ | PROT_WRITE) != 0) goto done;
         area_ready += size;
     }
-    slot = area_next;
-    area_next += FERRO_STACK_SIZE;
+    promised++;
+    ok = true;
 done:
+    pthread_mutex_unlock(&stack_lock);
+    return ok;
+}
+
+/* A slot that `slot_reserve` promised. */
+static char *slot_take(void) {
+    char *slot;
+    pthread_mutex_lock(&stack_lock);
+    promised--;
+    if (pool_len > 0) {
+        slot = pool[--pool_len];
+    } else {
+        slot = area_next;
+        area_next += FERRO_STACK_SIZE;
+    }
     pthread_mutex_unlock(&stack_lock);
     return slot;
 }
@@ -443,42 +499,249 @@ static _Noreturn void lose(void) {
     for (;;) pause();
 }
 
-/* ----- the run queue ---------------------------------------------------------
- * All of these need S.lock. */
+/* ----- more atomics ----------------------------------------------------------
+ * The run queues need a CAS and an exchange that both acquire and release,
+ * and a full fence. On x86-64 a `lock` instruction, or `xchg` with memory,
+ * is all of these, so tcc uses the header's. */
+#if defined(__TINYC__)
+static bool cas_acq_rel(uint64_t *p, uint64_t expected, uint64_t desired) {
+    return ferro_atomic_cas_acquire(p, expected, desired);
+}
+static uint64_t xchg_acq_rel(uint64_t *p, uint64_t v) {
+    return ferro_atomic_exchange_acquire(p, v);
+}
+static uint64_t add_seq(uint64_t *p, uint64_t v) { return ferro_atomic_add_relaxed(p, v); }
+static void full_fence(void) {
+    uint64_t x = 0;
+    ferro_atomic_exchange_acquire(&x, 0);
+}
+#else
+static bool cas_acq_rel(uint64_t *p, uint64_t expected, uint64_t desired) {
+    return __atomic_compare_exchange_n(p, &expected, desired, false, __ATOMIC_ACQ_REL,
+                                       __ATOMIC_ACQUIRE);
+}
+static uint64_t xchg_acq_rel(uint64_t *p, uint64_t v) {
+    return __atomic_exchange_n(p, v, __ATOMIC_ACQ_REL);
+}
+static uint64_t add_seq(uint64_t *p, uint64_t v) {
+    return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST);
+}
+static void full_fence(void) { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
+#endif
 
-/* Whether an idle worker should be woken for new work. Not if one is
- * spinning, since it will find the work. At most one is on its way at a
- * time: a woken worker that finds more work wakes the next one. The caller signals `S.work` after it unlocks S.lock, so that the
- * woken worker doesn't wait for the lock at once. */
-static bool want_worker(void) {
-    if (S.nspinning > 0 || S.nidle <= S.nwaking) return false;
-    S.nwaking++;
+/* ----- the run queues --------------------------------------------------------
+ * A worker looks for a goroutine to run in its `runnext`, then its ring,
+ * then the global queue, and then steals half of another worker's ring.
+ * Once every 61 picks it looks at the global queue first, so that nothing
+ * waits there for good. A full ring moves half of itself to the global
+ * queue. */
+
+static uint64_t ring_len(worker *w) {
+    uint64_t h = ferro_atomic_load_acquire(&w->head);
+    return ferro_atomic_load_acquire(&w->tail) - h;
+}
+
+/* Needs S.lock. */
+static void gq_push(entry e) {
+    if (S.gq_len == S.gq_cap) {
+        uint64_t cap = S.gq_cap < 256 ? 256 : S.gq_cap * 2;
+        entry *grown = malloc(cap * sizeof *grown);
+        if (grown == NULL) fatal("out of memory");
+        for (uint64_t i = 0; i < S.gq_len; i++) grown[i] = S.gq[(S.gq_start + i) % S.gq_cap];
+        free(S.gq);
+        S.gq = grown;
+        S.gq_cap = cap;
+        S.gq_start = 0;
+    }
+    S.gq[(S.gq_start + S.gq_len) % S.gq_cap] = e;
+    SET(S.gq_len, S.gq_len + 1);
+}
+
+/* Needs S.lock and an entry. */
+static entry gq_pop(void) {
+    entry e = S.gq[S.gq_start];
+    S.gq_start = (S.gq_start + 1) % S.gq_cap;
+    SET(S.gq_len, S.gq_len - 1);
+    return e;
+}
+
+static entry g_entry_of(ferro_g *g) { return (entry)(uintptr_t)g; }
+
+/* Moves half of the full ring of `w`, and `g`, to the global queue. Fails
+ * if a thief took from the ring meanwhile. Called by the owner. */
+static bool runq_put_slow(worker *w, entry g, uint64_t h) {
+    enum { HALF = RING / 2 };
+    entry batch[HALF];
+    for (int i = 0; i < HALF; i++) batch[i] = ferro_atomic_load_relaxed(&w->ring[(h + i) % RING]);
+    if (!cas_acq_rel(&w->head, h, h + HALF)) return false;
+    pthread_mutex_lock(&S.lock);
+    for (int i = 0; i < HALF; i++) gq_push(batch[i]);
+    gq_push(g);
+    pthread_mutex_unlock(&S.lock);
     return true;
 }
 
-static void wake_worker(bool wake) {
-    if (wake) pthread_cond_signal(&S.work);
+/* Queues `g` on the ring of `w`. Called by the owner. */
+static void runq_put(worker *w, entry g) {
+    for (;;) {
+        uint64_t h = ferro_atomic_load_acquire(&w->head);
+        uint64_t t = ferro_atomic_load_relaxed(&w->tail);
+        if (t - h < RING) {
+            ferro_atomic_store_release(&w->ring[t % RING], g);
+            ferro_atomic_store_release(&w->tail, t + 1);
+            return;
+        }
+        if (runq_put_slow(w, g, h)) return;
+    }
 }
 
-static void runq_push(ferro_g *g) {
-    g->next = NULL;
-    if (S.runq_tail != NULL) {
-        S.runq_tail->next = g;
-    } else {
-        S.runq_head = g;
+/* Takes the goroutine at the head of the ring of `w`. Called by the
+ * owner, and by others under S.lock. */
+static entry runq_get(worker *w) {
+    for (;;) {
+        uint64_t h = ferro_atomic_load_acquire(&w->head);
+        uint64_t t = ferro_atomic_load_acquire(&w->tail);
+        if (h == t) return 0;
+        entry g = ferro_atomic_load_relaxed(&w->ring[h % RING]);
+        if (cas_acq_rel(&w->head, h, h + 1)) return g;
     }
-    S.runq_tail = g;
-    ferro_atomic_store_release(&S.runq_len, S.runq_len + 1);
 }
 
-static ferro_g *runq_pop(void) {
-    ferro_g *g = S.runq_head;
-    if (g != NULL) {
-        S.runq_head = g->next;
-        if (S.runq_head == NULL) S.runq_tail = NULL;
-        ferro_atomic_store_release(&S.runq_len, S.runq_len - 1);
+/* Steals half of the ring of `v` into the empty ring of `w`, and returns
+ * one of them to run. */
+static entry runq_steal(worker *w, worker *v) {
+    uint64_t wt = ferro_atomic_load_relaxed(&w->tail);
+    for (;;) {
+        uint64_t h = ferro_atomic_load_acquire(&v->head);
+        uint64_t t = ferro_atomic_load_acquire(&v->tail);
+        uint64_t n = t - h;
+        n -= n / 2;
+        if (n == 0) return 0;
+        if (n > RING / 2) continue; /* `h` and `t` were read at different times */
+        for (uint64_t i = 0; i < n; i++) {
+            uint64_t g = ferro_atomic_load_relaxed(&v->ring[(h + i) % RING]);
+            ferro_atomic_store_release(&w->ring[(wt + i) % RING], g);
+        }
+        if (!cas_acq_rel(&v->head, h, h + n)) continue;
+        n--;
+        entry g = ferro_atomic_load_relaxed(&w->ring[(wt + n) % RING]);
+        if (n > 0) ferro_atomic_store_release(&w->tail, wt + n);
+        return g;
     }
+}
+
+/* Takes a goroutine from the global queue to run, and moves a fair part of
+ * the rest to the ring of `w`, as much as fits. Needs S.lock. */
+static entry gq_take(worker *w) {
+    uint64_t len = S.gq_len;
+    if (len == 0) return 0;
+    uint64_t n = len / (uint64_t)S.nprocs + 1;
+    uint64_t room = RING - ring_len(w);
+    if (n > len) n = len;
+    if (n > RING / 2) n = RING / 2;
+    if (n > room + 1) n = room + 1;
+    entry g = gq_pop();
+    for (uint64_t i = 1; i < n; i++) runq_put(w, gq_pop());
     return g;
+}
+
+/* Moves what `w` has queued to the global queue. Needs S.lock. */
+static void flush_local(worker *w) {
+    entry g = xchg_acq_rel(&w->runnext, 0);
+    if (g != 0) gq_push(g);
+    while ((g = runq_get(w)) != 0) gq_push(g);
+}
+
+static uint64_t n_workers(void) { return ferro_atomic_load_acquire(&S.nworkers); }
+
+/* Whether some worker has a goroutine queued on its ring. */
+static bool rings_busy(void) {
+    uint64_t n = n_workers();
+    for (uint64_t i = 0; i < n; i++) {
+        if (ring_len(all_workers[i]) > 0) return true;
+    }
+    return false;
+}
+
+static bool any_runnext(void) {
+    uint64_t n = n_workers();
+    for (uint64_t i = 0; i < n; i++) {
+        if (ferro_atomic_load_acquire(&all_workers[i]->runnext) != 0) return true;
+    }
+    return false;
+}
+
+/* ----- waking workers ----------------------------------------------------------
+ * Idle workers sleep, each on its own condition variable, without a share.
+ * Whoever makes a goroutine runnable calls `wakep`. It wakes an idle worker
+ * only if no worker is spinning, that is, looking for work to steal: a
+ * spinning worker will find it. The woken worker starts out spinning. A
+ * spinning worker that finds work stops spinning, and if it was the last
+ * one and more work waits, it calls `wakep` in turn. A worker that stops
+ * spinning without work looks at every queue once more before it sleeps,
+ * so that work queued while it was counted as spinning isn't missed. The
+ * full fence in `wakep`, and the atomic subtraction, order the two sides.
+ * As in Go. */
+
+/* Needs S.lock. */
+static void idle_push(worker *w) {
+    idle_workers[S.nidle] = w;
+    SET(S.nidle, S.nidle + 1);
+    w->idle = true;
+}
+
+/* Needs S.lock. */
+static void idle_remove(worker *w) {
+    for (uint64_t i = 0; i < S.nidle; i++) {
+        if (idle_workers[i] == w) {
+            idle_workers[i] = idle_workers[S.nidle - 1];
+            SET(S.nidle, S.nidle - 1);
+            break;
+        }
+    }
+    w->idle = false;
+}
+
+/* The worker that went idle last, out of the idle list, or NULL. Needs
+ * S.lock. */
+static worker *idle_pop(void) {
+    if (S.nidle == 0) return NULL;
+    worker *w = idle_workers[S.nidle - 1];
+    idle_remove(w);
+    return w;
+}
+
+/* Wakes an idle worker with a share, to look for work. */
+static void wakep(void) {
+    full_fence();
+    if (GET(S.nspinning) != 0 || GET(S.nidle) == 0) return;
+    if (!cas_acq_rel(&S.nspinning, 0, 1)) return;
+    worker *x = NULL;
+    pthread_mutex_lock(&S.lock);
+    if (S.nfree > 0 && S.nshare_wait == 0) x = idle_pop();
+    if (x != NULL) {
+        SET(S.nfree, S.nfree - 1);
+        x->handed = true;
+        x->spinning = true;
+        pthread_cond_signal(&x->cond);
+    }
+    pthread_mutex_unlock(&S.lock);
+    if (x == NULL) add_seq(&S.nspinning, (uint64_t)-1);
+}
+
+/* Wakes an idle worker without a share: to watch the `runnext`s, or to
+ * wait for a new timer. */
+static void poke(bool watch) {
+    pthread_mutex_lock(&S.lock);
+    if (S.nidle > 0 && !(watch && S.watcher)) {
+        worker *x = idle_workers[S.nidle - 1];
+        if (watch) {
+            SET(S.watcher, 1);
+            x->watch = true;
+        }
+        pthread_cond_signal(&x->cond);
+    }
+    pthread_mutex_unlock(&S.lock);
 }
 
 /* Makes `g` runnable. `w` is the worker of the goroutine that calls, or
@@ -487,37 +750,35 @@ static ferro_g *runq_pop(void) {
  * on one thread without waking any other. If it doesn't wait, an idle
  * worker watches, and takes the woken goroutine after 1 to 2 ms. */
 static void ready(ferro_g *g, worker *w) {
-    bool wake = false;
-    pthread_mutex_lock(&S.lock);
-    if (w != NULL && !w->blocking) {
-        ferro_g *old = w->runnext;
-        w->runnext = g;
-        w->runnext_seen = false;
-        if (old != NULL) {
-            runq_push(old);
-            wake = want_worker();
-        } else {
-            S.nrunnext++;
-            if (!S.watcher) wake = want_worker();
-        }
-    } else {
-        runq_push(g);
-        wake = want_worker();
+    if (w == NULL || w->blocking) {
+        pthread_mutex_lock(&S.lock);
+        gq_push(g_entry_of(g));
+        pthread_mutex_unlock(&S.lock);
+        wakep();
+        return;
     }
-    pthread_mutex_unlock(&S.lock);
-    wake_worker(wake);
+    entry old = xchg_acq_rel(&w->runnext, g_entry_of(g));
+    if (old != 0) {
+        runq_put(w, old);
+        wakep();
+    } else if (GET(S.watcher) == 0 && GET(S.nidle) > 0) {
+        poke(true);
+    }
 }
 
-/* Moves to the run queue each `runnext` that was there at the last look. */
+/* Moves to the global queue each `runnext` that was there at the last
+ * look. Needs S.lock. */
 static void steal_stale(void) {
-    for (worker *x = S.workers; x != NULL; x = x->next) {
-        if (x->runnext == NULL) continue;
-        if (x->runnext_seen) {
-            runq_push(x->runnext);
-            x->runnext = NULL;
-            S.nrunnext--;
+    uint64_t n = n_workers();
+    for (uint64_t i = 0; i < n; i++) {
+        worker *x = all_workers[i];
+        uint64_t g = ferro_atomic_load_acquire(&x->runnext);
+        if (g == 0) continue;
+        if (x->runnext_seen == g) {
+            if (cas_acq_rel(&x->runnext, g, 0)) gq_push(g);
+            x->runnext_seen = 0;
         } else {
-            x->runnext_seen = true;
+            x->runnext_seen = g;
         }
     }
 }
@@ -622,13 +883,15 @@ static void fire_timers(void) {
 
 /* ----- workers ------------------------------------------------------------ */
 
-/* Whether nothing can ever happen again. Needs S.lock. */
+/* Whether nothing can ever happen again: no worker holds a share, no
+ * goroutine is runnable, in a blocking call or waiting for a timer. Needs
+ * S.lock. */
 static bool deadlocked(void) {
-    if (S.runq_head != NULL || S.nrunnext > 0 || S.nrunning > 0 || S.nblocking > 0 ||
-        S.nfiring > 0 || ferro_atomic_load_relaxed(&ending) != 0) {
+    if (S.nfree != (uint64_t)S.nprocs || S.nblocking > 0 || S.nfiring > 0 || S.gq_len > 0 ||
+        GET(ending) != 0 || timers_pending()) {
         return false;
     }
-    return !timers_pending();
+    return !rings_busy() && !any_runnext();
 }
 
 static _Noreturn void report_deadlock(void);
@@ -651,23 +914,17 @@ static void run_g(worker *w, ferro_g *g) {
         for (int i = 0; i < n; i++) spin_unlock(locks[i]);
         break;
     }
-    case ACT_SLEEP: {
+    case ACT_SLEEP:
         spin_unlock(&T.lock);
         /* An idle worker may wait for a later timer. */
-        pthread_mutex_lock(&S.lock);
-        bool wake = want_worker();
-        pthread_mutex_unlock(&S.lock);
-        wake_worker(wake);
+        poke(false);
         break;
-    }
-    case ACT_YIELD: {
+    case ACT_YIELD:
         pthread_mutex_lock(&S.lock);
-        runq_push(g);
-        bool wake = want_worker();
+        gq_push(g_entry_of(g));
         pthread_mutex_unlock(&S.lock);
-        wake_worker(wake);
+        wakep();
         break;
-    }
     case ACT_EXIT: g_free(g); break;
     }
 }
@@ -684,19 +941,24 @@ static void wait_until(pthread_cond_t *c, int64_t deadline) {
 }
 
 /* A goroutine taken from `runnext` runs in the time slice of the one
- * before it. When the slice is over, the queue gets a turn: otherwise two
+ * before it. When the slice is over, the queues get a turn: otherwise two
  * goroutines that wake each other would keep a worker for good. */
 #define SLICE_NS 10000000
 #define SLICE_PICKS 61
 
-/* Whether the queue gets a turn before the `runnext` of `w`. The clock
+/* Whether the queues get a turn before the `runnext` of `w`. The clock
  * starts at the first look, so a slice that nobody waits for costs
- * nothing. Needs S.lock. */
+ * nothing. */
 static bool slice_over(worker *w) {
     if (w->inherited >= SLICE_PICKS) return true;
     int64_t now = now_ns();
     if (w->slice_start == 0) w->slice_start = now;
     return now - w->slice_start >= SLICE_NS;
+}
+
+static void new_slice(worker *w) {
+    w->slice_start = 0;
+    w->inherited = 0;
 }
 
 /* How long a watcher waits before it looks at the `runnext`s again. */
@@ -705,100 +967,189 @@ static bool slice_over(worker *w) {
  * can take tens of microseconds, longer than a goroutine often runs. */
 #define SPIN_NS 50000
 
-/* Spins until there may be work: a queued goroutine or a timer that is
- * due. Without S.lock. */
-static void spin_for_work(void) {
+static entry gq_take_locked(worker *w) {
+    if (GET(S.gq_len) == 0) return 0;
+    pthread_mutex_lock(&S.lock);
+    entry g = gq_take(w);
+    pthread_mutex_unlock(&S.lock);
+    return g;
+}
+
+/* A goroutine from the queues of `w` or the global queue, or NULL. */
+static entry local_work(worker *w) {
+    entry g;
+    if (++w->ticks % 61 == 0 && (g = gq_take_locked(w)) != 0) {
+        new_slice(w);
+        return g;
+    }
+    g = xchg_acq_rel(&w->runnext, 0);
+    if (g != 0) {
+        w->inherited++;
+        bool others = ring_len(w) > 0 || GET(S.gq_len) > 0;
+        if (!others || !slice_over(w)) return g;
+        /* The queues get a turn; `g` goes to the back. */
+        if (ring_len(w) > 0) {
+            runq_put(w, g);
+        } else {
+            pthread_mutex_lock(&S.lock);
+            gq_push(g);
+            pthread_mutex_unlock(&S.lock);
+        }
+    }
+    g = runq_get(w);
+    if (g == 0) g = gq_take_locked(w);
+    if (g != 0) new_slice(w);
+    return g;
+}
+
+/* Steals from another worker, starting at a random one. */
+static entry steal_any(worker *w) {
+    uint64_t n = n_workers();
+    uint64_t x = w->rand;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    w->rand = x;
+    for (uint64_t i = 0; i < n; i++) {
+        worker *v = all_workers[(x + i) % n];
+        if (v == w) continue;
+        entry g = runq_steal(w, v);
+        if (g != 0) return g;
+    }
+    return 0;
+}
+
+/* Looks for work for up to SPIN_NS: in other workers' rings and the
+ * global queue. Stops early for a timer that is due. */
+static entry spin(worker *w) {
     int64_t until = now_ns() + SPIN_NS;
     for (;;) {
-        for (int i = 0; i < 64; i++) {
-            if (ferro_atomic_load_relaxed(&S.runq_len) != 0) return;
-            cpu_relax();
-        }
+        entry g = steal_any(w);
+        if (g == 0) g = gq_take_locked(w);
+        if (g != 0) return g;
+        if (GET(S.nshare_wait) > 0 || GET(ending) != 0) return 0;
         int64_t now = now_ns();
-        if (now >= until || now >= (int64_t)ferro_atomic_load_relaxed(&T.next)) return;
+        if (now >= until || now >= (int64_t)GET(T.next)) return 0;
+        for (int i = 0; i < 32; i++) cpu_relax();
     }
 }
 
-static _Noreturn void worker_loop(worker *w) {
-    bool spun = false;
-    pthread_mutex_lock(&S.lock);
+static void stop_spinning(worker *w) {
+    w->spinning = false;
+    add_seq(&S.nspinning, (uint64_t)-1);
+}
+
+/* A goroutine for `w` to run, or 0 when it should give up its share. */
+static entry find_work(worker *w) {
     for (;;) {
-        if (ferro_atomic_load_relaxed(&ending) != 0) {
-            for (;;) pthread_cond_wait(&S.work, &S.lock);
+        if (GET(ending) != 0) return 0;
+        int64_t next = (int64_t)GET(T.next);
+        if (next != NEVER && now_ns() >= next) fire_timers();
+        /* A goroutine back from a blocking call gets the next free share. */
+        if (GET(S.nshare_wait) > 0) return 0;
+        entry g = local_work(w);
+        if (g != 0) return g;
+        /* Up to half the workers that hold a share spin, as in Go. */
+        if (!w->spinning) {
+            uint64_t active = (uint64_t)S.nprocs - GET(S.nfree);
+            if (2 * GET(S.nspinning) >= active) return 0;
+            w->spinning = true;
+            add_seq(&S.nspinning, 1);
         }
-        int64_t next = (int64_t)ferro_atomic_load_relaxed(&T.next);
+        g = spin(w);
+        if (g != 0) return g;
+        stop_spinning(w);
+        /* Work queued while this worker counted as spinning woke nobody. */
+        if (GET(S.gq_len) == 0 && !rings_busy()) return 0;
+    }
+}
+
+/* Sleeps until the worker is handed a share, or takes a free one for work
+ * it sees. Needs S.lock; the worker holds no share. Fires timers that are
+ * due, and watches the `runnext`s while there are any. */
+static void idle_wait(worker *w) {
+    for (;;) {
+        if (deadlocked()) {
+            pthread_mutex_unlock(&S.lock);
+            report_deadlock();
+        }
+        if (GET(ending) != 0) {
+            for (;;) pthread_cond_wait(&w->cond, &S.lock);
+        }
+        int64_t deadline = (int64_t)GET(T.next);
+        bool watching = false;
+        if (w->watch || (S.watcher == 0 && any_runnext())) {
+            w->watch = false;
+            SET(S.watcher, 1);
+            watching = true;
+            int64_t t = now_ns() + WATCH_NS;
+            if (t < deadline) deadline = t;
+        }
+        idle_push(w);
+        wait_until(&w->cond, deadline);
+        if (w->idle) idle_remove(w);
+        if (watching) {
+            SET(S.watcher, 0);
+            steal_stale();
+        }
+        if (w->handed) {
+            w->handed = false;
+            break;
+        }
+        int64_t next = (int64_t)GET(T.next);
         if (next != NEVER && now_ns() >= next) {
             S.nfiring++;
             pthread_mutex_unlock(&S.lock);
             fire_timers();
             pthread_mutex_lock(&S.lock);
             S.nfiring--;
+        }
+        if (S.nfree > 0 && S.nshare_wait == 0 && (S.gq_len > 0 || rings_busy())) {
+            SET(S.nfree, S.nfree - 1);
+            break;
+        }
+    }
+    /* Poked to watch, but leaves with a share. */
+    if (w->watch) {
+        w->watch = false;
+        SET(S.watcher, 0);
+    }
+}
+
+/* Gives up the share of `w` and sleeps until it has one again. */
+static void go_idle(worker *w) {
+    pthread_mutex_lock(&S.lock);
+    if (S.gq_len > 0 && S.nshare_wait == 0 && GET(ending) == 0) {
+        pthread_mutex_unlock(&S.lock);
+        return;
+    }
+    flush_local(w);
+    SET(S.nfree, S.nfree + 1);
+    if (S.nshare_wait > 0) pthread_cond_signal(&S.share);
+    idle_wait(w);
+    pthread_mutex_unlock(&S.lock);
+}
+
+/* The loop of a worker, which holds a share. */
+static ferro_g *g_start_task(ferro_task *t);
+
+static _Noreturn void worker_loop(worker *w) {
+    for (;;) {
+        entry e = find_work(w);
+        if (e == 0) {
+            if (w->spinning) stop_spinning(w);
+            go_idle(w);
             continue;
         }
-        ferro_g *g = NULL;
-        /* A goroutine back from a blocking call gets the next free share. */
-        if (S.nshare_wait == 0 && S.nrunning < S.nprocs) {
-            if (w->runnext != NULL) {
-                g = w->runnext;
-                w->runnext = NULL;
-                S.nrunnext--;
-                w->inherited++;
-                if (S.runq_head != NULL && slice_over(w)) {
-                    runq_push(g);
-                    g = NULL;
-                }
-            }
-            if (g == NULL) {
-                g = runq_pop();
-                if (g != NULL) {
-                    w->slice_start = 0;
-                    w->inherited = 0;
-                }
-            }
-        }
-        if (g != NULL) {
-            spun = false;
-            S.nrunning++;
+        if (w->spinning) {
+            stop_spinning(w);
             /* Pass the wake-up on while there is more to do. */
-            bool wake = S.runq_head != NULL && S.nrunning < S.nprocs && want_worker();
-            pthread_mutex_unlock(&S.lock);
-            wake_worker(wake);
-            run_g(w, g);
-            pthread_mutex_lock(&S.lock);
-            S.nrunning--;
-            if (S.nshare_wait > 0) pthread_cond_signal(&S.share);
-            continue;
+            if (ring_len(w) > 0 || GET(S.gq_len) > 0) wakep();
         }
-        if (deadlocked()) {
-            pthread_mutex_unlock(&S.lock);
-            report_deadlock();
-        }
-        /* Up to half the workers spin before they sleep, as in Go. */
-        if (!spun && 2 * S.nspinning < S.nprocs && S.nshare_wait == 0 &&
-            S.nrunning < S.nprocs) {
-            spun = true;
-            S.nspinning++;
-            pthread_mutex_unlock(&S.lock);
-            spin_for_work();
-            pthread_mutex_lock(&S.lock);
-            S.nspinning--;
-            continue;
-        }
-        spun = false;
-        int64_t deadline = next;
-        bool watching = false;
-        if (S.nrunnext > 0 && !S.watcher) {
-            S.watcher = watching = true;
-            int64_t t = now_ns() + WATCH_NS;
-            if (t < deadline) deadline = t;
-        }
-        S.nidle++;
-        wait_until(&S.work, deadline);
-        S.nidle--;
-        if (S.nwaking > 0) S.nwaking--;
-        if (watching) {
-            S.watcher = false;
-            steal_stale();
+        if (e & UNSTARTED) {
+            run_g(w, g_start_task((ferro_task *)(uintptr_t)(e & ~(entry)UNSTARTED)));
+        } else {
+            run_g(w, (ferro_g *)(uintptr_t)e);
         }
     }
 }
@@ -825,9 +1176,17 @@ static void worker_init_sanitizers(worker *w) {
 static worker *worker_new(void) {
     worker *w = calloc(1, sizeof *w);
     if (w == NULL) fatal("out of memory");
+    pthread_condattr_t a;
+    pthread_condattr_init(&a);
+    pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+    pthread_cond_init(&w->cond, &a);
+    pthread_condattr_destroy(&a);
     pthread_mutex_lock(&S.lock);
-    w->next = S.workers;
-    S.workers = w;
+    uint64_t n = S.nworkers;
+    if (n == MAX_WORKERS) fatal("too many threads");
+    w->rand = (n + 1) * 0x9E3779B97F4A7C15u;
+    all_workers[n] = w;
+    SET(S.nworkers, n + 1);
     pthread_mutex_unlock(&S.lock);
     return w;
 }
@@ -838,7 +1197,7 @@ static void *worker_thread(void *arg) {
     worker_loop(w);
 }
 
-/* Starts one more worker. */
+/* Starts one more worker, with a share that the caller took for it. */
 static void start_thread(void) {
     /* Before the thread exists, so it sees the flag. */
     ferro_atomic_store_release(&ferro_threads_started_flag, 1);
@@ -867,10 +1226,8 @@ static int threads_from_env(void) {
 
 /* ----- goroutines --------------------------------------------------------- */
 
-/* A goroutine on a fresh stack, not yet queued. */
-static ferro_g *g_new(const char *loc) {
-    char *slot = slot_alloc();
-    if (slot == NULL) ferro_panic("out of memory for stacks", loc);
+/* A goroutine on the stack slot `slot`, not yet queued. */
+static ferro_g *g_new(char *slot) {
     ferro_g *g = (ferro_g *)(void *)(slot + FERRO_STACK_SIZE - RECORD_SIZE);
     memset(g, 0, sizeof *g);
 #if FERRO_TSAN
@@ -888,17 +1245,12 @@ static void g_free(ferro_g *g) {
     slot_free(g_slot(g), g->deep);
 }
 
-/* Gives `g` its number and queues it. */
-static void g_start(ferro_g *g, bool is_main) {
-    g->id = is_main ? 0 : (int64_t)ferro_atomic_add_relaxed(&next_id, 1);
-    g->rand = ((uint64_t)g->id + 1) * 0x9E3779B97F4A7C15u ^ (uint64_t)(uintptr_t)g;
+/* Gives `g` its number. */
+static void g_number(ferro_g *g, int64_t id) {
+    g->id = id;
+    g->rand = ((uint64_t)id + 1) * 0x9E3779B97F4A7C15u ^ (uint64_t)(uintptr_t)g;
     if (g->rand == 0) g->rand = 1;
     g->live = true;
-    pthread_mutex_lock(&S.lock);
-    runq_push(g);
-    bool wake = want_worker();
-    pthread_mutex_unlock(&S.lock);
-    wake_worker(wake);
 }
 
 static uint64_t next_rand(ferro_g *g) {
@@ -924,6 +1276,10 @@ struct ferro_task {
     ferro_g *joiner;
     void (*drop)(void *);
     size_t size;
+    /* What the goroutine needs to start; see `entry`. */
+    void (*fn)(void *arg, void *result);
+    void *arg;
+    int64_t id;
 };
 
 /* The result follows the task, aligned to 16. */
@@ -954,20 +1310,32 @@ ferro_task *ferro_go(void (*fn)(void *arg, void *result), void *arg, size_t resu
     t->refs = 2;
     t->drop = drop_result;
     t->size = result_size;
-    ferro_g *g = g_new(loc);
-    g->fn = fn;
-    g->arg = arg;
-    g->task = t;
+    if (!slot_reserve()) ferro_panic("out of memory for stacks", loc);
+    t->fn = fn;
+    t->arg = arg;
+    t->id = (int64_t)ferro_atomic_add_relaxed(&next_id, 1);
     pthread_mutex_lock(&S.lock);
     bool start = !workers_started;
     workers_started = true;
+    if (start) SET(S.nfree, S.nfree - (uint64_t)(S.nprocs - 1));
     pthread_mutex_unlock(&S.lock);
     if (start) {
         ferro_atomic_store_release(&ferro_threads_started_flag, 1);
         for (int i = 1; i < S.nprocs; i++) start_thread();
     }
-    g_start(g, false);
+    runq_put(cur_g()->worker, (entry)(uintptr_t)t | UNSTARTED);
+    wakep();
     return t;
+}
+
+/* Lays out the goroutine of `t` on its slot, on the worker that runs it. */
+static ferro_g *g_start_task(ferro_task *t) {
+    ferro_g *g = g_new(slot_take());
+    g->fn = t->fn;
+    g->arg = t->arg;
+    g->task = t;
+    g_number(g, t->id);
+    return g;
 }
 
 void ferro_task_join(ferro_task *t, void *out, const char *what, const char *loc) {
@@ -1461,10 +1829,7 @@ ferro_chan *ferro_after_ms(int64_t ms) {
     spin_lock(&T.lock);
     timer_add(deadline_after(ms), NULL, c);
     spin_unlock(&T.lock);
-    pthread_mutex_lock(&S.lock);
-    bool wake = want_worker();
-    pthread_mutex_unlock(&S.lock);
-    wake_worker(wake);
+    poke(false);
     return c;
 }
 
@@ -1472,43 +1837,47 @@ ferro_chan *ferro_after_ms(int64_t ms) {
 
 void ferro_block_enter(void) {
     worker *w = cur_g()->worker;
+    worker *x = NULL;
+    bool start = false;
     pthread_mutex_lock(&S.lock);
-    S.nrunning--;
     S.nblocking++;
     w->blocking = true;
-    if (w->runnext != NULL) {
-        runq_push(w->runnext);
-        w->runnext = NULL;
-        S.nrunnext--;
+    flush_local(w);
+    SET(S.nfree, S.nfree + 1);
+    /* Some thread must take this one's share: a goroutine back from a
+     * blocking call, or an idle worker if there is work, or else a new
+     * thread. Before the first goroutine, nothing else can run, unless a
+     * timer is due to send. */
+    if (S.nshare_wait > 0) {
+        pthread_cond_signal(&S.share);
+    } else if (S.nidle > 0) {
+        if (S.gq_len > 0) x = idle_pop();
+    } else if (workers_started || S.gq_len > 0 || timers_pending()) {
+        start = true;
     }
-    if (S.nshare_wait > 0) pthread_cond_signal(&S.share);
-    /* Some thread must take this one's share. Before the first goroutine,
-     * nothing else can run, unless a timer is due to send. */
-    bool need = false, wake = false;
-    if (S.nidle > 0) {
-        wake = want_worker();
-    } else {
-        need = workers_started || S.runq_head != NULL || timers_pending();
+    if (x != NULL || start) SET(S.nfree, S.nfree - 1);
+    if (x != NULL) {
+        x->handed = true;
+        pthread_cond_signal(&x->cond);
     }
     pthread_mutex_unlock(&S.lock);
-    wake_worker(wake);
-    if (need) start_thread();
+    if (start) start_thread();
 }
 
 void ferro_block_exit(void) {
     worker *w = cur_g()->worker;
     pthread_mutex_lock(&S.lock);
-    while (S.nrunning >= S.nprocs) {
-        S.nshare_wait++;
+    while (S.nfree == 0) {
+        SET(S.nshare_wait, S.nshare_wait + 1);
         pthread_cond_wait(&S.share, &S.lock);
-        S.nshare_wait--;
+        SET(S.nshare_wait, S.nshare_wait - 1);
     }
+    SET(S.nfree, S.nfree - 1);
     S.nblocking--;
-    S.nrunning++;
     w->blocking = false;
-    bool wake = S.runq_head != NULL && S.nrunning < S.nprocs && want_worker();
+    bool more = S.gq_len > 0;
     pthread_mutex_unlock(&S.lock);
-    wake_worker(wake);
+    if (more) wakep();
 }
 
 /* ----- ending ------------------------------------------------------------- */
@@ -1612,14 +1981,16 @@ int ferro_sched_main(void (*main_fn)(void)) {
     pthread_condattr_t a;
     pthread_condattr_init(&a);
     pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
-    pthread_cond_init(&S.work, &a);
     pthread_cond_init(&S.share, &a);
     pthread_condattr_destroy(&a);
     S.nprocs = threads_from_env();
+    S.nfree = (uint64_t)S.nprocs - 1; /* this thread holds one */
     S.main_fn = main_fn;
     worker *w = worker_new();
     worker_init_sanitizers(w);
-    ferro_g *g = g_new("<runtime>");
-    g_start(g, true);
+    if (!slot_reserve()) fatal("out of memory for stacks");
+    ferro_g *g = g_new(slot_take());
+    g_number(g, 0);
+    runq_put(w, g_entry_of(g));
     worker_loop(w);
 }
