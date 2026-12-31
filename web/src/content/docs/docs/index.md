@@ -59,7 +59,8 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 23. [Packages](23-packages.md): `ferro.mod`, `import`, `pub`, what is private, impls across packages, `ferro check --all`
 24. [Testing](24-testing.md): test files, `test_` functions, `ferro test`, what it prints
 25. [Goroutines and tasks](25-goroutines.md): `go`, `Task[T]` and `join`, what a goroutine may be given, sharing through `Rc`, `std.time`, panics, `FERRO_THREADS`
-26. [Channels](26-channels.md): `chan[T](capacity)`, `Sender[T]` and `Receiver[T]`, `send` and `recv`, closing by dropping the senders, what is left in a channel, the deadlock report
+26. [Channels](26-channels.md): `chan[T](capacity)`, `Sender[T]` and `Receiver[T]`, `send` and `recv`, closing by dropping the senders, what is left in a channel, the deadlock report, `select` and timeouts
+27. [Sharing with Mutex](27-mutex.md): `Mutex[T]`, `lock` with a function, waiting, locking twice, deadlocks, what runs while a mutex is held
 
 ## Status
 

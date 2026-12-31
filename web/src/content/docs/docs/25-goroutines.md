@@ -94,15 +94,16 @@ for i in 0..4 {
 }
 ```
 
-An `Rc` can be shared between goroutines. Its count changes safely from several threads, and the value inside can't be changed while it is shared. These rules together mean that two goroutines never change the same value at the same time.
+An `Rc` can be shared between goroutines. Its count changes safely from several threads, and the value inside can't be changed while it is shared. These rules together mean that two goroutines never change the same value at the same time. To change a shared value, put it in a [`Mutex`](27-mutex.md): `Rc[Mutex[T]]`.
 
 ## Time
 
-`std.time` has two functions:
+`std.time` has three functions:
 
 | Function | Meaning |
 |---|---|
 | `std.time.sleep_ms(n)` | Waits `n` milliseconds. Other goroutines run in the meantime |
+| `std.time.after_ms(n)` | A `Receiver[()]` that gets one `()` after `n` milliseconds. With [`select`](26-channels.md#timeouts), it makes a timeout |
 | `std.time.now_ms()` | Milliseconds on a clock that only goes forward, as an `int`. Use the difference of two readings |
 
 ## How a program ends
@@ -125,6 +126,6 @@ Each goroutine has a stack of 8 MiB, as `main` has, and uses memory only for the
 
 The environment variable `FERRO_THREADS` sets how many threads run goroutines. The default is the number of cores. Under `ferro test` it is 2, because tests already run one per core.
 
-A goroutine runs until it waits: for a task, for `sleep_ms` or for input. One that computes for a long time keeps its thread, and the other threads run the rest. `read_line` and `read_file` wait without stopping other goroutines.
+A goroutine runs until it waits: for a task, a channel, a [mutex](27-mutex.md), for `sleep_ms` or for input. One that computes for a long time keeps its thread, and the other threads run the rest. `read_line` and `read_file` wait without stopping other goroutines.
 
-A program that never says `go` and never uses `std.time` is built without any of this, as before.
+A program that never says `go`, and uses no channel, mutex or `std.time`, is built without any of this, as before.
