@@ -66,3 +66,29 @@ fn test_each_and_into_entries_visit_all() {
     assert_eq(entries.len(), 100)
     assert_eq(entries[99], (100, 200))
 }
+
+fn test_merge_combines_the_values_of_shared_keys() {
+    var a: Map[String, int] = Map.new()
+    var b: Map[String, int] = Map.new()
+    a.insert("tea", 2);
+    a.insert("milk", 1);
+    b.insert("tea", 3);
+    b.insert("sugar", 5);
+    a.merge(b, fn(total, more) { *total += more })
+    assert_eq(a.len(), 3)
+    assert_eq(a.get(&"tea"), Some(5))
+    assert_eq(a.get(&"milk"), Some(1))
+    assert_eq(a.get(&"sugar"), Some(5))
+}
+
+fn test_merge_into_an_empty_map_grows_it() {
+    var a: Map[int, int] = Map.new()
+    var b: Map[int, int] = Map.new()
+    for n in 0..1000 {
+        b.insert(n, n);
+    }
+    a.merge(b, fn(_, _) { panic("no key is in both") })
+    assert_eq(a.len(), 1000)
+    assert(a.buckets.len() >= 1000)
+    assert_eq(a.get(&999), Some(999))
+}

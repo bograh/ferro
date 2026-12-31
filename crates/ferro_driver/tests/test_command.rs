@@ -515,8 +515,8 @@ fn an_interrupt_leaves_nothing_behind() {
 #[test]
 fn the_wordcount_example() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/wordcount");
-    let root = "ok    wordcount           2 tests\nok    wordcount.hashmap   6 tests\n";
+    let root = "ok    wordcount           2 tests\nok    wordcount.hashmap   8 tests\n";
     expect(&ferro_test(&dir, &[]), 0, root, "");
-    let package = "ok    wordcount.hashmap   6 tests\n";
+    let package = "ok    wordcount.hashmap   8 tests\n";
     expect(&ferro_test(&dir, &["hashmap"]), 0, package, "");
 }

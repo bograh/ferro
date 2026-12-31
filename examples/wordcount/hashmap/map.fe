@@ -130,6 +130,22 @@ impl[K: Hash + Eq, V] Map[K, V] {
         }
     }
 
+    // Moves every entry of `other` into this map. A key that is in both
+    // keeps its place here, and `f` gets its value here and the one from
+    // `other`, to combine them.
+    pub fn merge(&mut self, other: Self, f: &mut fn(&mut V, V)) {
+        var Map { buckets, .. } = other
+        while let Some(bucket) = buckets.pop() {
+            var bucket = bucket
+            while let Some(Entry { hash, key, value }) = bucket.pop() {
+                match self.find(hash, &key) {
+                    Some((b, i)) => f(&mut self.buckets[b][i].value, value)
+                    None => self.add(hash, key, value)
+                }
+            }
+        }
+    }
+
     // Moves all keys and values out, in no particular order either.
     pub fn into_entries(self) -> Vec[(K, V)] {
         var Map { buckets, .. } = self
