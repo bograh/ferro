@@ -253,6 +253,15 @@ impl Checker<'_> {
 
     // ----- items ---------------------------------------------------------
 
+    /// Resolves the result type of a function, a function type or a
+    /// closure, where `!` is allowed: such a function never returns.
+    pub(crate) fn resolve_result_type(&mut self, t: &TypeExpr) -> Ty {
+        match t.kind {
+            TypeExprKind::Never => Ty::NEVER,
+            _ => self.resolve_type(t),
+        }
+    }
+
     /// Resolves a type written in the source. Unknown names report E0204.
     pub(crate) fn resolve_type(&mut self, t: &TypeExpr) -> Ty {
         match &t.kind {
@@ -276,13 +285,26 @@ impl Checker<'_> {
                 }
                 self.t.tcx.intern(TyKind::Ref(*mutable, inner))
             }
+            TypeExprKind::Never => {
+                self.err(
+                    Diagnostic::error("E0204", "`!` is only allowed as a result type")
+                        .primary(t.span, "not a result type")
+                        .hint(
+                            "`-> !` says that a function never returns; no value has the type `!`",
+                        ),
+                );
+                Ty::ERROR
+            }
             TypeExprKind::Fn {
                 mutable,
                 params,
                 ret,
             } => {
                 let mut sig: Vec<Ty> = params.iter().map(|p| self.resolve_type(p)).collect();
-                sig.push(ret.as_ref().map_or(Ty::UNIT, |t| self.resolve_type(t)));
+                sig.push(
+                    ret.as_ref()
+                        .map_or(Ty::UNIT, |t| self.resolve_result_type(t)),
+                );
                 if sig.contains(&Ty::ERROR) {
                     return Ty::ERROR;
                 }
@@ -1064,6 +1086,13 @@ impl Checker<'_> {
             self.ty_name(found)
         );
         let d = Diagnostic::error("E0202", "mismatched types").primary(span, msg);
+        let hint = hint.or_else(|| {
+            (expected == Ty::NEVER).then(|| {
+                "a function that returns `!` must never come back: end it with `panic(..)`, \
+                 `std.process.exit(..)`, a call of another such function, or a `loop` without `break`"
+                    .to_string()
+            })
+        });
         self.err(match hint {
             Some(hint) => d.hint(hint),
             None => d,

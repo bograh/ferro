@@ -75,6 +75,8 @@ pub(super) struct NewClosure {
     /// The environment, if it captures anything. Its body takes it as its
     /// first argument.
     pub(super) env: Option<Place>,
+    /// Whether its result type is `!`.
+    pub(super) never: bool,
 }
 
 /// A function that is an argument of a method that calls it at most once.
@@ -105,21 +107,22 @@ impl FnLowerer<'_> {
         mut args: Vec<Operand>,
         span: Span,
     ) {
-        let callee = match f {
+        match f {
             CalledOnce::Closure(c) => {
                 args.splice(0..0, c.env.map(Operand::Move));
-                Callee::Fn(c.func, c.args)
+                self.emit_call_to(dest, Callee::Fn(c.func, c.args), args, span, c.never);
             }
-            CalledOnce::Value(place) => Callee::Value(place),
-        };
-        self.emit_call(dest, callee, args, span);
+            CalledOnce::Value(place) => self.emit_call(dest, Callee::Value(place), args, span),
+        }
     }
 
     /// The value of the closure `e`, written into `dest`.
     pub(super) fn lower_closure(&mut self, dest: &Place, e: ExprId, span: Span) {
         let info = &self.t.closures[&e];
         let (ty, mutable, mode) = (self.t.ty(e), info.mutable, info.mode);
-        let NewClosure { func, args, env } = self.closure_env(e);
+        let NewClosure {
+            func, args, env, ..
+        } = self.closure_env(e);
         let Some(env) = env else {
             self.assign(dest, Rvalue::FnValue { func, args, ty }, span);
             return;
@@ -150,6 +153,10 @@ impl FnLowerer<'_> {
     /// or borrows its captures. A method that calls a closure at most once
     /// calls its body with it as `Callee::Fn`.
     pub(super) fn closure_env(&mut self, e: ExprId) -> NewClosure {
+        let never = self
+            .tcx
+            .fn_ty(self.t.ty(e))
+            .is_some_and(|f| f.ret == Ty::NEVER);
         let info = &self.t.closures[&e];
         let func = self.closures.index(e, self.id);
         let generics = &self.t.fn_info(self.id).generics;
@@ -159,6 +166,7 @@ impl FnLowerer<'_> {
                 func,
                 args,
                 env: None,
+                never,
             };
         }
         let ops = info.captures.iter().map(|&c| self.capture(c)).collect();
@@ -170,6 +178,7 @@ impl FnLowerer<'_> {
             func,
             args,
             env: Some(env),
+            never,
         }
     }
 

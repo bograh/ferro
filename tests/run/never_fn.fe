@@ -1,0 +1,75 @@
+// Functions that return `!`: a call fits any type, and ends the path for
+// the move and initialization checks, as `panic` does.
+
+fn fail(msg: &String) -> ! {
+    panic("failed: {}", msg)
+}
+
+// Never returns, without a panic.
+fn spin() -> ! {
+    loop {}
+}
+
+fn pick(n: int) -> int {
+    if n > 0 { n } else { fail(&"negative") }
+}
+
+// A function of a trait can never return too.
+trait Stop {
+    fn stop(&self) -> !
+}
+
+type Loud struct {}
+
+impl Stop for Loud {
+    fn stop(&self) -> ! {
+        fail(&"loud")
+    }
+}
+
+fn halt[T: Stop](t: &T, n: int) -> int {
+    if n < 10 { n } else { t.stop() }
+}
+
+fn main() {
+    println("{}", pick(3))
+
+    // A function value of type `fn(..) -> !`.
+    let f: fn(&String) -> ! = fail
+    let s: String = if pick(1) == 1 { "ok" } else { f(&"no") }
+    println("{}", s)
+
+    let v = match pick(2) {
+        2 => 20,
+        _ => fail(&"x"),
+    }
+    println("{}", v)
+
+    // `t` is moved only on a path that never comes back.
+    let t: String = "kept"
+    if pick(2) == 5 {
+        let u = t
+        println("{}", u)
+        fail(&"moved")
+    }
+    println("{}", t)
+
+    // `spin()` fits an `int`.
+    let n = if pick(4) == 4 { 4 } else { spin() }
+    println("{}", n)
+
+    let g = fn(x: int) -> ! { fail(&format("{}", x)) }
+    if pick(1) == 2 { g(1) }
+    println("{}", halt(&Loud {}, 5))
+    halt(&Loud {}, 50)
+}
+
+// expect:
+// 3
+// ok
+// 20
+// kept
+// 4
+// 5
+// expect-exit: 101
+// expect-stderr: panic at never_fn.fe:5:5: failed: loud

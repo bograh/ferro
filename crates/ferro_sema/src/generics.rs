@@ -27,7 +27,8 @@ pub(crate) fn impl_type(imp: &ImplDecl) -> (Path, &[TypeExpr]) {
         | TypeExprKind::Tuple(_)
         | TypeExprKind::Ref(..)
         | TypeExprKind::Fn { .. }
-        | TypeExprKind::Dyn(_) => {
+        | TypeExprKind::Dyn(_)
+        | TypeExprKind::Never => {
             unreachable!("the parser only allows named types")
         }
     }

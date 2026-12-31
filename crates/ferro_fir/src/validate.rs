@@ -859,7 +859,11 @@ impl Validator<'_> {
 
     /// The destination of a call that returns a `ret`.
     fn expect_dest(&self, dest_ty: Ty, ret: Ty) -> Result<(), String> {
-        if dest_ty == Ty::NEVER || dest_ty == ret || self.m.tcx.same_fn(ret, dest_ty) {
+        if dest_ty == Ty::NEVER
+            || ret == Ty::NEVER
+            || dest_ty == ret
+            || self.m.tcx.same_fn(ret, dest_ty)
+        {
             Ok(())
         } else {
             self.expect_ty("call destination", dest_ty, ret)
@@ -1135,11 +1139,18 @@ impl Validator<'_> {
                             let param_ty = self.subst(g.locals[k + 1].ty, g, type_args);
                             self.expect_ty(&what, self.operand_ty(a)?, param_ty)?;
                         }
-                        if target.is_none() {
-                            return Err(format!("call to `{}` has no return block", g.name));
-                        }
                         let ret_ty = self.subst(g.ret_ty, g, type_args);
-                        self.expect_dest(dest_ty, ret_ty)
+                        // A function that returns `!` ends the path.
+                        match (target, ret_ty == Ty::NEVER) {
+                            (None, false) => {
+                                Err(format!("call to `{}` has no return block", g.name))
+                            }
+                            (Some(_), true) => Err(format!(
+                                "call to `{}`, which never returns, has a return block",
+                                g.name
+                            )),
+                            _ => self.expect_dest(dest_ty, ret_ty),
+                        }
                     }
                     Callee::Dyn(t, n) => {
                         let name = format!("`dyn {}` method {n}", self.m.tcx.trait_def(*t).name);
@@ -1164,8 +1175,19 @@ impl Validator<'_> {
                         self.expect_dest(dest_ty, sig.ret)
                     }
                     Callee::Value(place) => {
-                        if target.is_none() {
-                            return Err("call of a function value has no return block".into());
+                        let never = self
+                            .m
+                            .tcx
+                            .fn_ty(self.place_ty(place)?)
+                            .is_some_and(|f| f.ret == Ty::NEVER);
+                        match (target, never) {
+                            (None, false) => {
+                                return Err("call of a function value has no return block".into());
+                            }
+                            (Some(_), true) => {
+                                return Err("call of a function value that never returns has a return block".into());
+                            }
+                            _ => {}
                         }
                         self.value_call(place, args, dest_ty)
                     }

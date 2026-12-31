@@ -270,6 +270,9 @@ pub enum TypeExprKind {
     },
     /// `dyn Trait`
     Dyn(Path),
+    /// `!`: the result of a function that never returns. It is allowed
+    /// only as a result type; the type checker reports it elsewhere.
+    Never,
 }
 
 #[derive(Debug)]

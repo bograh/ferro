@@ -455,6 +455,15 @@ impl FnGen<'_> {
 
     /// The C lvalue for a place, e.g. `_3.f1.f0`. An element of a vector
     /// is reached through its checked `_at` function.
+    /// `dest = ` before a call, or nothing for a call that never returns
+    /// (`target` is `None`): its result, `!`, fits any destination.
+    fn call_dest(&self, dest: &Place, target: &Option<BlockId>) -> String {
+        match target {
+            Some(_) => format!("{} = ", self.place(dest)),
+            None => String::new(),
+        }
+    }
+
     fn place(&self, p: &Place) -> String {
         let mut out = format!("_{}", p.local.0);
         let mut ty = self.f.local_ty(p.local);
@@ -1144,8 +1153,8 @@ impl FnGen<'_> {
                         let args: Vec<String> = args.iter().map(|a| self.operand(a)).collect();
                         let _ = writeln!(
                             self.out,
-                            "    {} = {}({});",
-                            self.place(dest),
+                            "    {}{}({});",
+                            self.call_dest(dest, target),
                             self.m.fns[*i].symbol,
                             args.join(", ")
                         );
@@ -1168,8 +1177,8 @@ impl FnGen<'_> {
                         c_args.extend(args.iter().map(|a| self.operand(a)));
                         let _ = writeln!(
                             self.out,
-                            "    {} = {f}.call({});",
-                            self.place(dest),
+                            "    {}{f}.call({});",
+                            self.call_dest(dest, target),
                             c_args.join(", ")
                         );
                     }

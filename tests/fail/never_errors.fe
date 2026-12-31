@@ -1,0 +1,35 @@
+// `!` only as a result type, and a body that could come back.
+
+fn ends() -> ! {
+    println("x") // error: E0202 @ 4
+}
+
+fn returns() -> ! {
+    return // error: E0202 @ 8
+}
+
+fn value() -> ! { 1 } // error: E0202 @ 11
+
+fn param(x: !) {} // error: E0204 @ 13
+
+type S struct {
+    f: ! // error: E0204 @ 16
+}
+
+fn in_vec() -> Vec[!] { vec[] } // error: E0204 @ 19
+
+fn in_tuple() -> (int, !) { panic("x") } // error: E0204 @ 21
+
+fn breaks() -> ! {
+    loop { // error: E0202 @ 24
+        break
+    }
+}
+
+fn arg(f: fn(!)) {} // error: E0204 @ 29
+
+fn main() {
+    let x: ! = panic("x") // error: E0204 @ 32
+    let h = fn() -> ! { } // error: E0202 @ 33
+    let n: int = ends()
+}

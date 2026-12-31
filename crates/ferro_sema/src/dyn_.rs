@@ -149,7 +149,7 @@ impl Checker<'_> {
     fn mentions_self(&self, t: &TypeExpr) -> bool {
         match &t.kind {
             TypeExprKind::Named(path) => self.name(path.name.sym) == "Self",
-            TypeExprKind::Unit | TypeExprKind::Dyn(_) => false,
+            TypeExprKind::Unit | TypeExprKind::Dyn(_) | TypeExprKind::Never => false,
             TypeExprKind::Tuple(ts) | TypeExprKind::Generic(_, ts) => {
                 ts.iter().any(|t| self.mentions_self(t))
             }
