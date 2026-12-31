@@ -1,0 +1,23 @@
+// `main` waits on a channel that is empty while its sender is alive: no
+// goroutine can ever send, so the program stops and says where it waits.
+type Inbox struct {
+    rx: Receiver[String]
+}
+
+fn main() {
+    let (tx, rx) = chan[String](1)
+    tx.send("hello")
+    let inbox = Inbox { rx: rx }
+    println("{:?}", inbox.rx.recv())
+    println("waiting")
+    let next = inbox.rx.recv()
+    println("{:?} {:?}", next, tx)
+}
+
+// sanitize: thread
+// expect:
+// Some("hello")
+// waiting
+// expect-exit: 101
+// expect-stderr: deadlock: every goroutine is waiting
+// expect-stderr:   goroutine 0 (main)  inbox.rx.recv() at chan_deadlock.fe:13:16

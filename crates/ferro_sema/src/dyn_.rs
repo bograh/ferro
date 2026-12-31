@@ -175,6 +175,7 @@ impl Checker<'_> {
                 what.trim_start_matches('`').trim_end_matches(".new`"),
             ),
             "`Rc.try_unwrap`" => "its methods can be called where it is".to_string(),
+            "`chan`" => format!("send a `Box[{name}]` instead"),
             METHOD_VALUE => {
                 format!("call the method in a closure or a function that takes a `&{name}`")
             }

@@ -879,6 +879,71 @@ impl Validator<'_> {
         self.expect_dest(dest_ty, f.ret)
     }
 
+    /// `chan[T](capacity)`, `tx.send(v)` or `rx.recv()`: its arguments,
+    /// and a destination for what it returns.
+    fn chan_call(&self, callee: &Callee, args: &[Operand], dest_ty: Ty) -> Result<(), String> {
+        let tcx = &self.m.tcx;
+        let tys = args
+            .iter()
+            .map(|a| self.operand_ty(a))
+            .collect::<Result<Vec<Ty>, String>>()?;
+        // The end and the values of the handle that `ty` borrows.
+        let handle = |ty: Ty| match tcx.pointee(ty) {
+            Some((h, false)) => tcx.chan_of(h),
+            _ => None,
+        };
+        let (name, args_ok, dest_ok) = match (callee, tys.as_slice()) {
+            (Callee::ChanNew, &[cap]) => {
+                let ends = match tcx.kind(dest_ty) {
+                    TyKind::Tuple(elems) => match elems[..] {
+                        [tx, rx] => tcx.chan_of(tx).zip(tcx.chan_of(rx)),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let dest_ok = matches!(
+                    ends,
+                    Some(((ChanEnd::Sender, a), (ChanEnd::Receiver, b))) if a == b
+                );
+                ("chan", cap == Ty::I64, dest_ok)
+            }
+            (Callee::Chan(ChanMethod::Send, _), &[h, v]) => match handle(h) {
+                Some((ChanEnd::Sender, t)) => (
+                    "Sender.send",
+                    v == t,
+                    tcx.builtin_enum_of(dest_ty) == Some(BuiltinEnum::Result)
+                        && tcx.builtin_payload(dest_ty, BuiltinEnum::OK) == Some(Ty::UNIT)
+                        && tcx.builtin_payload(dest_ty, BuiltinEnum::ERR) == Some(t),
+                ),
+                _ => ("Sender.send", false, true),
+            },
+            (Callee::Chan(ChanMethod::Recv, _), &[h]) => match handle(h) {
+                Some((ChanEnd::Receiver, t)) => (
+                    "Receiver.recv",
+                    true,
+                    tcx.builtin_enum_of(dest_ty) == Some(BuiltinEnum::Option)
+                        && tcx.builtin_payload(dest_ty, BuiltinEnum::SOME) == Some(t),
+                ),
+                _ => ("Receiver.recv", false, true),
+            },
+            _ => ("a channel function", false, true),
+        };
+        if !args_ok {
+            let tys: Vec<String> = tys.iter().map(|t| self.ty_name(*t)).collect();
+            return Err(format!(
+                "call to `{name}` with arguments ({})",
+                tys.join(", ")
+            ));
+        }
+        if !dest_ok {
+            return Err(format!(
+                "call to `{name}` returns into a `{}`",
+                self.ty_name(dest_ty)
+            ));
+        }
+        Ok(())
+    }
+
     /// A call of the `Rc` function `f`: its arguments, and a destination
     /// for what it returns.
     fn rc_call(&self, f: RcFn, args: &[Operand], dest_ty: Ty) -> Result<(), String> {
@@ -1156,6 +1221,12 @@ impl Validator<'_> {
                             return Err(format!("call to `Rc.{}` has no return block", f.name()));
                         }
                         self.rc_call(*f, args, dest_ty)
+                    }
+                    Callee::ChanNew | Callee::Chan(..) => {
+                        if target.is_none() {
+                            return Err("call to a channel function has no return block".into());
+                        }
+                        self.chan_call(callee, args, dest_ty)
                     }
                     Callee::ReadLine | Callee::ReadFile => {
                         if target.is_none() {

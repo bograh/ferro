@@ -1,7 +1,6 @@
 //! What a program that uses the scheduler of the runtime gets (see
-//! `FirModule::uses_scheduler`): `FERRO_SCHED`, a C `main` that runs the
-//! program as goroutine 0, a stack check at the start of every function,
-//! and a C function for each `go`.
+//! `FirModule::uses_scheduler`), apart from its C `main`: a stack check
+//! at the start of every function, and a C function for each `go`.
 //!
 //! A `go` becomes a struct with the arguments, which the goroutine owns,
 //! and a function that unpacks it and makes the call:
@@ -151,7 +150,7 @@ fn size_at_most(m: &FirModule, ty: Ty) -> u64 {
     match m.tcx.kind(ty) {
         TyKind::Int(_) | TyKind::Float(_) | TyKind::Char => 8,
         TyKind::Bool | TyKind::Unit | TyKind::Never | TyKind::Error => 1,
-        TyKind::Ref(..) | TyKind::Box(_) | TyKind::Rc(_) | TyKind::Task(_) => 16,
+        TyKind::Ref(..) | TyKind::Box(_) | TyKind::Rc(_) | TyKind::Task(_) | TyKind::Chan(..) => 16,
         TyKind::String | TyKind::Vec(_) | TyKind::Fn { .. } | TyKind::FnRef { .. } => 24,
         TyKind::Tuple(elems) | TyKind::Env(elems) => all(elems),
         TyKind::Adt(id) => {
@@ -212,35 +211,4 @@ pub(crate) fn check_helpers(helpers: &str) -> String {
         }
     }
     out
-}
-
-/// The C `main` of a program that uses the scheduler: it runs the program's
-/// `main`, or the test whose number in `m.tests` is its argument, as
-/// goroutine 0.
-pub(crate) fn emit_main(m: &FirModule, out: &mut String) {
-    let start = m.main.filter(|_| m.tests.is_empty());
-    if let Some(main) = start {
-        let symbol = &m.fns[main].symbol;
-        let _ = writeln!(out, "static void ferro_main(void) {{\n    {symbol}();\n}}");
-        out.push_str("int main(void) {\n    return ferro_sched_main(ferro_main);\n}\n");
-        return;
-    }
-    out.push_str("#include <stdlib.h>\n");
-    out.push_str("static int ferro_test_number;\n");
-    out.push_str("static void ferro_run_test(void) {\n");
-    out.push_str("    switch (ferro_test_number) {\n");
-    for (i, &test) in m.tests.iter().enumerate() {
-        let _ = writeln!(out, "    case {i}: {}(); break;", m.fns[test].symbol);
-    }
-    out.push_str("    }\n}\n");
-    out.push_str("int main(int argc, char **argv) {\n");
-    // See `emit_main` in lib.rs.
-    out.push_str("    setvbuf(stdout, NULL, _IOLBF, BUFSIZ);\n");
-    out.push_str("    ferro_test_number = argc == 2 ? atoi(argv[1]) : -1;\n");
-    let _ = writeln!(
-        out,
-        "    if (ferro_test_number < 0 || ferro_test_number >= {}) return 2;",
-        m.tests.len()
-    );
-    out.push_str("    return ferro_sched_main(ferro_run_test);\n}\n");
 }

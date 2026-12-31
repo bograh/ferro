@@ -13,7 +13,8 @@ use ferro_syntax::Symbol;
 use ferro_syntax::ast::ReceiverKind;
 
 use crate::{
-    AdtDef, AdtId, AdtKind, FnId, FnSig, Home, ParamId, TemplateId, Ty, TyCtx, TyKind, VariantDef,
+    AdtDef, AdtId, AdtKind, ChanEnd, FnId, FnSig, Home, ParamId, TemplateId, Ty, TyCtx, TyKind,
+    VariantDef,
 };
 
 /// A trait of the program: an index into `TyCtx::traits`.
@@ -194,6 +195,7 @@ pub enum TyCtor {
     Rc,
     Task,
     Vec,
+    Chan(ChanEnd),
     /// A struct or enum without type parameters.
     Adt(AdtId),
     /// Every instance of a generic struct or enum.
@@ -326,6 +328,7 @@ impl TyCtx {
             TyKind::Box(_) => Some(TyCtor::Box),
             TyKind::Rc(_) => Some(TyCtor::Rc),
             TyKind::Task(_) => Some(TyCtor::Task),
+            TyKind::Chan(end, _) => Some(TyCtor::Chan(*end)),
             TyKind::Vec(_) => Some(TyCtor::Vec),
             TyKind::Adt(id) => Some(match &self.adt(*id).generic {
                 Some((t, _)) => TyCtor::Template(*t),
@@ -524,7 +527,8 @@ impl TyCtx {
                 | TyKind::Adt(_)
                 | TyKind::Box(_)
                 | TyKind::Vec(_)
-                | TyKind::Rc(_) => {
+                | TyKind::Rc(_)
+                | TyKind::Chan(..) => {
                     // The first of them is looked at next.
                     todo.extend(self.op_parts(Op::Clone, ty).into_iter().rev());
                 }
@@ -569,6 +573,7 @@ impl TyCtx {
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
             | TyKind::Dyn(_)
+            | TyKind::Chan(..)
             | TyKind::Env(_)
             | TyKind::Never => Has::No,
         }
@@ -593,6 +598,7 @@ impl TyCtx {
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
             | TyKind::Dyn(_)
+            | TyKind::Chan(..)
             | TyKind::Env(_)
             | TyKind::Never => Has::No,
         }
@@ -617,6 +623,7 @@ impl TyCtx {
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
             | TyKind::Dyn(_)
+            | TyKind::Chan(..)
             | TyKind::Env(_)
             | TyKind::Never => Has::No,
         }
@@ -647,6 +654,7 @@ impl TyCtx {
             | TyKind::Box(_)
             | TyKind::Rc(_)
             | TyKind::Task(_)
+            | TyKind::Chan(..)
             | TyKind::Vec(_)
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
@@ -710,8 +718,10 @@ impl TyCtx {
                 Op::Eq | Op::Ord | Op::Hash | Op::Display | Op::Drop => vec![*inner],
             },
             // A result that nobody joins is dropped where the goroutine
-            // ends.
-            TyKind::Task(inner) => match op {
+            // ends. A clone of a channel end is another handle. The values
+            // still in a channel are dropped with it; it can't be compared,
+            // hashed or printed with `{}`.
+            TyKind::Task(inner) | TyKind::Chan(_, inner) => match op {
                 Op::Drop => vec![*inner],
                 Op::Clone | Op::Eq | Op::Ord | Op::Hash | Op::Display => vec![],
             },

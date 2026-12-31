@@ -44,6 +44,7 @@ use ferro_syntax::{Interner, Symbol};
 use crate::fir::*;
 use closure::Closures;
 
+mod chan;
 mod closure;
 mod for_loop;
 mod go;
@@ -902,6 +903,7 @@ impl<'a> FnLowerer<'a> {
                 MethodRes::StringNew => self.assign(dest, Rvalue::Str(String::new()), span),
                 MethodRes::String(m) => self.lower_string_method(dest, m, *recv, args, span),
                 MethodRes::Rc(f) => self.lower_rc_fn(dest, f, args, span),
+                MethodRes::Chan(m) => self.lower_chan_method(dest, m, *recv, args, span),
                 MethodRes::VecNew => self.assign(dest, Rvalue::Vec(self.t.ty(e), vec![]), span),
                 MethodRes::Vec(m) => self.lower_vec_method(dest, m, *recv, args, span),
                 MethodRes::BoxInner => {
@@ -1271,6 +1273,7 @@ impl<'a> FnLowerer<'a> {
             }
             CallRes::Builtin(Builtin::ReadLine) => (Callee::ReadLine, vec![]),
             CallRes::Builtin(Builtin::ReadFile) => (Callee::ReadFile, self.operands(args)),
+            CallRes::Builtin(Builtin::Chan) => (Callee::ChanNew, self.operands(args)),
             CallRes::Builtin(b @ (Builtin::Print | Builtin::Println | Builtin::Eprintln)) => {
                 let pieces = self.t.fmt[&call].clone();
                 let callee = Callee::Print {

@@ -1,0 +1,30 @@
+// Type errors with channels.
+type Point struct { x: int }
+
+fn takes(tx: Sender[int]) {
+    tx.send(true)  // error: E0202 @ 5
+    println("sent")
+}
+
+fn main() {
+    let (tx, rx) = chan[int](1)
+    tx.send("no")                     // error: E0202 @ 11
+    let (a, b) = chan(1)              // error: E0237 @ 12
+    let two = chan[int, bool](1)      // error: E0236 @ 13
+    let cap = chan[int]("one")        // error: E0202 @ 14
+    let none = chan[int]()            // error: E0203 @ 15
+    rx.send(1)                        // error: E0225 @ 16
+    tx.recv()                         // error: E0225 @ 17
+    let same = tx == tx               // error: E0219 @ 18
+    println("{}", rx)                 // error: E0218 @ 19
+    let f = chan                      // error: E0207 @ 20
+    let r = chan[&int](1)             // error: E0310 @ 21
+    let s: Sender[&int] = tx          // error: E0310 @ 22
+    let wrong: Receiver[String] = rx  // error: E0202 @ 23
+    let p: Sender = tx                // error: E0236 @ 24
+    let q: (Sender[u8], Receiver[u8]) = chan(1)
+    q.0.send(300)  // error: E0205 @ 26
+    let points = chan[Point](1)
+    std.mem.drop(points)
+    takes(tx)
+}

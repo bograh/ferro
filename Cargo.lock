@@ -18,6 +18,7 @@ version = "0.3.0"
 dependencies = [
  "ferro_diag",
  "ferro_fir",
+ "ferro_runtime",
  "ferro_sema",
  "ferro_syntax",
 ]

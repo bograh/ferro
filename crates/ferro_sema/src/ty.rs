@@ -98,6 +98,23 @@ impl FloatTy {
     }
 }
 
+/// Which end of a channel a handle is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChanEnd {
+    Sender,
+    Receiver,
+}
+
+impl ChanEnd {
+    /// The name of the type: `Sender`.
+    pub fn name(self) -> &'static str {
+        match self {
+            ChanEnd::Sender => "Sender",
+            ChanEnd::Receiver => "Receiver",
+        }
+    }
+}
+
 /// The structure of a type. `Never` is the type of `return`, `break`,
 /// `continue` and `panic(...)`; it coerces to every type. `Error` marks an
 /// expression whose type could not be determined (an error was already
@@ -153,6 +170,11 @@ pub enum TyKind {
     /// `join` waits for the value; dropping the handle lets the goroutine
     /// go on alone. It can't be cloned, so one goroutine at most joins it.
     Task(Ty),
+    /// `Sender[T]` or `Receiver[T]`: a handle to one end of a channel of
+    /// `T`s. A clone is another handle to the same channel. The channel
+    /// is freed with the last handle of either kind, and drops the values
+    /// still in it then.
+    Chan(ChanEnd, Ty),
     /// `dyn Trait`: a value of any type with this trait. Its size isn't
     /// known, so it is only ever the direct contents of a box, an `Rc` or a
     /// reference (E0269). Each of those is a pointer with a table of what
@@ -452,6 +474,8 @@ pub struct TyCtx {
     has_dyn: bool,
     /// The same for tasks.
     has_task: bool,
+    /// Whether a `Sender` or `Receiver` type was made.
+    has_chan: bool,
     // For `traits`.
     pub(crate) traits: Vec<TraitDef>,
     pub(crate) impls: Vec<ImplDef>,
@@ -486,6 +510,7 @@ impl TyCtx {
             has_fn: false,
             has_dyn: false,
             has_task: false,
+            has_chan: false,
             traits: vec![],
             impls: vec![],
             impl_by_ctor: HashMap::new(),
@@ -595,6 +620,7 @@ impl TyCtx {
             | TyKind::Vec(_)
             | TyKind::Rc(_)
             | TyKind::Task(_)
+            | TyKind::Chan(..)
             | TyKind::Int(_)
             | TyKind::Float(_)
             | TyKind::Bool
@@ -617,6 +643,7 @@ impl TyCtx {
         self.has_fn |= matches!(kind, TyKind::Fn { .. } | TyKind::FnRef { .. });
         self.has_dyn |= matches!(kind, TyKind::Dyn(_));
         self.has_task |= matches!(kind, TyKind::Task(_));
+        self.has_chan |= matches!(kind, TyKind::Chan(..));
         self.types.push(info);
         self.map.insert(kind, ty);
         ty
@@ -639,6 +666,7 @@ impl TyCtx {
             | TyKind::Vec(inner)
             | TyKind::Rc(inner)
             | TyKind::Task(inner) => std::slice::from_ref(inner),
+            TyKind::Chan(_, inner) => std::slice::from_ref(inner),
             TyKind::Adt(id) => match &self.adt(*id).generic {
                 Some((_, args)) => args,
                 None => &[],
@@ -905,6 +933,10 @@ impl TyCtx {
                 let inner = self.subst_inner(inner, map, done);
                 self.intern(TyKind::Task(inner))
             }
+            TyKind::Chan(end, inner) => {
+                let inner = self.subst_inner(inner, map, done);
+                self.intern(TyKind::Chan(end, inner))
+            }
             TyKind::Tuple(elems) => {
                 let elems = self.subst_all(elems, map, done);
                 let new = self.intern(TyKind::Tuple(elems));
@@ -1022,6 +1054,7 @@ impl TyCtx {
                 TyKind::Box(inner) | TyKind::Vec(inner) => todo.push(*inner),
                 TyKind::Ref(..)
                 | TyKind::Rc(_)
+                | TyKind::Chan(..)
                 | TyKind::Param(_)
                 | TyKind::Int(_)
                 | TyKind::Float(_)
@@ -1053,6 +1086,7 @@ impl TyCtx {
                 TyKind::Ref(..)
                 | TyKind::Rc(_)
                 | TyKind::Task(_)
+                | TyKind::Chan(..)
                 | TyKind::Fn { .. }
                 | TyKind::FnRef { .. }
                 | TyKind::Env(_) => {}
@@ -1166,6 +1200,7 @@ impl TyCtx {
             | TyKind::Vec(_)
             | TyKind::Rc(_)
             | TyKind::Task(_)
+            | TyKind::Chan(..)
             | TyKind::Fn { .. }
             | TyKind::Dyn(_)
             | TyKind::Env(_)
@@ -1270,6 +1305,21 @@ impl TyCtx {
         }
     }
 
+    /// For `Sender[T]` or `Receiver[T]`, which end it is and `T`;
+    /// otherwise `None`.
+    pub fn chan_of(&self, ty: Ty) -> Option<(ChanEnd, Ty)> {
+        match self.kind(ty) {
+            TyKind::Chan(end, inner) => Some((*end, *inner)),
+            _ => None,
+        }
+    }
+
+    /// Whether the program has a channel type anywhere. Such a program
+    /// needs the scheduler.
+    pub fn has_chan(&self) -> bool {
+        self.has_chan
+    }
+
     /// What `*v` is for a value `v` of type `ty`: the pointee of a
     /// reference or the contents of a box or an `Rc`.
     pub fn deref_target(&self, ty: Ty) -> Option<Ty> {
@@ -1371,6 +1421,7 @@ impl TyCtx {
             | TyKind::Vec(_)
             | TyKind::Rc(_)
             | TyKind::Task(_)
+            | TyKind::Chan(..)
             | TyKind::Dyn(_)
             | TyKind::Fn { .. } => true,
             TyKind::Param(_) => !self.is_copy(ty),
@@ -1442,6 +1493,7 @@ impl TyCtx {
             | TyKind::Vec(_)
             | TyKind::Rc(_)
             | TyKind::Task(_)
+            | TyKind::Chan(..)
             | TyKind::Fn { .. }
             | TyKind::Dyn(_)
             | TyKind::Env(_) => false,
@@ -1595,6 +1647,10 @@ impl TyCtx {
             TyKind::Vec(_) => ("Vec[", "]"),
             TyKind::Rc(_) => ("Rc[", "]"),
             TyKind::Task(_) => ("Task[", "]"),
+            TyKind::Chan(end, _) => {
+                out.push_str(end.name());
+                ("[", "]")
+            }
             TyKind::Dyn(b) => {
                 out.push_str("dyn ");
                 out.push_str(&self.bound_name(*b));

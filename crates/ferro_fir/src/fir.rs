@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use ferro_diag::Span;
 pub use ferro_sema::{
-    AdtDef, EnumFn, FloatTy, FmtPiece, IntTy, ParamId, RcFn, StringMethod, TimeFn, TraitId, Ty,
-    TyCtx, TyKind, VecFn, VecMethod,
+    AdtDef, ChanEnd, ChanMethod, EnumFn, FloatTy, FmtPiece, IntTy, ParamId, RcFn, StringMethod,
+    TimeFn, TraitId, Ty, TyCtx, TyKind, VecFn, VecMethod,
 };
 pub use ferro_sema::{Bound, Op};
 pub use ferro_syntax::ast::PackageId;
@@ -323,6 +323,15 @@ pub enum Callee {
     /// A function of `Rc`. `new` and `try_unwrap` take their argument by
     /// value; `ptr_eq` and `count` take `&Rc[T]`s.
     Rc(RcFn),
+    /// `chan[T](capacity)`: a new channel, as a `(Sender[T], Receiver[T])`.
+    /// The argument is the capacity, an `int`; a negative one panics at
+    /// the call's location.
+    ChanNew,
+    /// `tx.send(v)` or `rx.recv()`. The first argument is the handle, a
+    /// `&Sender[T]` or `&Receiver[T]`; `send` takes the value after it.
+    /// Both may wait. The span is that of the handle in the source, which
+    /// the deadlock report shows with the call: `rx.recv()`.
+    Chan(ChanMethod, Span),
     /// `read_line()`: the next line of standard input as an
     /// `Option[String]`, without its line ending; `None` at the end of the
     /// input.
@@ -371,6 +380,8 @@ impl Callee {
             | Callee::Vec(_)
             | Callee::VecFn(_)
             | Callee::Rc(_)
+            | Callee::ChanNew
+            | Callee::Chan(..)
             | Callee::ReadLine
             | Callee::ReadFile => None,
         }
@@ -394,6 +405,8 @@ impl Callee {
             | Callee::Vec(_)
             | Callee::VecFn(_)
             | Callee::Rc(_)
+            | Callee::ChanNew
+            | Callee::Chan(..)
             | Callee::ReadLine
             | Callee::ReadFile => &mut [],
         }
@@ -405,7 +418,11 @@ impl Callee {
     /// goroutine, or may wait for one.
     pub fn needs_scheduler(&self) -> bool {
         match self {
-            Callee::Go(_) | Callee::TaskJoin | Callee::Time(_) => true,
+            Callee::Go(_)
+            | Callee::TaskJoin
+            | Callee::Time(_)
+            | Callee::ChanNew
+            | Callee::Chan(..) => true,
             Callee::Fn(..)
             | Callee::Dyn(..)
             | Callee::Value(_)
@@ -646,11 +663,15 @@ impl FirModule {
         self.fns.iter().any(|f| !f.generics.is_empty())
     }
 
-    /// Whether the program uses the scheduler of the runtime: it has a type
-    /// or makes a call that needs it (see `needs_scheduler` and
-    /// `Callee::needs_scheduler`). Only such a program is built with the
-    /// scheduler, runs `main` as a goroutine and checks its stack.
+    /// Whether the program uses the scheduler of the runtime: it has a
+    /// channel, another type that needs it, or a call that needs it (see
+    /// `needs_scheduler` and `Callee::needs_scheduler`). Only such a
+    /// program is built with the scheduler, runs `main` as a goroutine and
+    /// checks its stack.
     pub fn uses_scheduler(&self) -> bool {
+        if self.tcx.has_chan() {
+            return true;
+        }
         let types = self.tcx.all().filter(|&ty| !self.tcx.has_param(ty));
         if types.into_iter().any(|ty| needs_scheduler(&self.tcx, ty)) {
             return true;

@@ -15,8 +15,8 @@ use crate::infer::RefArg;
 use crate::own::TypePos;
 use crate::packages::{Imports, PathKind};
 use crate::{
-    AdtDef, AdtKind, AdtTemplate, FieldDef, FnId, FnInfo, FnSig, FnSource, FnTy, Home, LocalId,
-    LocalInfo, ParamId, Tables, TemplateId, TraitId, Ty, TyKind, VariantDef,
+    AdtDef, AdtKind, AdtTemplate, ChanEnd, FieldDef, FnId, FnInfo, FnSig, FnSource, FnTy, Home,
+    LocalId, LocalInfo, ParamId, Tables, TemplateId, TraitId, Ty, TyKind, VariantDef,
 };
 
 pub fn check(module: &Module, interner: &Interner, diags: &mut Diagnostics) -> Tables {
@@ -374,6 +374,9 @@ impl Checker<'_> {
                     TypeCtor::Builtin(Generic::Vec) => self.t.tcx.intern(TyKind::Vec(args[0])),
                     TypeCtor::Builtin(Generic::Rc) => self.t.tcx.intern(TyKind::Rc(args[0])),
                     TypeCtor::Builtin(Generic::Task) => self.t.tcx.intern(TyKind::Task(args[0])),
+                    TypeCtor::Builtin(Generic::Chan(end)) => {
+                        self.t.tcx.intern(TyKind::Chan(end, args[0]))
+                    }
                     TypeCtor::Builtin(Generic::Option) => self.t.tcx.option(args[0]),
                     TypeCtor::Builtin(Generic::Result) => self.t.tcx.result(args[0], args[1]),
                     TypeCtor::Template(template) => {
@@ -1194,6 +1197,7 @@ pub(crate) enum Generic {
     Task,
     Option,
     Result,
+    Chan(ChanEnd),
 }
 
 impl Generic {
@@ -1211,7 +1215,7 @@ impl Generic {
     pub(crate) fn is_reserved(self) -> bool {
         match self {
             Generic::Box | Generic::Vec | Generic::Option | Generic::Result => true,
-            Generic::Rc | Generic::Task => false,
+            Generic::Rc | Generic::Task | Generic::Chan(_) => false,
         }
     }
 
@@ -1223,13 +1227,20 @@ impl Generic {
             "Task" => Generic::Task,
             "Option" => Generic::Option,
             "Result" => Generic::Result,
+            "Sender" => Generic::Chan(ChanEnd::Sender),
+            "Receiver" => Generic::Chan(ChanEnd::Receiver),
             _ => return None,
         })
     }
 
     pub(crate) fn arity(self) -> usize {
         match self {
-            Generic::Box | Generic::Vec | Generic::Rc | Generic::Task | Generic::Option => 1,
+            Generic::Box
+            | Generic::Vec
+            | Generic::Rc
+            | Generic::Task
+            | Generic::Option
+            | Generic::Chan(_) => 1,
             Generic::Result => 2,
         }
     }
@@ -1242,6 +1253,8 @@ impl Generic {
             Generic::Task => "say what the goroutine gives, e.g. `Task[int]`",
             Generic::Option => "say what it may hold, e.g. `Option[int]`",
             Generic::Result => "name the value type and the error type, e.g. `Result[int, bool]`",
+            Generic::Chan(ChanEnd::Sender) => "say what the channel holds, e.g. `Sender[int]`",
+            Generic::Chan(ChanEnd::Receiver) => "say what the channel holds, e.g. `Receiver[int]`",
         }
     }
 
@@ -1255,6 +1268,8 @@ impl Generic {
             Generic::Task => "a `Task`",
             Generic::Option => "an `Option`",
             Generic::Result => "a `Result`",
+            Generic::Chan(ChanEnd::Sender) => "a `Sender`",
+            Generic::Chan(ChanEnd::Receiver) => "a `Receiver`",
         }
     }
 }

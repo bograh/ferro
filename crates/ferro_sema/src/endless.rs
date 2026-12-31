@@ -321,6 +321,7 @@ impl TyCtx {
             | TyKind::FnRef { .. }
             | TyKind::Rc(_)
             | TyKind::Task(_)
+            | TyKind::Chan(..)
             | TyKind::Dyn(_)
             | TyKind::Never
             | TyKind::Error => vec![],

@@ -164,6 +164,15 @@ fn callee_ops(
             let elem = vec.and_then(|v| tcx.vec_elem(v));
             vec![(op, elem.expect("the receiver is a reference to a vector"))]
         }
+        // The channel drops the values that are left in it.
+        Callee::ChanNew => match tcx.kind(f.place_ty(tcx, dest)) {
+            TyKind::Tuple(ends) => tcx
+                .chan_of(ends[0])
+                .map(|(_, t)| (Op::Drop, t))
+                .into_iter()
+                .collect(),
+            _ => unreachable!("`chan` makes a pair of handles"),
+        },
         Callee::VecFn(m) => match m {
             // Both drop the elements that they don't keep.
             VecFn::Filter | VecFn::Retain => {
@@ -189,6 +198,7 @@ fn callee_ops(
         | Callee::MemTake
         | Callee::String(_)
         | Callee::Rc(_)
+        | Callee::Chan(..)
         | Callee::ReadLine
         | Callee::ReadFile
         | Callee::TaskJoin

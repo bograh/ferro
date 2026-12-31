@@ -1,0 +1,17 @@
+// A capacity below 0 panics where the channel is made.
+fn make(n: int) -> (Sender[bool], Receiver[bool]) {
+    chan(n)
+}
+
+fn main() {
+    let (tx, rx) = make(0)
+    println("capacity 0 is fine: {:?} {:?}", tx, rx)
+    let (tx, rx) = make(-1)
+    println("unreachable {:?} {:?}", tx, rx)
+}
+
+// sanitize: thread
+// expect:
+// capacity 0 is fine: Sender[bool] Receiver[bool]
+// expect-exit: 101
+// expect-stderr: panic at chan_negative_capacity.fe:3:5: channel capacity is negative

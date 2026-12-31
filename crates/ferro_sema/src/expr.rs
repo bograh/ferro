@@ -1134,6 +1134,7 @@ impl Checker<'_> {
             "assert_eq" => Builtin::AssertEq,
             "read_line" => Builtin::ReadLine,
             "read_file" => Builtin::ReadFile,
+            "chan" => Builtin::Chan,
             _ => return None,
         }))
     }
@@ -1418,6 +1419,7 @@ impl Checker<'_> {
                 let what = format!("function `{}`", self.name(sym));
                 self.call_fn(call, id, span, what, vec![], args, expected)
             }
+            Some(Res::Builtin(Builtin::Chan)) => self.chan_call(call, callee, None, args, expected),
             Some(Res::Builtin(b)) => {
                 self.t.res.insert(callee, Res::Builtin(b));
                 self.builtin_call(call, b, sym, args)
@@ -1528,6 +1530,9 @@ impl Checker<'_> {
             // `f[0](x)`: a function has no elements.
             Some(Res::Fn(id)) => id,
             Some(Res::Local(_)) => return None,
+            Some(Res::Builtin(Builtin::Chan)) if path.package.is_none() => {
+                return Some(self.chan_call(call, callee, Some(items), args, expected));
+            }
             Some(Res::Builtin(_)) if types => {
                 self.check_args_only(args);
                 let msg = format!("function `{text}` takes no type arguments");
@@ -2074,6 +2079,7 @@ impl Checker<'_> {
             Builtin::Format => Ty::STRING,
             Builtin::Panic => Ty::NEVER,
             Builtin::ReadLine | Builtin::ReadFile => return self.io_call(call, b, args),
+            Builtin::Chan => unreachable!("checked by `chan_call`"),
             Builtin::Assert => {
                 self.check_call_args(call, "function `assert`", &[Ty::BOOL], args);
                 return Ty::UNIT;

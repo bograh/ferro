@@ -596,12 +596,9 @@ fn generated_c_is_iso_c11() {
     let dir = ferro_driver::temp_dir("ferro-iso").unwrap();
     std::fs::write(dir.join(ferro_runtime::HEADER_NAME), ferro_runtime::HEADER).unwrap();
     std::fs::write(dir.join(ferro_runtime::SOURCE_NAME), ferro_runtime::SOURCE).unwrap();
-    // Programs with goroutines include it.
-    std::fs::write(
-        dir.join(ferro_runtime::SCHED_HEADER_NAME),
-        ferro_runtime::SCHED_HEADER,
-    )
-    .unwrap();
+    // Programs with channels or goroutines include the scheduler's header.
+    let sched_header = dir.join(ferro_runtime::SCHED_HEADER_NAME);
+    std::fs::write(sched_header, ferro_runtime::SCHED_HEADER).unwrap();
     let mut failures = vec![];
     let mut sources = vec![dir.join(ferro_runtime::SOURCE_NAME)];
     for path in run_files() {

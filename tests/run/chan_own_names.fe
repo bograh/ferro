@@ -1,0 +1,22 @@
+// A program's own `chan`, `Sender` and `Receiver` win over the built-in ones.
+type Sender struct { name: String }
+type Receiver[T] enum { Empty, Holding(value: T) }
+
+impl Sender {
+    fn send(&self, n: int) -> int { n * 2 }
+}
+
+fn chan(n: int) -> (Sender, Receiver[int]) {
+    (Sender { name: "mine" }, Receiver.Holding(n))
+}
+
+fn main() {
+    let (tx, rx) = chan(4)
+    println("{} {} {:?}", tx.name, tx.send(5), rx)
+    let r: Receiver[bool] = Receiver.Empty
+    println("{:?}", r)
+}
+
+// expect:
+// mine 10 Holding(4)
+// Empty
