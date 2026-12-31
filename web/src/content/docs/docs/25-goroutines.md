@@ -109,7 +109,7 @@ An `Rc` can be shared between goroutines. Its count changes safely from several 
 
 When `main` returns, the program ends, whatever its goroutines are doing. Lines they printed are whole and none is lost.
 
-A panic in any goroutine ends the whole program with status 101. The message names the goroutine. `main` is goroutine 0, and the others are numbered from 1 in the order they start:
+A panic in any goroutine ends the whole program with status 101. A panic in `main` prints what it always did. A panic in another goroutine names it. Goroutines are numbered from 1 in the order they start:
 
 ```
 panic in goroutine 2 at main.fe:4:5: index out of bounds: the len is 2 but the index is 5
@@ -119,7 +119,7 @@ If two goroutines panic at the same time, only the first message is printed.
 
 ## Stacks
 
-Each goroutine has a stack of 8 MiB, as `main` has, and uses memory only for the part it needs. A goroutine that recurses too deep stops the program with `panic in goroutine 3 at tree.fe:8:5: stack overflow`. In a program with goroutines, `main` does the same.
+Each goroutine has a stack of 8 MiB, as `main` has, and uses memory only for the part it needs. A goroutine that recurses too deep stops the program with `panic in goroutine 3 at tree.fe:8:5: stack overflow`. In a program with goroutines, `main` stops the same way, with `panic at tree.fe:8:5: stack overflow`.
 
 ## Threads
 

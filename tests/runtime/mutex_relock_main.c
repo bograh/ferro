@@ -14,5 +14,5 @@ int main(void) { return ferro_sched_main(ferro_main); }
 
 // expect:
 // expect-exit: 101
-// expect-stderr: panic in goroutine 0 at mutex_relock_main.c:10:5: mutex already locked by this goroutine
+// expect-stderr: panic at mutex_relock_main.c:10:5: mutex already locked by this goroutine
 // stderr: exact

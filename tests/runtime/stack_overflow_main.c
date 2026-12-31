@@ -26,5 +26,5 @@ int main(void) { return ferro_sched_main(ferro_main); }
 // expect:
 // before
 // expect-exit: 101
-// expect-stderr: panic in goroutine 0 at stack_overflow_main.c:7:5: stack overflow
+// expect-stderr: panic at stack_overflow_main.c:7:5: stack overflow
 // stderr: exact

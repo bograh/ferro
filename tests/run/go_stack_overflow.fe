@@ -18,7 +18,9 @@ fn main() {
     println("{}", t.join())
 }
 
-// sanitize: thread
+// Not in the ThreadSanitizer pass: its own record of the calls breaks on
+// recursion this deep, before the stack runs out.
+
 // expect:
 // 10000
 // expect-exit: 101
