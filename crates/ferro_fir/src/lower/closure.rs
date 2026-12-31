@@ -247,6 +247,7 @@ impl FnLowerer<'_> {
             name: format!("{}.closure", self.fn_name(self.id)),
             symbol: format!("c{n}_{}", self.interner.get(parent.name)),
             package: self.m.origins[parent.source.item()].package,
+            span: Span::new(self.m.expr(e).span.lo, self.m.expr(e).span.lo + 2),
             trait_method: None,
             generics: parent.generics.clone(),
             type_args: vec![],

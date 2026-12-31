@@ -431,6 +431,7 @@ mod tests {
             name: "f".into(),
             symbol: "f_f".into(),
             package: PackageId::ROOT,
+            span: ferro_diag::Span::default(),
             generics: vec![],
             trait_method: None,
             type_args: vec![],

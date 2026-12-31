@@ -201,6 +201,7 @@ impl<'a> FnLowerer<'a> {
             name: self.fn_name(self.id),
             symbol,
             package: self.m.origins[info.source.item()].package,
+            span: decl.name.span,
             generics: info.generics.clone(),
             trait_method,
             type_args: vec![],

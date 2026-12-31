@@ -402,6 +402,37 @@ impl Callee {
     }
 }
 
+impl Callee {
+    /// Whether the call needs the scheduler of the runtime: it starts a
+    /// goroutine, or may wait for one.
+    pub fn needs_scheduler(&self) -> bool {
+        match self {
+            Callee::Go(_) | Callee::TaskJoin | Callee::Time(_) => true,
+            Callee::Fn(..)
+            | Callee::Dyn(..)
+            | Callee::Value(_)
+            | Callee::Op(..)
+            | Callee::Print { .. }
+            | Callee::Format { .. }
+            | Callee::Panic { .. }
+            | Callee::MemSwap
+            | Callee::MemReplace
+            | Callee::MemTake
+            | Callee::String(_)
+            | Callee::Vec(_)
+            | Callee::VecFn(_)
+            | Callee::Rc(_)
+            | Callee::ReadLine
+            | Callee::ReadFile => false,
+        }
+    }
+}
+
+/// Whether a value of type `ty` needs the scheduler of the runtime: a task.
+pub fn needs_scheduler(tcx: &TyCtx, ty: Ty) -> bool {
+    matches!(tcx.kind(ty), TyKind::Task(_))
+}
+
 #[derive(Clone, Debug)]
 pub enum Terminator {
     Goto(BlockId),
@@ -463,6 +494,9 @@ pub struct FirFn {
     pub symbol: String,
     /// The package it is in, for errors about it.
     pub package: PackageId,
+    /// Where it is declared: its name, or the `fn` of a closure. A stack
+    /// overflow in it is reported there.
+    pub span: Span,
     /// Which method of which trait this is, if it is declared in one. Calls
     /// name it, but it only runs, as an instance, for impls that don't have
     /// a version of their own. Without a default it never runs, and its
@@ -612,5 +646,24 @@ impl FirModule {
     /// Whether any function has type parameters.
     pub fn has_generics(&self) -> bool {
         self.fns.iter().any(|f| !f.generics.is_empty())
+    }
+
+    /// Whether the program uses the scheduler of the runtime: it has a type
+    /// or makes a call that needs it (see `needs_scheduler` and
+    /// `Callee::needs_scheduler`). Only such a program is built with the
+    /// scheduler, runs `main` as a goroutine and checks its stack.
+    pub fn uses_scheduler(&self) -> bool {
+        let types = self.tcx.all().filter(|&ty| !self.tcx.has_param(ty));
+        if types.into_iter().any(|ty| needs_scheduler(&self.tcx, ty)) {
+            return true;
+        }
+        let terms = self.fns.iter().flat_map(|f| &f.blocks).map(|bb| &bb.term);
+        terms.into_iter().any(|t| match t {
+            Terminator::Call { callee, .. } => callee.needs_scheduler(),
+            Terminator::Goto(_)
+            | Terminator::Branch { .. }
+            | Terminator::Return
+            | Terminator::Unreachable => false,
+        })
     }
 }

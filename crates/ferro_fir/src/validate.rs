@@ -1226,6 +1226,7 @@ mod tests {
             name: "main".into(),
             symbol: "f_main".into(),
             package: PackageId::ROOT,
+            span: Span::default(),
             generics: vec![],
             trait_method: None,
             type_args: vec![],

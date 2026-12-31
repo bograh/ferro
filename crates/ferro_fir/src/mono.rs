@@ -514,6 +514,7 @@ pub(crate) mod tests {
                 name: name.into(),
                 symbol: format!("f_{base}"),
                 package: PackageId::ROOT,
+                span: Span::default(),
                 generics: generics.to_vec(),
                 trait_method: None,
                 type_args: vec![],
