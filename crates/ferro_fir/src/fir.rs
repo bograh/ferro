@@ -332,6 +332,13 @@ pub enum Callee {
     /// Both may wait. The span is that of the handle in the source, which
     /// the deadlock report shows with the call: `rx.recv()`.
     Chan(ChanMethod, Span),
+    /// `select`: the first half of the arguments are `&Receiver[T]`s, the
+    /// second half a `&mut Option[T]` for each, which holds `None`. Waits
+    /// until one of the receivers has a value or is closed, picking one at
+    /// random if several are, or, with a `default`, not at all. The result
+    /// is the index of the receiver, whose `Option[T]` gets what `recv()`
+    /// would have given, or -1 for the `default`.
+    Select { default: bool },
     /// An operation on a mutex. `m.lock(f)` is a `Lock`, the call of `f`
     /// with the reference that it gives, and an `Unlock`. The span is that
     /// of the mutex in the source, for the deadlock report: `m.lock(..)`.
@@ -413,6 +420,7 @@ impl Callee {
             | Callee::ChanNew
             | Callee::Chan(..)
             | Callee::Mutex(..)
+            | Callee::Select { .. }
             | Callee::ReadLine
             | Callee::ReadFile => None,
         }
@@ -439,6 +447,7 @@ impl Callee {
             | Callee::ChanNew
             | Callee::Chan(..)
             | Callee::Mutex(..)
+            | Callee::Select { .. }
             | Callee::ReadLine
             | Callee::ReadFile => &mut [],
         }
@@ -455,7 +464,8 @@ impl Callee {
             | Callee::Time(_)
             | Callee::ChanNew
             | Callee::Chan(..)
-            | Callee::Mutex(..) => true,
+            | Callee::Mutex(..)
+            | Callee::Select { .. } => true,
             Callee::Fn(..)
             | Callee::Dyn(..)
             | Callee::Value(_)

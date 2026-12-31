@@ -53,6 +53,7 @@ mod option;
 mod panic;
 mod pat;
 mod rc;
+mod select;
 mod string;
 mod vec;
 
@@ -990,6 +991,7 @@ impl<'a> FnLowerer<'a> {
                 self.switch_to(join);
             }
             ExprKind::Match(scrut, arms) => self.lower_match(dest, *scrut, arms),
+            ExprKind::Select(arms) => self.lower_select(dest, arms, span),
             ExprKind::IfLet(pat, scrut, then, els) => {
                 self.lower_if_let(dest, *pat, *scrut, then, *els)
             }

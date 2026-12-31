@@ -685,6 +685,38 @@ impl Validator<'_> {
     }
 
     /// A call of the `Vec` method `m` with a function.
+    /// `select`: `&Receiver[T]`s, then a `&mut Option[T]` for each, into
+    /// an `int`.
+    fn select_call(&self, args: &[Operand], dest_ty: Ty) -> Result<(), String> {
+        let tcx = &self.m.tcx;
+        let tys = args
+            .iter()
+            .map(|a| self.operand_ty(a))
+            .collect::<Result<Vec<Ty>, String>>()?;
+        let (handles, outs) = tys.split_at(tys.len() / 2);
+        let ok = tys.len() % 2 == 0
+            && dest_ty == Ty::I64
+            && handles.iter().zip(outs).all(|(&h, &o)| {
+                let elem = match tcx.pointee(h) {
+                    Some((h, false)) => match tcx.chan_of(h) {
+                        Some((ChanEnd::Receiver, t)) => Some(t),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let out = match tcx.pointee(o) {
+                    Some((o, true)) => tcx.builtin_payload(o, BuiltinEnum::SOME),
+                    _ => None,
+                };
+                elem.is_some() && elem == out
+            });
+        if !ok {
+            let tys: Vec<String> = tys.iter().map(|t| self.ty_name(*t)).collect();
+            return Err(format!("`select` with arguments ({})", tys.join(", ")));
+        }
+        Ok(())
+    }
+
     /// `Mutex.new(v: T) -> Mutex[T]`, `Mutex.into_inner(m: Mutex[T]) -> T`,
     /// `lock(m: &Mutex[T]) -> &mut T` or `unlock(m: &Mutex[T])`.
     fn mutex_call(&self, op: MutexOp, args: &[Operand], dest_ty: Ty) -> Result<(), String> {
@@ -1260,6 +1292,12 @@ impl Validator<'_> {
                             return Err("call to a channel function has no return block".into());
                         }
                         self.chan_call(callee, args, dest_ty)
+                    }
+                    Callee::Select { .. } => {
+                        if target.is_none() {
+                            return Err("`select` has no return block".into());
+                        }
+                        self.select_call(args, dest_ty)
                     }
                     Callee::Mutex(f, _) => {
                         if target.is_none() {

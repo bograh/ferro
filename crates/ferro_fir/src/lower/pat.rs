@@ -74,7 +74,7 @@ impl<'a> FnLowerer<'a> {
     /// assigns its bindings. If the pattern moves, the scrutinee is then
     /// taken: its residue is dropped and it is consumed. Continues in the
     /// block where it matched.
-    fn match_and_take(&mut self, pat: PatId, place: Place, fail: Option<BlockId>) {
+    pub(super) fn match_and_take(&mut self, pat: PatId, place: Place, fail: Option<BlockId>) {
         if !self.is_moving(pat) {
             self.match_pat(pat, place, fail);
             return;

@@ -631,6 +631,10 @@ impl Checker<'_> {
                 .iter()
                 .find(|a| !self.diverges(Some(a.body)))
                 .map_or(Needs::Nothing, |a| self.needs(a.body)),
+            ExprKind::Select(arms) => arms
+                .iter()
+                .find(|a| !self.diverges(Some(a.body)))
+                .map_or(Needs::Nothing, |a| self.needs(a.body)),
             ExprKind::Bool(_)
             | ExprKind::Char(_)
             | ExprKind::Str(_)

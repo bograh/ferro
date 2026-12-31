@@ -231,6 +231,7 @@ impl Specializer {
                 | Callee::ChanNew
                 | Callee::Chan(..)
                 | Callee::Mutex(..)
+                | Callee::Select { .. }
                 | Callee::ReadLine
                 | Callee::ReadFile
                 | Callee::Go(GoFn::Value)

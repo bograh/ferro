@@ -181,6 +181,8 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
                     Callee::ChanNew => "chan".to_string(),
                     Callee::Chan(cm, _) => format!("chan.{}", cm.name()),
                     Callee::Mutex(f, _) => format!("Mutex.{}", f.name()),
+                    Callee::Select { default: false } => "select".to_string(),
+                    Callee::Select { default: true } => "select_default".to_string(),
                     Callee::ReadLine => "read_line".to_string(),
                     Callee::ReadFile => "read_file".to_string(),
                     Callee::Go(GoFn::Fn(i, _)) => format!("go {}", m.fns[*i].name),

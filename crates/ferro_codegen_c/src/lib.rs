@@ -927,6 +927,47 @@ impl FnGen<'_> {
         let _ = writeln!(self.out, "    {line}");
     }
 
+    /// `select`: the arguments point to the receivers, then to an
+    /// `Option[T]` for each, which gets the value of the arm that is
+    /// picked. `dest` gets its index, or -1 for the `default`.
+    fn select_call(&mut self, default: bool, args: &[Operand], dest: &Place) {
+        let n = args.len() / 2;
+        let mut line = format!("{{ ferro_select_arm ferro_arms[{}];", n.max(1));
+        for (k, h) in args[..n].iter().enumerate() {
+            let handle = self.m.tcx.deref_target(self.ty(h));
+            let (_, elem) = handle
+                .and_then(|h| self.m.tcx.chan_of(h))
+                .expect("checked by validate");
+            let h = self.operand(h);
+            let t = c_type(self.m, elem);
+            let _ = write!(
+                line,
+                " {t} ferro_v{k}; ferro_arms[{k}] = (ferro_select_arm){{ *{h}, &ferro_v{k}, false }};"
+            );
+        }
+        let loc = self.loc(self.span);
+        let _ = write!(
+            line,
+            " int ferro_i = ferro_select(ferro_arms, {n}, {default}, \"select\", {loc});"
+        );
+        let some = BuiltinEnum::SOME;
+        for (k, out) in args[n..].iter().enumerate() {
+            let opt = self
+                .m
+                .tcx
+                .deref_target(self.ty(out))
+                .expect("checked by validate");
+            let r = c_type(self.m, opt);
+            let out = self.operand(out);
+            let _ = write!(
+                line,
+                " if (ferro_i == {k} && ferro_arms[{k}].ok) *{out} = (({r}){{ .tag = {some}, .u.v{some} = {{ ferro_v{k} }} }});"
+            );
+        }
+        let _ = write!(line, " {} = ferro_i; }}", self.place(dest));
+        let _ = writeln!(self.out, "    {line}");
+    }
+
     /// An operation on a mutex. `Lock` and `Unlock` get a pointer to it;
     /// `at` is the mutex in the source, which the deadlock report shows.
     fn mutex_call(&mut self, op: MutexOp, at: Span, args: &[Operand], dest: &Place) {
@@ -1197,6 +1238,7 @@ impl FnGen<'_> {
                     Callee::ChanNew => self.chan_new(args, dest),
                     Callee::Chan(cm, at) => self.chan_call(*cm, *at, args, dest),
                     Callee::Mutex(f, at) => self.mutex_call(*f, *at, args, dest),
+                    Callee::Select { default } => self.select_call(*default, args, dest),
                     Callee::ReadLine | Callee::ReadFile => self.io_call(callee, args, dest),
                     Callee::Go(_) => {
                         let n = self.go_sites.number(self.f, self.block);

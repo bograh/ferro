@@ -23,6 +23,7 @@ mod packages;
 mod pat;
 mod public;
 mod rc;
+mod select;
 mod string;
 mod tables;
 mod test_fns;

@@ -200,6 +200,7 @@ fn callee_ops(
         | Callee::Rc(_)
         | Callee::Chan(..)
         | Callee::Mutex(..)
+        | Callee::Select { .. }
         | Callee::ReadLine
         | Callee::ReadFile
         | Callee::TaskJoin

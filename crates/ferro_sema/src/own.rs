@@ -311,6 +311,10 @@ impl Checker<'_> {
                 }
                 reported
             }
+            ExprKind::Select(arms) => arms.iter().fold(false, |r, arm| {
+                let head = arm.kind.head().is_some_and(|h| self.escapes_in(h, false));
+                head | self.escapes_in(arm.body, false) | r
+            }),
             ExprKind::While(cond, body) => {
                 self.escapes_in(*cond, false) | self.escapes_in_block(body)
             }
@@ -965,6 +969,14 @@ impl MoveCheck<'_, '_> {
                         self.consumed(g);
                         self.guard.truncate(outer);
                     }
+                    self.consumed(arm.body);
+                }
+            }
+            ExprKind::Select(arms) => {
+                for head in arms.iter().filter_map(|a| a.kind.head()) {
+                    self.consumed(head);
+                }
+                for arm in arms {
                     self.consumed(arm.body);
                 }
             }

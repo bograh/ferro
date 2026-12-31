@@ -435,6 +435,10 @@ impl Checker<'_> {
                     out.push(arm.body);
                 }
             }
+            ExprKind::Select(arms) => {
+                out.extend(arms.iter().filter_map(|a| a.kind.head()));
+                out.extend(arms.iter().map(|a| a.body));
+            }
             ExprKind::Loop(b) | ExprKind::Block(b) => block(b, &mut out),
             ExprKind::Break(v) | ExprKind::Return(v) => out.extend(*v),
         }
@@ -886,6 +890,14 @@ impl<'c, 'a> Uses<'c, 'a> {
                     self.value(arm.body);
                 }
             }
+            ExprKind::Select(arms) => {
+                for head in arms.iter().filter_map(|a| a.kind.head()) {
+                    self.transient(|u| u.value(head));
+                }
+                for arm in arms {
+                    self.value(arm.body);
+                }
+            }
             ExprKind::While(cond, body) => self.transient(|u| {
                 u.value(*cond);
                 u.block(body);
@@ -1072,6 +1084,10 @@ impl Checker<'_> {
                             || self.breaks_with_ref(a.body)
                     })
             }
+            ExprKind::Select(arms) => arms.iter().any(|a| {
+                a.kind.head().is_some_and(|h| self.breaks_with_ref(h))
+                    || self.breaks_with_ref(a.body)
+            }),
             // A `break` in a loop body leaves that loop only.
             ExprKind::While(cond, _) => self.breaks_with_ref(*cond),
             ExprKind::WhileLet(_, scrut, _) => self.breaks_with_ref(*scrut),
@@ -1267,6 +1283,15 @@ impl AliasCheck<'_, '_> {
                     self.expr(arm.body);
                 }
             }
+            ExprKind::Select(arms) => {
+                self.select(arms);
+                for head in arms.iter().filter_map(|a| a.kind.head()) {
+                    self.expr(head);
+                }
+                for arm in arms {
+                    self.expr(arm.body);
+                }
+            }
             ExprKind::While(cond, body) => {
                 self.expr(*cond);
                 self.block(body);
@@ -1278,6 +1303,24 @@ impl AliasCheck<'_, '_> {
                 }
             }
         }
+    }
+
+    /// A `select` borrows each of its receivers from when it is worked
+    /// out until the `select` has picked an arm, as a call borrows its
+    /// arguments: worked out in order, they must not conflict.
+    fn select(&mut self, arms: &[SelectArm]) {
+        let mut per_arg = vec![];
+        for arm in arms {
+            if let SelectArmKind::Recv(_, call) = arm.kind
+                && let ExprKind::MethodCall(recv, _, _) = self.cx.m.expr(call).kind
+                && self.cx.t.method.contains_key(&call)
+            {
+                let mut uses = Uses::new(self.cx);
+                uses.method_receiver(call, recv);
+                per_arg.push(uses.out);
+            }
+        }
+        self.check_call("select", per_arg);
     }
 
     /// The places a `match` may look at: `x` for `match &x` and
