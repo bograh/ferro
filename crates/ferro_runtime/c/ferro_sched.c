@@ -55,7 +55,10 @@ uint64_t ferro_threads_started_flag;
  * and pops the same from there. It returns into whatever pushed them: a
  * call of `ferro_ctx_switch` on the other stack, or for a new goroutine,
  * `g_entry`. Six pushes and eight bytes of control words keep the stack
- * aligned to 16 bytes as it was at the call. */
+ * aligned to 16 bytes as it was at the call. tcc's assembler doesn't know
+ * the four instructions for the control words, so they are given as
+ * bytes. tcc wants the declaration first. */
+void ferro_ctx_switch(void **save, void *to);
 __asm__(".pushsection .text\n"
         ".globl ferro_ctx_switch\n"
         ".type ferro_ctx_switch, @function\n"
@@ -67,12 +70,12 @@ __asm__(".pushsection .text\n"
         "    pushq %r14\n"
         "    pushq %r15\n"
         "    subq $8, %rsp\n"
-        "    stmxcsr (%rsp)\n"
-        "    fnstcw 4(%rsp)\n"
+        "    .byte 0x0f, 0xae, 0x1c, 0x24\n" /* stmxcsr (%rsp) */
+        "    .byte 0xd9, 0x7c, 0x24, 0x04\n" /* fnstcw 4(%rsp) */
         "    movq %rsp, (%rdi)\n"
         "    movq %rsi, %rsp\n"
-        "    ldmxcsr (%rsp)\n"
-        "    fldcw 4(%rsp)\n"
+        "    .byte 0x0f, 0xae, 0x14, 0x24\n" /* ldmxcsr (%rsp) */
+        "    .byte 0xd9, 0x6c, 0x24, 0x04\n" /* fldcw 4(%rsp) */
         "    addq $8, %rsp\n"
         "    popq %r15\n"
         "    popq %r14\n"
@@ -83,7 +86,6 @@ __asm__(".pushsection .text\n"
         "    ret\n"
         ".size ferro_ctx_switch, .-ferro_ctx_switch\n"
         ".popsection\n");
-void ferro_ctx_switch(void **save, void *to);
 
 /* The control words a new goroutine starts with: the defaults of SSE
  * (0x1F80) and x87 (0x037F). */
@@ -198,6 +200,7 @@ static struct {
     int nrunning;         /* workers running a goroutine */
     int nblocking;        /* goroutines in a blocking call */
     int nidle;            /* workers waiting on `work` */
+    int nwaking;          /* of those, signalled and not yet awake */
     int nfiring;          /* workers firing timers */
     int nshare_wait;      /* goroutines waiting on `share` */
     int nrunnext;         /* workers with a `runnext` */
@@ -383,8 +386,18 @@ static _Noreturn void lose(void) {
 /* ----- the run queue ------------------------------------------------------
  * All of these need S.lock. */
 
-static void signal_work(void) {
-    if (S.nidle > 0) pthread_cond_signal(&S.work);
+/* Whether an idle worker should be woken for new work. At most one is
+ * on its way at a time: a woken worker that finds more work wakes the next
+ * one. The caller signals `S.work` after it unlocks S.lock, so that the
+ * woken worker doesn't wait for the lock at once. */
+static bool want_worker(void) {
+    if (S.nidle <= S.nwaking) return false;
+    S.nwaking++;
+    return true;
+}
+
+static void wake_worker(bool wake) {
+    if (wake) pthread_cond_signal(&S.work);
 }
 
 static void runq_push(ferro_g *g) {
@@ -436,6 +449,7 @@ static void all_remove(ferro_g *g) {
  * on one thread without waking any other. If it doesn't wait, an idle
  * worker watches, and takes the woken goroutine after 1 to 2 ms. */
 static void ready(ferro_g *g, worker *w) {
+    bool wake = false;
     pthread_mutex_lock(&S.lock);
     if (w != NULL && !w->blocking) {
         ferro_g *old = w->runnext;
@@ -443,16 +457,17 @@ static void ready(ferro_g *g, worker *w) {
         w->runnext_seen = false;
         if (old != NULL) {
             runq_push(old);
-            signal_work();
+            wake = want_worker();
         } else {
             S.nrunnext++;
-            if (!S.watcher) signal_work();
+            if (!S.watcher) wake = want_worker();
         }
     } else {
         runq_push(g);
-        signal_work();
+        wake = want_worker();
     }
     pthread_mutex_unlock(&S.lock);
+    wake_worker(wake);
 }
 
 /* Moves to the run queue each `runnext` that was there at the last look. */
@@ -600,18 +615,23 @@ static void run_g(worker *w, ferro_g *g) {
         for (int i = 0; i < n; i++) spin_unlock(locks[i]);
         break;
     }
-    case ACT_SLEEP:
+    case ACT_SLEEP: {
         spin_unlock(&T.lock);
+        /* An idle worker may wait for a later timer. */
         pthread_mutex_lock(&S.lock);
-        signal_work(); /* an idle worker may wait for a later timer */
+        bool wake = want_worker();
         pthread_mutex_unlock(&S.lock);
+        wake_worker(wake);
         break;
-    case ACT_YIELD:
+    }
+    case ACT_YIELD: {
         pthread_mutex_lock(&S.lock);
         runq_push(g);
-        signal_work();
+        bool wake = want_worker();
         pthread_mutex_unlock(&S.lock);
+        wake_worker(wake);
         break;
+    }
     case ACT_EXIT: g_free(g); break;
     }
 }
@@ -658,7 +678,10 @@ static _Noreturn void worker_loop(worker *w) {
         }
         if (g != NULL) {
             S.nrunning++;
+            /* Pass the wake-up on while there is more to do. */
+            bool wake = S.runq_head != NULL && S.nrunning < S.nprocs && want_worker();
             pthread_mutex_unlock(&S.lock);
+            wake_worker(wake);
             run_g(w, g);
             pthread_mutex_lock(&S.lock);
             S.nrunning--;
@@ -679,6 +702,7 @@ static _Noreturn void worker_loop(worker *w) {
         S.nidle++;
         wait_until(&S.work, deadline);
         S.nidle--;
+        if (S.nwaking > 0) S.nwaking--;
         if (watching) {
             S.watcher = false;
             steal_stale();
@@ -781,8 +805,9 @@ static void g_start(ferro_g *g, bool is_main) {
     if (g->rand == 0) g->rand = 1;
     all_append(g);
     runq_push(g);
-    signal_work();
+    bool wake = want_worker();
     pthread_mutex_unlock(&S.lock);
+    wake_worker(wake);
 }
 
 static uint64_t next_rand(ferro_g *g) {
@@ -1345,8 +1370,9 @@ ferro_chan *ferro_after_ms(int64_t ms) {
     timer_add(deadline_after(ms), NULL, c);
     spin_unlock(&T.lock);
     pthread_mutex_lock(&S.lock);
-    signal_work();
+    bool wake = want_worker();
     pthread_mutex_unlock(&S.lock);
+    wake_worker(wake);
     return c;
 }
 
@@ -1366,13 +1392,14 @@ void ferro_block_enter(void) {
     if (S.nshare_wait > 0) pthread_cond_signal(&S.share);
     /* Some thread must take this one's share. Before the first goroutine,
      * nothing else can run, unless a timer is due to send. */
-    bool need = false;
+    bool need = false, wake = false;
     if (S.nidle > 0) {
-        signal_work();
+        wake = want_worker();
     } else {
         need = workers_started || S.runq_head != NULL || timers_pending();
     }
     pthread_mutex_unlock(&S.lock);
+    wake_worker(wake);
     if (need) start_thread();
 }
 
@@ -1387,8 +1414,9 @@ void ferro_block_exit(void) {
     S.nblocking--;
     S.nrunning++;
     w->blocking = false;
-    if (S.runq_head != NULL && S.nrunning < S.nprocs) signal_work();
+    bool wake = S.runq_head != NULL && S.nrunning < S.nprocs && want_worker();
     pthread_mutex_unlock(&S.lock);
+    wake_worker(wake);
 }
 
 /* ----- ending ---------------------------------------------------------------------------- */

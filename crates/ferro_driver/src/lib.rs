@@ -418,8 +418,25 @@ pub fn build_c(
     std::fs::write(dir.join("main.c"), c).map_err(io)?;
     std::fs::write(dir.join(ferro_runtime::HEADER_NAME), ferro_runtime::HEADER).map_err(io)?;
     std::fs::write(dir.join(ferro_runtime::SOURCE_NAME), ferro_runtime::SOURCE).map_err(io)?;
+    // Only a program that uses goroutines gets the scheduler, and threads.
+    let sched = ferro_runtime::uses_scheduler(c);
+    if sched {
+        std::fs::write(
+            dir.join(ferro_runtime::SCHED_HEADER_NAME),
+            ferro_runtime::SCHED_HEADER,
+        )
+        .map_err(io)?;
+        std::fs::write(
+            dir.join(ferro_runtime::SCHED_SOURCE_NAME),
+            ferro_runtime::SCHED_SOURCE,
+        )
+        .map_err(io)?;
+    }
 
     cmd.arg("-std=c11");
+    if sched {
+        cmd.arg("-DFERRO_SCHED=1");
+    }
     if opts.sanitize {
         cmd.args([
             "-O1",
@@ -440,8 +457,11 @@ pub fn build_c(
         .arg("-o")
         .arg(absolute_out)
         .arg("main.c")
-        .arg(ferro_runtime::SOURCE_NAME)
-        .arg("-lm")
+        .arg(ferro_runtime::SOURCE_NAME);
+    if sched {
+        cmd.args([ferro_runtime::SCHED_SOURCE_NAME, "-lpthread"]);
+    }
+    cmd.arg("-lm")
         // For its own temporary files, which it leaves behind when killed.
         .env("TMPDIR", std::path::absolute(&dir).map_err(io)?);
     let result = stage("cc", timings, || interrupt::run(cmd));
