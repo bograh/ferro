@@ -9,6 +9,28 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Around calls that may block the thread: with goroutines, the thread
+ * hands its share of them to another while it waits. */
+#if FERRO_SCHED
+#define BLOCK_ENTER() ferro_block_enter()
+#define BLOCK_EXIT() ferro_block_exit()
+#else
+#define BLOCK_ENTER() ((void)0)
+#define BLOCK_EXIT() ((void)0)
+#endif
+
+/* ThreadSanitizer can't see the lock on a FILE, but sees the buffer that
+ * the inlined `getc_unlocked` reads. These tell it about the lock. */
+#if FERRO_SCHED && FERRO_TSAN
+void __tsan_acquire(void *addr);
+void __tsan_release(void *addr);
+#define FILE_LOCKED(f) __tsan_acquire(f)
+#define FILE_UNLOCKING(f) __tsan_release(f)
+#else
+#define FILE_LOCKED(f) ((void)0)
+#define FILE_UNLOCKING(f) ((void)0)
+#endif
+
 void ferro_panic(const char *msg, const char *loc) {
     ferro_buf b;
     ferro_panic_start(&b, loc);
@@ -18,6 +40,18 @@ void ferro_panic(const char *msg, const char *loc) {
 
 void ferro_panic_start(ferro_buf *b, const char *loc) {
     ferro_buf_init(b);
+#if FERRO_SCHED
+    /* With goroutines, the message names the one that panics. */
+    int64_t id = ferro_goroutine_id();
+    if (id >= 0) {
+        ferro_write_str(b, "panic in goroutine ", 19);
+        ferro_write_i64(b, id);
+        ferro_write_str(b, " at ", 4);
+        ferro_write_str(b, loc, strlen(loc));
+        ferro_write_str(b, ": ", 2);
+        return;
+    }
+#endif
     ferro_write_str(b, "panic at ", 9);
     ferro_write_str(b, loc, strlen(loc));
     ferro_write_str(b, ": ", 2);
@@ -25,6 +59,10 @@ void ferro_panic_start(ferro_buf *b, const char *loc) {
 
 void ferro_panic_end(ferro_buf *b) {
     ferro_write_newline(b);
+#if FERRO_SCHED
+    /* Only the first panic is printed; a later one stops here. */
+    ferro_sched_panic_claim();
+#endif
     /* What the program printed comes first. */
     fflush(stdout);
     ferro_buf_print(b, stderr);
@@ -33,6 +71,16 @@ void ferro_panic_end(ferro_buf *b) {
 }
 
 static _Noreturn void out_of_memory(void) {
+#if FERRO_SCHED
+    ferro_sched_panic_claim();
+    int64_t id = ferro_goroutine_id();
+    if (id >= 0) {
+        fflush(stdout);
+        fprintf(stderr, "panic in goroutine %" PRId64 ": out of memory\n", id);
+        fflush(stderr);
+        _Exit(101);
+    }
+#endif
     fflush(stdout);
     fputs("panic: out of memory\n", stderr);
     fflush(stderr);
@@ -620,14 +668,18 @@ bool ferro_read_line(ferro_string *out) {
     int c = EOF;
     bool any = false;
     /* The lock is held for the whole line, so the line is read whole. */
+    BLOCK_ENTER();
     flockfile(stdin);
+    FILE_LOCKED(stdin);
     while ((c = getc_unlocked(stdin)) != EOF) {
         any = true;
         if (c == '\n') break;
         char byte = (char)c;
         string_append(&line, &byte, 1);
     }
+    FILE_UNLOCKING(stdin);
     funlockfile(stdin);
+    BLOCK_EXIT();
     if (!any) return false;
     if (c == '\n' && line.len > 0 && line.ptr[line.len - 1] == '\r') line.len--;
     *out = utf8_lossy(line);
@@ -658,10 +710,12 @@ bool ferro_read_file(const ferro_string *path, ferro_string *out, ferro_string *
     if (path->len > 0) memcpy(name, path->ptr, path->len);
     name[path->len] = '\0';
     errno = 0;
+    BLOCK_ENTER();
     FILE *f = fopen(name, "rb");
     ferro_free(name);
     if (f == NULL) {
         int code = errno != 0 ? errno : EIO;
+        BLOCK_EXIT();
         return file_error(err, path, strerror(code), code);
     }
     ferro_string text = ferro_string_new();
@@ -672,6 +726,7 @@ bool ferro_read_file(const ferro_string *path, ferro_string *out, ferro_string *
     /* Reading a directory fails here, with EISDIR. */
     int code = ferror(f) ? (errno != 0 ? errno : EIO) : 0;
     fclose(f);
+    BLOCK_EXIT();
     if (code != 0) {
         ferro_string_drop(&text);
         return file_error(err, path, strerror(code), code);
