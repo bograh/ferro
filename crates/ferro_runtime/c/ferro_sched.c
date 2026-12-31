@@ -996,6 +996,8 @@ static entry local_work(worker *w) {
             gq_push(g);
             pthread_mutex_unlock(&S.lock);
         }
+        /* Two are runnable now; an idle worker may take one. */
+        wakep();
     }
     g = runq_get(w);
     if (g == 0) g = gq_take_locked(w);
