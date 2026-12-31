@@ -17,7 +17,7 @@ use ferro_sema::BuiltinEnum;
 use panic::PanicFns;
 use types::{
     GenTypes, box_inner_fn, box_new_fn, c_type, clone_value, closure_value, drop_elem_fn, drop_fn,
-    empty_value, empty_vec, field_name, fn_value, int_c_type, op_value, user_string,
+    empty_value, empty_vec, field_name, fn_value, int_c_type, mutex_value, op_value, user_string,
     variant_field_name, vec_fn, write_value,
 };
 
@@ -628,6 +628,7 @@ impl FnGen<'_> {
                     | TyKind::Ref(..)
                     | TyKind::Dyn(_)
                     | TyKind::Task(_)
+                    | TyKind::Mutex(_)
                     | TyKind::Chan(..)
                     | TyKind::Fn { .. }
                     | TyKind::FnRef { .. }
@@ -926,6 +927,39 @@ impl FnGen<'_> {
         let _ = writeln!(self.out, "    {line}");
     }
 
+    /// An operation on a mutex. `Lock` and `Unlock` get a pointer to it;
+    /// `at` is the mutex in the source, which the deadlock report shows.
+    fn mutex_call(&mut self, op: MutexOp, at: Span, args: &[Operand], dest: &Place) {
+        let tcx = &self.m.tcx;
+        let dest_ty = self.f.place_ty(tcx, dest);
+        let a = self.operand(&args[0]);
+        let dest = self.place(dest);
+        let line = match op {
+            MutexOp::New => {
+                let inner = tcx.mutex_inner(dest_ty).expect("checked by validate");
+                let value = mutex_value(self.m, "ferro_m", inner);
+                format!(
+                    "{{ ferro_mutex *ferro_m = ferro_alloc(sizeof(ferro_mutex) + sizeof({})); \
+                     ferro_mutex_init(ferro_m); *{value} = {a}; {dest} = ferro_m; }}",
+                    c_type(self.m, inner),
+                )
+            }
+            MutexOp::IntoInner => {
+                let value = mutex_value(self.m, "ferro_m", dest_ty);
+                format!("{{ ferro_mutex *ferro_m = {a}; {dest} = *{value}; ferro_free(ferro_m); }}")
+            }
+            MutexOp::Lock => {
+                let inner = tcx.deref_target(dest_ty).expect("checked by validate");
+                let what = c_string(&format!("{}.lock(..)", self.source_text(at)));
+                let loc = self.loc(self.span);
+                let value = mutex_value(self.m, &format!("*{a}"), inner);
+                format!("ferro_mutex_lock(*{a}, {what}, {loc}); {dest} = {value};")
+            }
+            MutexOp::Unlock => format!("ferro_mutex_unlock(*{a}); {dest} = 0;"),
+        };
+        let _ = writeln!(self.out, "    {line}");
+    }
+
     /// The source text at `span`, on one line, for messages.
     fn source_text(&self, span: Span) -> String {
         let file = self.sources.file_at(span.lo);
@@ -1162,6 +1196,7 @@ impl FnGen<'_> {
                     Callee::Rc(f) => self.rc_call(*f, args, dest),
                     Callee::ChanNew => self.chan_new(args, dest),
                     Callee::Chan(cm, at) => self.chan_call(*cm, *at, args, dest),
+                    Callee::Mutex(f, at) => self.mutex_call(*f, *at, args, dest),
                     Callee::ReadLine | Callee::ReadFile => self.io_call(callee, args, dest),
                     Callee::Go(_) => {
                         let n = self.go_sites.number(self.f, self.block);

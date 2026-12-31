@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use ferro_diag::Span;
 pub use ferro_sema::{
-    AdtDef, ChanEnd, ChanMethod, EnumFn, FloatTy, FmtPiece, IntTy, ParamId, RcFn, StringMethod,
-    TimeFn, TraitId, Ty, TyCtx, TyKind, VecFn, VecMethod,
+    AdtDef, ChanEnd, ChanMethod, EnumFn, FloatTy, FmtPiece, IntTy, MutexFn, ParamId, RcFn,
+    StringMethod, TimeFn, TraitId, Ty, TyCtx, TyKind, VecFn, VecMethod,
 };
 pub use ferro_sema::{Bound, Op};
 pub use ferro_syntax::ast::PackageId;
@@ -332,6 +332,10 @@ pub enum Callee {
     /// Both may wait. The span is that of the handle in the source, which
     /// the deadlock report shows with the call: `rx.recv()`.
     Chan(ChanMethod, Span),
+    /// An operation on a mutex. `m.lock(f)` is a `Lock`, the call of `f`
+    /// with the reference that it gives, and an `Unlock`. The span is that
+    /// of the mutex in the source, for the deadlock report: `m.lock(..)`.
+    Mutex(MutexOp, Span),
     /// `read_line()`: the next line of standard input as an
     /// `Option[String]`, without its line ending; `None` at the end of the
     /// input.
@@ -348,6 +352,32 @@ pub enum Callee {
     TaskJoin,
     /// A function of `std.time`, with its arguments.
     Time(TimeFn),
+}
+
+/// What `Callee::Mutex` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MutexOp {
+    /// `Mutex.new(v: T) -> Mutex[T]`.
+    New,
+    /// `Mutex.into_inner(m: Mutex[T]) -> T`.
+    IntoInner,
+    /// `(m: &Mutex[T]) -> &mut T`: waits for the mutex and holds it. Panics
+    /// if the running goroutine holds it already.
+    Lock,
+    /// `(m: &Mutex[T])`: lets go of the mutex, which the running goroutine
+    /// holds.
+    Unlock,
+}
+
+impl MutexOp {
+    pub fn name(self) -> &'static str {
+        match self {
+            MutexOp::New => "new",
+            MutexOp::IntoInner => "into_inner",
+            MutexOp::Lock => "lock",
+            MutexOp::Unlock => "unlock",
+        }
+    }
 }
 
 /// What a goroutine calls.
@@ -382,6 +412,7 @@ impl Callee {
             | Callee::Rc(_)
             | Callee::ChanNew
             | Callee::Chan(..)
+            | Callee::Mutex(..)
             | Callee::ReadLine
             | Callee::ReadFile => None,
         }
@@ -407,6 +438,7 @@ impl Callee {
             | Callee::Rc(_)
             | Callee::ChanNew
             | Callee::Chan(..)
+            | Callee::Mutex(..)
             | Callee::ReadLine
             | Callee::ReadFile => &mut [],
         }
@@ -422,7 +454,8 @@ impl Callee {
             | Callee::TaskJoin
             | Callee::Time(_)
             | Callee::ChanNew
-            | Callee::Chan(..) => true,
+            | Callee::Chan(..)
+            | Callee::Mutex(..) => true,
             Callee::Fn(..)
             | Callee::Dyn(..)
             | Callee::Value(_)
@@ -443,9 +476,10 @@ impl Callee {
     }
 }
 
-/// Whether a value of type `ty` needs the scheduler of the runtime: a task.
+/// Whether a value of type `ty` needs the scheduler of the runtime: a task
+/// or a mutex.
 pub fn needs_scheduler(tcx: &TyCtx, ty: Ty) -> bool {
-    matches!(tcx.kind(ty), TyKind::Task(_))
+    matches!(tcx.kind(ty), TyKind::Task(_) | TyKind::Mutex(_))
 }
 
 #[derive(Clone, Debug)]

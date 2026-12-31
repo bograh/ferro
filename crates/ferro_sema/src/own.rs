@@ -19,7 +19,8 @@ use ferro_syntax::ast::*;
 use crate::check::{Checker, Generic};
 use crate::expr::PlaceMut;
 use crate::{
-    ArgUse, BuiltinEnum, Capture, CaptureBy, ClosureMode, LocalId, MethodRes, RcFn, Res, Ty, TyKind,
+    ArgUse, BuiltinEnum, Capture, CaptureBy, ClosureMode, LocalId, MethodRes, MutexFn, RcFn, Res,
+    Ty, TyKind,
 };
 
 /// Where a type is written, for the E0310 checks.
@@ -340,6 +341,7 @@ impl Checker<'_> {
         match self.t.method.get(&e)? {
             MethodRes::BoxNew => Some("a `Box` can't hold a reference"),
             MethodRes::Rc(RcFn::New) => Some("an `Rc` can't hold a reference"),
+            MethodRes::Mutex(MutexFn::New) => Some("a `Mutex` can't hold a reference"),
             // Dropping a reference does nothing: it is a mistake.
             MethodRes::MemDrop => Some("`std.mem.drop` takes a value, not a reference"),
             MethodRes::Rc(RcFn::TryUnwrap | RcFn::PtrEq | RcFn::Count)
@@ -366,7 +368,8 @@ impl Checker<'_> {
             | MethodRes::VariantToOption(_)
             | MethodRes::EnumFn(_)
             | MethodRes::VecFn(_)
-            | MethodRes::Chan(_) => None,
+            | MethodRes::Chan(_)
+            | MethodRes::Mutex(MutexFn::IntoInner | MutexFn::Lock) => None,
         }
     }
 

@@ -209,6 +209,8 @@ pub enum MethodRes {
     /// `tx.send(v)` or `rx.recv()`. The receiver is borrowed (through any
     /// references and boxes).
     Chan(ChanMethod),
+    /// `Mutex.new(v)`, `Mutex.into_inner(m)` or `m.lock(f)`.
+    Mutex(MutexFn),
     /// `std.mem.swap(a, b)`: exchanges the values behind two `&mut T`.
     MemSwap,
     /// `std.mem.replace(dest, v)`: stores `v` behind the `&mut T` `dest`
@@ -272,9 +274,10 @@ impl MethodRes {
             MethodRes::Op(op, _) => Some(op.receiver()),
             MethodRes::String(m) => Some(m.receiver()),
             MethodRes::Vec(m) => Some(m.receiver()),
-            MethodRes::Clone | MethodRes::IsVariant(_) | MethodRes::Chan(_) => {
-                Some(ReceiverKind::Ref)
-            }
+            MethodRes::Clone
+            | MethodRes::IsVariant(_)
+            | MethodRes::Chan(_)
+            | MethodRes::Mutex(MutexFn::Lock) => Some(ReceiverKind::Ref),
             // Its field is only borrowed.
             MethodRes::Field { mutable: false, .. } => Some(ReceiverKind::Ref),
             MethodRes::Field { mutable: true, .. } => Some(ReceiverKind::RefMut),
@@ -290,6 +293,7 @@ impl MethodRes {
             | MethodRes::BoxNew
             | MethodRes::BoxInner
             | MethodRes::Rc(_)
+            | MethodRes::Mutex(MutexFn::New | MutexFn::IntoInner)
             | MethodRes::MemSwap
             | MethodRes::MemReplace
             | MethodRes::MemTake
@@ -315,10 +319,13 @@ impl MethodRes {
             | MethodRes::EnumFn(_)
             | MethodRes::VecFn(_)
             | MethodRes::Chan(_)
+            | MethodRes::Mutex(MutexFn::Lock)
             | MethodRes::Field { .. } => ArgUse::Params,
-            MethodRes::BoxNew | MethodRes::BoxInner | MethodRes::UnwrapOr | MethodRes::MemDrop => {
-                ArgUse::Owned
-            }
+            MethodRes::BoxNew
+            | MethodRes::BoxInner
+            | MethodRes::UnwrapOr
+            | MethodRes::MemDrop
+            | MethodRes::Mutex(MutexFn::New | MutexFn::IntoInner) => ArgUse::Owned,
             MethodRes::Rc(f) => f.args(),
             MethodRes::Cast(_)
             | MethodRes::Clone
@@ -328,6 +335,30 @@ impl MethodRes {
             | MethodRes::IsVariant(_)
             | MethodRes::Unwrap
             | MethodRes::VariantToOption(_) => ArgUse::None,
+        }
+    }
+}
+
+/// The functions of `Mutex[T]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MutexFn {
+    /// `Mutex.new(v: T) -> Mutex[T]`: a new mutex that holds `v`.
+    New,
+    /// `Mutex.into_inner(m: Mutex[T]) -> T`: takes the value out.
+    IntoInner,
+    /// `m.lock(f: &mut fn(&mut T) -> R) -> R`: waits for the mutex, calls
+    /// `f` with its value, and lets go. The receiver is borrowed (through
+    /// any references, boxes and `Rc`s). Locking a mutex that the same
+    /// goroutine holds panics.
+    Lock,
+}
+
+impl MutexFn {
+    pub fn name(self) -> &'static str {
+        match self {
+            MutexFn::New => "new",
+            MutexFn::IntoInner => "into_inner",
+            MutexFn::Lock => "lock",
         }
     }
 }

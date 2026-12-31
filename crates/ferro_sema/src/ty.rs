@@ -170,6 +170,9 @@ pub enum TyKind {
     /// `join` waits for the value; dropping the handle lets the goroutine
     /// go on alone. It can't be cloned, so one goroutine at most joins it.
     Task(Ty),
+    /// `Mutex[T]`: a `T` on the heap that one goroutine at a time may
+    /// change, inside `m.lock(f)`. It can't be cloned.
+    Mutex(Ty),
     /// `Sender[T]` or `Receiver[T]`: a handle to one end of a channel of
     /// `T`s. A clone is another handle to the same channel. The channel
     /// is freed with the last handle of either kind, and drops the values
@@ -620,6 +623,7 @@ impl TyCtx {
             | TyKind::Vec(_)
             | TyKind::Rc(_)
             | TyKind::Task(_)
+            | TyKind::Mutex(_)
             | TyKind::Chan(..)
             | TyKind::Int(_)
             | TyKind::Float(_)
@@ -642,7 +646,7 @@ impl TyCtx {
         };
         self.has_fn |= matches!(kind, TyKind::Fn { .. } | TyKind::FnRef { .. });
         self.has_dyn |= matches!(kind, TyKind::Dyn(_));
-        self.has_task |= matches!(kind, TyKind::Task(_));
+        self.has_task |= matches!(kind, TyKind::Task(_) | TyKind::Mutex(_));
         self.has_chan |= matches!(kind, TyKind::Chan(..));
         self.types.push(info);
         self.map.insert(kind, ty);
@@ -665,7 +669,8 @@ impl TyCtx {
             | TyKind::Box(inner)
             | TyKind::Vec(inner)
             | TyKind::Rc(inner)
-            | TyKind::Task(inner) => std::slice::from_ref(inner),
+            | TyKind::Task(inner)
+            | TyKind::Mutex(inner) => std::slice::from_ref(inner),
             TyKind::Chan(_, inner) => std::slice::from_ref(inner),
             TyKind::Adt(id) => match &self.adt(*id).generic {
                 Some((_, args)) => args,
@@ -933,6 +938,10 @@ impl TyCtx {
                 let inner = self.subst_inner(inner, map, done);
                 self.intern(TyKind::Task(inner))
             }
+            TyKind::Mutex(inner) => {
+                let inner = self.subst_inner(inner, map, done);
+                self.intern(TyKind::Mutex(inner))
+            }
             TyKind::Chan(end, inner) => {
                 let inner = self.subst_inner(inner, map, done);
                 self.intern(TyKind::Chan(end, inner))
@@ -1027,7 +1036,7 @@ impl TyCtx {
     /// of a `ty` would have to clone, if there is one. A function may have
     /// captured things that can't be cloned, nothing says how to copy a
     /// value of a type that isn't known, and only one goroutine may join a
-    /// task. A clone of a reference or an `Rc` leaves alone what it points
+    /// task or lock a mutex. A clone of a reference or an `Rc` leaves alone what it points
     /// to. For messages: `find_impl` decides whether a type is `Clone`.
     pub fn never_cloned(&self, ty: Ty) -> Option<Ty> {
         if !self.has_fn && !self.has_dyn && !self.has_task {
@@ -1045,7 +1054,8 @@ impl TyCtx {
                 | TyKind::FnRef { .. }
                 | TyKind::Env(_)
                 | TyKind::Dyn(_)
-                | TyKind::Task(_) => {
+                | TyKind::Task(_)
+                | TyKind::Mutex(_) => {
                     return Some(ty);
                 }
                 TyKind::Tuple(elems) => todo.extend(elems),
@@ -1086,6 +1096,7 @@ impl TyCtx {
                 TyKind::Ref(..)
                 | TyKind::Rc(_)
                 | TyKind::Task(_)
+                | TyKind::Mutex(_)
                 | TyKind::Chan(..)
                 | TyKind::Fn { .. }
                 | TyKind::FnRef { .. }
@@ -1200,6 +1211,7 @@ impl TyCtx {
             | TyKind::Vec(_)
             | TyKind::Rc(_)
             | TyKind::Task(_)
+            | TyKind::Mutex(_)
             | TyKind::Chan(..)
             | TyKind::Fn { .. }
             | TyKind::Dyn(_)
@@ -1293,6 +1305,14 @@ impl TyCtx {
     pub fn task_result(&self, ty: Ty) -> Option<Ty> {
         match self.kind(ty) {
             TyKind::Task(inner) => Some(*inner),
+            _ => None,
+        }
+    }
+
+    /// For `Mutex[T]`, the contents type `T`; otherwise `None`.
+    pub fn mutex_inner(&self, ty: Ty) -> Option<Ty> {
+        match self.kind(ty) {
+            TyKind::Mutex(inner) => Some(*inner),
             _ => None,
         }
     }
@@ -1421,6 +1441,7 @@ impl TyCtx {
             | TyKind::Vec(_)
             | TyKind::Rc(_)
             | TyKind::Task(_)
+            | TyKind::Mutex(_)
             | TyKind::Chan(..)
             | TyKind::Dyn(_)
             | TyKind::Fn { .. } => true,
@@ -1493,6 +1514,7 @@ impl TyCtx {
             | TyKind::Vec(_)
             | TyKind::Rc(_)
             | TyKind::Task(_)
+            | TyKind::Mutex(_)
             | TyKind::Chan(..)
             | TyKind::Fn { .. }
             | TyKind::Dyn(_)
@@ -1647,6 +1669,7 @@ impl TyCtx {
             TyKind::Vec(_) => ("Vec[", "]"),
             TyKind::Rc(_) => ("Rc[", "]"),
             TyKind::Task(_) => ("Task[", "]"),
+            TyKind::Mutex(_) => ("Mutex[", "]"),
             TyKind::Chan(end, _) => {
                 out.push_str(end.name());
                 ("[", "]")

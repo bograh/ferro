@@ -199,6 +199,7 @@ fn callee_ops(
         | Callee::String(_)
         | Callee::Rc(_)
         | Callee::Chan(..)
+        | Callee::Mutex(..)
         | Callee::ReadLine
         | Callee::ReadFile
         | Callee::TaskJoin

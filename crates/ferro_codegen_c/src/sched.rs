@@ -150,7 +150,12 @@ fn size_at_most(m: &FirModule, ty: Ty) -> u64 {
     match m.tcx.kind(ty) {
         TyKind::Int(_) | TyKind::Float(_) | TyKind::Char => 8,
         TyKind::Bool | TyKind::Unit | TyKind::Never | TyKind::Error => 1,
-        TyKind::Ref(..) | TyKind::Box(_) | TyKind::Rc(_) | TyKind::Task(_) | TyKind::Chan(..) => 16,
+        TyKind::Ref(..)
+        | TyKind::Box(_)
+        | TyKind::Rc(_)
+        | TyKind::Task(_)
+        | TyKind::Mutex(_)
+        | TyKind::Chan(..) => 16,
         TyKind::String | TyKind::Vec(_) | TyKind::Fn { .. } | TyKind::FnRef { .. } => 24,
         TyKind::Tuple(elems) | TyKind::Env(elems) => all(elems),
         TyKind::Adt(id) => {

@@ -153,6 +153,7 @@ impl Cx<'_> {
             | TyKind::Vec(_)
             | TyKind::Rc(_)
             | TyKind::Task(_)
+            | TyKind::Mutex(_)
             | TyKind::Chan(..)
             | TyKind::Dyn(_)
             | TyKind::Param(_)

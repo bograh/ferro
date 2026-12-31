@@ -165,6 +165,9 @@ impl Checker<'_> {
         if self.t.tcx.task_result(ty).is_some() {
             return (name == "join").then_some(0);
         }
+        if self.t.tcx.mutex_inner(ty).is_some() {
+            return (name == "lock").then_some(1);
+        }
         if let Some(which) = self.t.tcx.builtin_enum_of(ty) {
             let methods: &[&str] = match which {
                 BuiltinEnum::Option => &["is_some", "is_none", "unwrap"],

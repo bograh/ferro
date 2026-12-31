@@ -532,6 +532,7 @@ impl Checker<'_> {
                 | TyKind::Vec(_)
                 | TyKind::Rc(_)
                 | TyKind::Task(_)
+                | TyKind::Mutex(_)
                 | TyKind::Chan(..)
                 | TyKind::Env(_) => {}
             }

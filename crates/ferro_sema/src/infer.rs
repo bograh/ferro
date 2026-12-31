@@ -460,6 +460,7 @@ impl Checker<'_> {
             },
             TyKind::Rc(_) => matches!(b, TyKind::Rc(_)),
             TyKind::Task(_) => matches!(b, TyKind::Task(_)),
+            TyKind::Mutex(_) => matches!(b, TyKind::Mutex(_)),
             TyKind::Chan(a, _) => matches!(b, TyKind::Chan(b, _) if a == b),
             TyKind::Adt(_) => {
                 matches!(b, TyKind::Adt(_)) && self.decl_of(declared) == self.decl_of(found)
@@ -563,6 +564,9 @@ impl Checker<'_> {
                         Some(_) => Needs::Nothing,
                         None => Needs::Hint,
                     };
+                }
+                if self.is_mutex_name(*recv) {
+                    return args.first().map_or(Needs::Nothing, |a| self.needs(*a));
                 }
                 if self.is_rc_name(*recv) {
                     return match RcFn::named(self.name(name.sym)) {

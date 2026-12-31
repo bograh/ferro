@@ -180,6 +180,7 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
                     Callee::Rc(f) => format!("Rc.{}", f.name()),
                     Callee::ChanNew => "chan".to_string(),
                     Callee::Chan(cm, _) => format!("chan.{}", cm.name()),
+                    Callee::Mutex(f, _) => format!("Mutex.{}", f.name()),
                     Callee::ReadLine => "read_line".to_string(),
                     Callee::ReadFile => "read_file".to_string(),
                     Callee::Go(GoFn::Fn(i, _)) => format!("go {}", m.fns[*i].name),

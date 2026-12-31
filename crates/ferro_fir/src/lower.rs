@@ -48,6 +48,7 @@ mod chan;
 mod closure;
 mod for_loop;
 mod go;
+mod mutex;
 mod option;
 mod panic;
 mod pat;
@@ -904,6 +905,7 @@ impl<'a> FnLowerer<'a> {
                 MethodRes::String(m) => self.lower_string_method(dest, m, *recv, args, span),
                 MethodRes::Rc(f) => self.lower_rc_fn(dest, f, args, span),
                 MethodRes::Chan(m) => self.lower_chan_method(dest, m, *recv, args, span),
+                MethodRes::Mutex(f) => self.lower_mutex_fn(dest, f, e, *recv, args, span),
                 MethodRes::VecNew => self.assign(dest, Rvalue::Vec(self.t.ty(e), vec![]), span),
                 MethodRes::Vec(m) => self.lower_vec_method(dest, m, *recv, args, span),
                 MethodRes::BoxInner => {

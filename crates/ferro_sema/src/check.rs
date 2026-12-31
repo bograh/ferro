@@ -374,6 +374,7 @@ impl Checker<'_> {
                     TypeCtor::Builtin(Generic::Vec) => self.t.tcx.intern(TyKind::Vec(args[0])),
                     TypeCtor::Builtin(Generic::Rc) => self.t.tcx.intern(TyKind::Rc(args[0])),
                     TypeCtor::Builtin(Generic::Task) => self.t.tcx.intern(TyKind::Task(args[0])),
+                    TypeCtor::Builtin(Generic::Mutex) => self.t.tcx.intern(TyKind::Mutex(args[0])),
                     TypeCtor::Builtin(Generic::Chan(end)) => {
                         self.t.tcx.intern(TyKind::Chan(end, args[0]))
                     }
@@ -1195,6 +1196,7 @@ pub(crate) enum Generic {
     Vec,
     Rc,
     Task,
+    Mutex,
     Option,
     Result,
     Chan(ChanEnd),
@@ -1215,7 +1217,7 @@ impl Generic {
     pub(crate) fn is_reserved(self) -> bool {
         match self {
             Generic::Box | Generic::Vec | Generic::Option | Generic::Result => true,
-            Generic::Rc | Generic::Task | Generic::Chan(_) => false,
+            Generic::Rc | Generic::Task | Generic::Mutex | Generic::Chan(_) => false,
         }
     }
 
@@ -1225,6 +1227,7 @@ impl Generic {
             "Vec" => Generic::Vec,
             "Rc" => Generic::Rc,
             "Task" => Generic::Task,
+            "Mutex" => Generic::Mutex,
             "Option" => Generic::Option,
             "Result" => Generic::Result,
             "Sender" => Generic::Chan(ChanEnd::Sender),
@@ -1239,6 +1242,7 @@ impl Generic {
             | Generic::Vec
             | Generic::Rc
             | Generic::Task
+            | Generic::Mutex
             | Generic::Option
             | Generic::Chan(_) => 1,
             Generic::Result => 2,
@@ -1251,6 +1255,7 @@ impl Generic {
             Generic::Vec => "say what the vector holds, e.g. `Vec[int]`",
             Generic::Rc => "say what the `Rc` holds, e.g. `Rc[int]`",
             Generic::Task => "say what the goroutine gives, e.g. `Task[int]`",
+            Generic::Mutex => "say what the mutex holds, e.g. `Mutex[int]`",
             Generic::Option => "say what it may hold, e.g. `Option[int]`",
             Generic::Result => "name the value type and the error type, e.g. `Result[int, bool]`",
             Generic::Chan(ChanEnd::Sender) => "say what the channel holds, e.g. `Sender[int]`",
@@ -1266,6 +1271,7 @@ impl Generic {
             Generic::Vec => "a `Vec`",
             Generic::Rc => "an `Rc`",
             Generic::Task => "a `Task`",
+            Generic::Mutex => "a `Mutex`",
             Generic::Option => "an `Option`",
             Generic::Result => "a `Result`",
             Generic::Chan(ChanEnd::Sender) => "a `Sender`",
