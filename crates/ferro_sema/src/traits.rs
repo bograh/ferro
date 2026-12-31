@@ -192,6 +192,7 @@ pub enum TyCtor {
     Tuple(usize),
     Box,
     Rc,
+    Task,
     Vec,
     /// A struct or enum without type parameters.
     Adt(AdtId),
@@ -324,6 +325,7 @@ impl TyCtx {
             TyKind::Box(inner) | TyKind::Rc(inner) if self.dyn_of(*inner).is_some() => None,
             TyKind::Box(_) => Some(TyCtor::Box),
             TyKind::Rc(_) => Some(TyCtor::Rc),
+            TyKind::Task(_) => Some(TyCtor::Task),
             TyKind::Vec(_) => Some(TyCtor::Vec),
             TyKind::Adt(id) => Some(match &self.adt(*id).generic {
                 Some((t, _)) => TyCtor::Template(*t),
@@ -516,6 +518,8 @@ impl TyCtx {
                 TyKind::Fn { .. } | TyKind::FnRef { .. } | TyKind::Env(_) => return missing(ty),
                 // Its table has no clone.
                 TyKind::Dyn(_) => return missing(ty),
+                // Only one goroutine may join it.
+                TyKind::Task(_) => return missing(ty),
                 TyKind::Tuple(_)
                 | TyKind::Adt(_)
                 | TyKind::Box(_)
@@ -561,6 +565,7 @@ impl TyCtx {
             TyKind::Adt(id) => self.adt_has_ops(self.adt(*id)),
             TyKind::Param(_)
             | TyKind::Ref(..)
+            | TyKind::Task(_)
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
             | TyKind::Dyn(_)
@@ -584,6 +589,7 @@ impl TyCtx {
             TyKind::Unit
             | TyKind::Param(_)
             | TyKind::Ref(..)
+            | TyKind::Task(_)
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
             | TyKind::Dyn(_)
@@ -607,6 +613,7 @@ impl TyCtx {
             TyKind::Float(_)
             | TyKind::Param(_)
             | TyKind::Ref(..)
+            | TyKind::Task(_)
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
             | TyKind::Dyn(_)
@@ -639,6 +646,7 @@ impl TyCtx {
             | TyKind::Ref(..)
             | TyKind::Box(_)
             | TyKind::Rc(_)
+            | TyKind::Task(_)
             | TyKind::Vec(_)
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
@@ -700,6 +708,12 @@ impl TyCtx {
             TyKind::Rc(inner) => match op {
                 Op::Clone => vec![],
                 Op::Eq | Op::Ord | Op::Hash | Op::Display | Op::Drop => vec![*inner],
+            },
+            // A result that nobody joins is dropped where the goroutine
+            // ends.
+            TyKind::Task(inner) => match op {
+                Op::Drop => vec![*inner],
+                Op::Clone | Op::Eq | Op::Ord | Op::Hash | Op::Display => vec![],
             },
             TyKind::Int(_)
             | TyKind::Float(_)

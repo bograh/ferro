@@ -152,6 +152,7 @@ impl Cx<'_> {
             | TyKind::String
             | TyKind::Vec(_)
             | TyKind::Rc(_)
+            | TyKind::Task(_)
             | TyKind::Dyn(_)
             | TyKind::Param(_)
             | TyKind::Fn { .. }

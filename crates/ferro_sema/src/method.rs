@@ -12,10 +12,10 @@ use crate::expr::PlaceMut;
 use crate::generics::TypeRef;
 use crate::packages::PathKind;
 use crate::trait_call::{CallSite, Offer};
-use crate::{Bound, FnTy, MethodRes, Op, RcFn, Ty, TyKind};
+use crate::{Bound, FnTy, MethodRes, Op, RcFn, TimeFn, Ty, TyKind};
 
 /// The functions of `std`, for hints.
-const STD_FNS: &str = "call its functions by their full path: `std.mem.swap(&mut a, &mut b)`, `std.mem.replace(&mut place, value)`";
+const STD_FNS: &str = "call its functions by their full path: `std.mem.swap(&mut a, &mut b)`, `std.time.sleep_ms(10)`";
 
 /// The functions of `std.mem`, for hints.
 const STD_MEM_FNS: &str =
@@ -180,6 +180,11 @@ impl Checker<'_> {
         if let Some(which) = self.t.tcx.builtin_enum_of(self_ty) {
             return self.builtin_enum_method(e, self_ty, which, name, args, expected);
         }
+        if let Some(result) = self.t.tcx.task_result(self_ty) {
+            self.check_call_args(e, "method `join`", &[], args);
+            self.t.method.insert(e, MethodRes::TaskJoin);
+            return result;
+        }
         if self_ty == Ty::STRING {
             return self.string_method(e, recv, name, args);
         }
@@ -283,6 +288,22 @@ impl Checker<'_> {
         let Err(missing) = self.t.tcx.find_impl(Bound::Clone, ty) else {
             return true;
         };
+        if let Some(part) = self.t.tcx.never_cloned(ty)
+            && self.t.tcx.task_result(part).is_some()
+        {
+            let text = self.ty_name(ty);
+            let label = match part == ty {
+                true => "a task can't be cloned".to_string(),
+                false => format!("a `{text}` holds a task, which can't be cloned"),
+            };
+            self.err(
+                Diagnostic::error("E0241", format!("`{text}` doesn't implement `Clone`"))
+                    .primary(name.span, label)
+                    .note("only one goroutine can join a task")
+                    .hint("move it to where it is joined"),
+            );
+            return false;
+        }
         if let Some(part) = self.t.tcx.never_cloned(ty)
             && self.t.tcx.dyn_of(part).is_none()
         {
@@ -520,7 +541,7 @@ impl Checker<'_> {
         }
     }
 
-    /// `std.module.name(args)`. Only `std.mem` exists.
+    /// `std.module.name(args)`: of `std.mem` or `std.time`.
     fn std_call(
         &mut self,
         e: ExprId,
@@ -534,19 +555,42 @@ impl Checker<'_> {
         if let ExprKind::Field(base, _) = self.m.expr(recv).kind {
             self.t.expr_ty[base.0 as usize] = Ty::UNIT;
         }
-        if self.name(module.sym) != "mem" {
+        match self.name(module.sym) {
+            "mem" => self.mem_call(e, name, args, expected),
+            "time" => self.time_call(e, name, args),
+            _ => {
+                self.check_args_only(args);
+                let msg = format!("cannot find module `std.{}`", self.name(module.sym));
+                self.err(
+                    Diagnostic::error("E0201", msg)
+                        .primary(module.span, "not found in `std`")
+                        .hint(format!(
+                            "the modules of `std` are `std.mem` and `std.time`; {STD_FNS}"
+                        )),
+                );
+                Ty::ERROR
+            }
+        }
+    }
+
+    /// `std.time.sleep_ms(n)` or `std.time.now_ms()`.
+    fn time_call(&mut self, e: ExprId, name: Ident, args: &[ExprId]) -> Ty {
+        let method = self.name(name.sym).to_string();
+        let Some(f) = TimeFn::named(&method) else {
             self.check_args_only(args);
-            let msg = format!("cannot find module `std.{}`", self.name(module.sym));
+            let msg = format!("cannot find function `std.time.{method}`");
             self.err(
-                Diagnostic::error("E0201", msg)
-                    .primary(module.span, "not found in `std`")
-                    .hint(format!(
-                        "the only module of `std` so far is `std.mem`; {STD_FNS}"
-                    )),
+                Diagnostic::error("E0225", msg)
+                    .primary(name.span, "not found in `std.time`")
+                    .hint("`std.time` has `sleep_ms(n)` and `now_ms()`"),
             );
             return Ty::ERROR;
-        }
-        self.mem_call(e, name, args, expected)
+        };
+        self.t.method.insert(e, MethodRes::Time(f));
+        let (params, ret) = f.sig();
+        let what = format!("function `std.time.{method}`");
+        self.check_call_args(e, &what, params, args);
+        ret
     }
 
     /// `std.mem.swap(&mut a, &mut b)`, `std.mem.replace(&mut a, v)` or

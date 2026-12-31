@@ -10,6 +10,7 @@ mod expr;
 mod for_loop;
 pub mod format;
 mod generics;
+mod go;
 mod hints;
 mod impls;
 mod infer;
@@ -33,7 +34,7 @@ pub use format::FmtPiece;
 pub use tables::{
     ArgUse, Builtin, CallRes, Capture, CaptureBy, ClosureInfo, ClosureMode, Coercion, EnumFn, FnId,
     FnInfo, FnSig, FnSource, LocalId, LocalInfo, MethodRes, RcFn, Res, StringMethod, Tables,
-    TraitItem, VecFn, VecMethod,
+    TimeFn, TraitItem, VecFn, VecMethod,
 };
 pub use test_fns::find_tests;
 pub use traits::{

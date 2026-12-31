@@ -84,7 +84,7 @@ impl Checker<'_> {
         let mutable = info.mutable;
         let borrowed = match info.mode {
             ClosureMode::Borrow | ClosureMode::Once => true,
-            ClosureMode::Own => false,
+            ClosureMode::Own | ClosureMode::Go => false,
         };
         if params.contains(&Ty::ERROR) || ret == Ty::ERROR {
             return Ty::ERROR;
@@ -175,6 +175,7 @@ impl Checker<'_> {
         silent: bool,
     ) -> (Vec<Ty>, Ty, Option<(Span, String)>) {
         let once = self.called_once.take() == Some(e);
+        let go = self.go_closure.take() == Some(e);
         let mut params = vec![];
         for (i, p) in c.params.iter().enumerate() {
             let wanted = wanted.map(|w| w.params[i]);
@@ -247,13 +248,16 @@ impl Checker<'_> {
         (self.ret_ty, self.ret_span) = outer_ret;
 
         let mode = match wanted {
+            _ if go => ClosureMode::Go,
             Some(w) if w.f.borrowed && once => ClosureMode::Once,
             Some(w) if w.f.borrowed => ClosureMode::Borrow,
             Some(_) | None => ClosureMode::Own,
         };
         let (captures, changed) = self.captures(c.body, depth, mode);
-        if mode == ClosureMode::Own {
-            self.captured_refs(&captures, depth);
+        match mode {
+            ClosureMode::Own => self.captured_refs(&captures, depth),
+            ClosureMode::Go => self.go_captured_refs(&captures, depth),
+            ClosureMode::Borrow | ClosureMode::Once => {}
         }
         let info = ClosureInfo {
             params: locals,
@@ -429,10 +433,11 @@ impl Checker<'_> {
                 _ if self.t.tcx.contains_ref(local.ty) => CaptureBy::Copy,
                 ClosureMode::Once if moves => CaptureBy::Move,
                 ClosureMode::Borrow | ClosureMode::Once if changes => CaptureBy::RefMut,
-                ClosureMode::Own if changes => CaptureBy::Move,
+                ClosureMode::Own | ClosureMode::Go if changes => CaptureBy::Move,
+                ClosureMode::Go if moves => CaptureBy::Move,
                 _ if copy => CaptureBy::Copy,
                 ClosureMode::Borrow | ClosureMode::Once => CaptureBy::Ref,
-                ClosureMode::Own => CaptureBy::Move,
+                ClosureMode::Own | ClosureMode::Go => CaptureBy::Move,
             };
             let new = Capture {
                 local: u.path.root,
@@ -463,7 +468,7 @@ impl Checker<'_> {
             }
             let reported = self.t.closures.values().any(|inner| {
                 inner.depth > depth
-                    && inner.mode == ClosureMode::Own
+                    && matches!(inner.mode, ClosureMode::Own | ClosureMode::Go)
                     && inner.captures.iter().any(|i| i.span == c.span)
             });
             if reported {

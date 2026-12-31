@@ -246,7 +246,8 @@ impl Checker<'_> {
             | ExprKind::Deref(a)
             | ExprKind::Field(a, _)
             | ExprKind::TupleField(a, _, _)
-            | ExprKind::Try(a) => self.escapes_in(*a, false),
+            | ExprKind::Try(a)
+            | ExprKind::Go(a) => self.escapes_in(*a, false),
             ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) | ExprKind::Index(a, b) => {
                 self.escapes_in(*a, false) | self.escapes_in(*b, false)
             }
@@ -353,6 +354,8 @@ impl Checker<'_> {
             | MethodRes::MemSwap
             | MethodRes::MemReplace
             | MethodRes::MemTake
+            | MethodRes::TaskJoin
+            | MethodRes::Time(_)
             | MethodRes::StringNew
             | MethodRes::String(_)
             | MethodRes::VecNew
@@ -851,6 +854,24 @@ impl MoveCheck<'_, '_> {
             | ExprKind::Type(_)
             | ExprKind::Error => {}
             ExprKind::Closure(c) => self.closure(e, c.body),
+            // The goroutine takes the function it calls, like an argument.
+            ExprKind::Go(inner) => match &self.cx.m.expr(*inner).kind {
+                ExprKind::Call(callee, args) => {
+                    let res = self.cx.t.call_res(self.cx.m, *inner, *callee);
+                    self.args(args, res.args());
+                    // One that borrows or isn't a function is E0601 or
+                    // E0602.
+                    let tcx = &self.cx.t.tcx;
+                    match res.operand() {
+                        Some(f) if tcx.fn_ty(self.cx.t.ty(f)).is_some_and(|f| !f.borrowed) => {
+                            self.consumed(f)
+                        }
+                        Some(f) => self.visit(f),
+                        None => {}
+                    }
+                }
+                _ => self.visit(*inner),
+            },
             ExprKind::Ref(_, a)
             | ExprKind::Deref(a)
             | ExprKind::Field(a, _)
@@ -962,7 +983,7 @@ impl MoveCheck<'_, '_> {
         let depth = self.cx.t.local(l).depth as usize;
         self.closures[depth..].iter().any(|mode| match mode {
             ClosureMode::Borrow | ClosureMode::Own => true,
-            ClosureMode::Once => false,
+            ClosureMode::Once | ClosureMode::Go => false,
         })
     }
 
@@ -976,8 +997,9 @@ impl MoveCheck<'_, '_> {
         let mut reported = false;
         for c in info.captures.clone() {
             match (mode, c.by) {
-                (ClosureMode::Own, CaptureBy::Move) => reported |= self.taken(c),
-                (ClosureMode::Own | ClosureMode::Borrow | ClosureMode::Once, _) => {}
+                (ClosureMode::Own | ClosureMode::Go, CaptureBy::Move) => reported |= self.taken(c),
+                (ClosureMode::Own | ClosureMode::Borrow | ClosureMode::Once | ClosureMode::Go, _) => {
+                }
             }
         }
         // What the body does with the variable is about the same mistake.

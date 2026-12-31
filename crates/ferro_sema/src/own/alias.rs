@@ -401,7 +401,8 @@ impl Checker<'_> {
             | ExprKind::Field(a, _)
             | ExprKind::TupleField(a, _, _)
             | ExprKind::Unary(_, a)
-            | ExprKind::Try(a) => out.push(*a),
+            | ExprKind::Try(a)
+            | ExprKind::Go(a) => out.push(*a),
             ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) | ExprKind::Index(a, b) => {
                 out.extend([*a, *b])
             }
@@ -774,6 +775,19 @@ impl<'c, 'a> Uses<'c, 'a> {
             | ExprKind::Type(_)
             | ExprKind::Error => {}
             ExprKind::Closure(c) => self.closure(e, c.body),
+            // The goroutine takes the function it calls, too.
+            ExprKind::Go(inner) => match &self.cx.m.expr(*inner).kind {
+                ExprKind::Call(callee, args) => self.transient(|u| {
+                    let res = u.cx.t.call_res(u.cx.m, *inner, *callee);
+                    for &a in args {
+                        u.arg(a, res.args());
+                    }
+                    if let Some(callee) = res.operand() {
+                        u.value(callee);
+                    }
+                }),
+                _ => self.transient(|u| u.value(*inner)),
+            },
             ExprKind::Ref(mutable, a) => {
                 let access = if *mutable {
                     Access::Mut
@@ -896,7 +910,7 @@ impl<'c, 'a> Uses<'c, 'a> {
             return;
         };
         match info.mode {
-            ClosureMode::Own => self.captures(info),
+            ClosureMode::Own | ClosureMode::Go => self.captures(info),
             ClosureMode::Borrow | ClosureMode::Once => {
                 let mut uses = Uses::new(self.cx);
                 uses.value(body);
@@ -1032,7 +1046,8 @@ impl Checker<'_> {
             | ExprKind::Field(a, _)
             | ExprKind::TupleField(a, _, _)
             | ExprKind::Unary(_, a)
-            | ExprKind::Try(a) => self.breaks_with_ref(*a),
+            | ExprKind::Try(a)
+            | ExprKind::Go(a) => self.breaks_with_ref(*a),
             ExprKind::Binary(_, a, b) | ExprKind::Assign(_, a, b) | ExprKind::Index(a, b) => {
                 any(&[*a, *b])
             }
@@ -1126,7 +1141,8 @@ impl AliasCheck<'_, '_> {
             | ExprKind::Field(a, _)
             | ExprKind::TupleField(a, _, _)
             | ExprKind::Unary(_, a)
-            | ExprKind::Try(a) => self.expr(*a),
+            | ExprKind::Try(a)
+            | ExprKind::Go(a) => self.expr(*a),
             ExprKind::Binary(op, a, b) => {
                 self.binary(*op, *a, *b);
                 self.expr(*a);
