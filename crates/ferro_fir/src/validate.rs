@@ -1259,7 +1259,7 @@ impl Validator<'_> {
                                 f.name()
                             ));
                         }
-                        let (params, ret) = f.sig();
+                        let (params, ret) = f.sig(&self.m.tcx);
                         if args.len() != params.len() {
                             return Err(format!("a wrong call of `std.time.{}`", f.name()));
                         }

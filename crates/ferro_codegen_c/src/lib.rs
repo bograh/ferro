@@ -1186,6 +1186,11 @@ impl FnGen<'_> {
                         let dest = self.place(dest);
                         let _ = writeln!(self.out, "    ferro_sleep_ms({n}); {dest} = 0;");
                     }
+                    Callee::Time(TimeFn::AfterMs) => {
+                        let n = self.operand(&args[0]);
+                        let dest = self.place(dest);
+                        let _ = writeln!(self.out, "    {dest} = ferro_after_ms({n});");
+                    }
                     Callee::Time(TimeFn::NowMs) => {
                         let dest = self.place(dest);
                         let _ = writeln!(self.out, "    {dest} = ferro_now_ms();");

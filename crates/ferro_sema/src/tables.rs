@@ -481,15 +481,19 @@ pub enum TimeFn {
     SleepMs,
     /// `now_ms() -> int`: milliseconds on a clock that never goes back.
     NowMs,
+    /// `after_ms(n: int) -> Receiver[()]`: a channel that gets one `()`
+    /// after `n` milliseconds.
+    AfterMs,
 }
 
 impl TimeFn {
-    pub const ALL: [TimeFn; 2] = [TimeFn::SleepMs, TimeFn::NowMs];
+    pub const ALL: [TimeFn; 3] = [TimeFn::SleepMs, TimeFn::NowMs, TimeFn::AfterMs];
 
     pub fn name(self) -> &'static str {
         match self {
             TimeFn::SleepMs => "sleep_ms",
             TimeFn::NowMs => "now_ms",
+            TimeFn::AfterMs => "after_ms",
         }
     }
 
@@ -497,11 +501,17 @@ impl TimeFn {
         TimeFn::ALL.into_iter().find(|f| f.name() == name)
     }
 
-    /// The parameters, and the result.
-    pub fn sig(self) -> (&'static [crate::Ty], crate::Ty) {
+    /// The parameters, and the result. The `Receiver[()]` of `after_ms`
+    /// is made by sema when it checks a call.
+    pub fn sig(self, tcx: &crate::TyCtx) -> (&'static [crate::Ty], crate::Ty) {
         match self {
             TimeFn::SleepMs => (&[crate::Ty::I64], crate::Ty::UNIT),
             TimeFn::NowMs => (&[], crate::Ty::I64),
+            TimeFn::AfterMs => {
+                let rx = crate::TyKind::Chan(crate::ChanEnd::Receiver, crate::Ty::UNIT);
+                let rx = tcx.lookup(&rx).unwrap_or(crate::Ty::ERROR);
+                (&[crate::Ty::I64], rx)
+            }
         }
     }
 }

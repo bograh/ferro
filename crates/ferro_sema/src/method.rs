@@ -587,12 +587,16 @@ impl Checker<'_> {
             self.err(
                 Diagnostic::error("E0225", msg)
                     .primary(name.span, "not found in `std.time`")
-                    .hint("`std.time` has `sleep_ms(n)` and `now_ms()`"),
+                    .hint("`std.time` has `sleep_ms(n)`, `after_ms(n)` and `now_ms()`"),
             );
             return Ty::ERROR;
         };
         self.t.method.insert(e, MethodRes::Time(f));
-        let (params, ret) = f.sig();
+        if f == TimeFn::AfterMs {
+            let rx = TyKind::Chan(crate::ChanEnd::Receiver, Ty::UNIT);
+            self.t.tcx.intern(rx);
+        }
+        let (params, ret) = f.sig(&self.t.tcx);
         let what = format!("function `std.time.{method}`");
         self.check_call_args(e, &what, params, args);
         ret
