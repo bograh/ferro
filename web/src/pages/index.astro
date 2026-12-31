@@ -25,14 +25,15 @@ const compare = [
   ['Generic functions and types', 'Yes', 'Yes', 'Yes, checked where they are written'],
   ['Shared behaviour', 'Interfaces, met implicitly', 'Traits', 'Traits, and dyn to choose at run time'],
   ['Closures', 'Capture variables by reference', 'Fn, FnMut and FnOnce, with move', 'Borrow when passed to a call, own when kept'],
-  ['Several owners of one value', 'The garbage collector', 'Rc and Arc', 'Rc, read-only'],
+  ['Several owners of one value', 'The garbage collector', 'Rc, or Arc between threads', 'Rc, read-only, also between goroutines'],
   ['What other packages see', 'Capitalized names', 'What is marked pub', 'What is marked pub'],
   ['Tests and formatting', 'go test and gofmt', 'cargo test and rustfmt', 'ferro test and ferro fmt'],
-  ['Concurrency', 'Goroutines', 'Threads and async', 'Not yet, planned for v0.4'],
+  ['Concurrency', 'Goroutines and channels', 'Threads and async', 'Goroutines and channels, with select'],
+  ['Data races', 'Possible; a race detector finds some at run time', 'Ruled out, with Send, Sync and Arc', 'Ruled out by ownership alone: no Send and no Arc'],
+  ['Changing a shared value', 'sync.Mutex, by convention', 'Mutex, through a guard', 'Mutex, inside a closure'],
 ];
 
 const roadmap = [
-  ['v0.4', 'Goroutines and channels'],
   ['v0.5', 'A native backend, aiming for debug builds faster than go build'],
 ];
 ---
@@ -70,12 +71,12 @@ const roadmap = [
         <h1>Memory safety, minus the lifetimes.</h1>
         <div class="pitch">
           <p>
-            Ferro is a compiled language with Go’s plain syntax and Rust’s ownership. No garbage
-            collector, no nil, and no lifetime annotations.
+            Ferro is a compiled language with Go’s plain syntax and goroutines, and Rust’s ownership.
+            No garbage collector, no nil, no lifetime annotations, and no data races.
           </p>
           <div class="actions">
             <a class="button solid" href="/docs/">Read the docs</a>
-            <a class="button" href="#install">Install v0.3</a>
+            <a class="button" href="#install">Install v0.4</a>
           </div>
         </div>
 
@@ -98,7 +99,7 @@ const roadmap = [
             ]}
           />
           <dl class="titleblock">
-            <div><dt>Version</dt><dd>0.3, an early learning project</dd></div>
+            <div><dt>Version</dt><dd>0.4, an early learning project</dd></div>
             <div><dt>Compiles to</dt><dd>A native executable, by way of C</dd></div>
             <div><dt>Runs on</dt><dd>Linux, x86-64</dd></div>
           </dl>
@@ -129,6 +130,35 @@ const roadmap = [
           />
           <Terminal name="moved" command="ferro check moved.fe" label="The compiler’s error" />
         </div>
+      </section>
+
+      <section class="wrap pair">
+        <article aria-labelledby="goroutines">
+          <h2 id="goroutines">Goroutines and channels, as in Go</h2>
+          <p>
+            <code>go</code> runs a function at the same time as the rest of the program, on every
+            core. Channels carry values between goroutines, and dropping the last sender closes one.
+            A goroutine is cheap: a hundred thousand at once is normal.
+          </p>
+          <CodeSheet name="goroutines" label="A Ferro program where four goroutines take numbers from one channel" />
+          <div class="result">
+            <Terminal name="goroutines" command="ferro run goroutines.fe" label="The program’s output" />
+            <p><a href="/docs/goroutines/">Goroutines and tasks</a></p>
+          </div>
+        </article>
+        <article aria-labelledby="races">
+          <h2 id="races">Two goroutines never change one value at once</h2>
+          <p>
+            A goroutine owns what it is given, so ownership already rules out data races. There is no
+            <code>Send</code>, <code>Sync</code> or <code>Arc</code> to write. To share a value, put it
+            in an <code>Rc</code>, and to change it from several goroutines, in a <code>Mutex</code>.
+          </p>
+          <CodeSheet name="race" label="A Ferro program where two goroutines change one vector" />
+          <div class="result">
+            <Terminal name="race" command="ferro check race.fe" label="The compiler’s error" />
+            <p><a href="/docs/mutex/">Sharing with Mutex</a></p>
+          </div>
+        </article>
       </section>
 
       <section class="wrap pair">
@@ -291,10 +321,10 @@ const roadmap = [
         <div class="prose">
           <h2 id="roadmap">Not ready for production</h2>
           <p>
-            Ferro is at v0.3, which added packages, <code>ferro test</code> and
-            <code>ferro fmt</code>. A program can’t use packages from other projects yet, and it has
-            no concurrency. Everything in the <a href="/docs/">language guide</a> works today, but the
-            syntax and the library will still change. This is what comes next.
+            Ferro is at v0.4, which added goroutines, channels, <code>select</code> and
+            <code>Mutex</code>. A program can’t use packages from other projects yet, and builds still
+            go through a C compiler. Everything in the <a href="/docs/">language guide</a> works today,
+            but the syntax and the library will still change. This is what comes next.
           </p>
         </div>
         <dl class="versions">
