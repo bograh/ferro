@@ -105,6 +105,14 @@ An option for another command is a usage error: `ferro check --emit=c` would wri
 
 With `--color=auto`, `ferro` colours what it prints only when that goes to a terminal, so output piped to a file or another program stays plain. It also respects the [`NO_COLOR`](https://no-color.org) convention: if the `NO_COLOR` environment variable is set to anything but the empty string, `auto` prints no colour. `--color=always` colours even then.
 
+## Environment variables
+
+| Variable | Meaning |
+|---|---|
+| `CC` | The C compiler, if `--cc` doesn't name one |
+| `NO_COLOR` | Set to anything but the empty string, `--color=auto` prints no colour |
+| `FERRO_THREADS` | Read by a program with [goroutines](25-goroutines.md#threads) when it runs: how many threads run them. The default is the number of cores. `ferro test` sets it to 2 for each test, unless it is set already |
+
 ## How it compiles
 
 ```
