@@ -1,0 +1,20 @@
+// Spawn: 100,000 goroutines that each send one value and end. `main`
+// starts them all, then receives every value.
+
+fn main() {
+    let (tx, rx) = chan[int](0)
+    for i in 0..100000 {
+        let tx = tx.clone()
+        go fn() {
+            let _ = tx.send(i)
+        }
+    }
+    std.mem.drop(tx)
+    var count = 0
+    var sum = 0
+    while let Some(v) = rx.recv() {
+        count += 1
+        sum += v
+    }
+    println("{} values, sum {}", count, sum)
+}

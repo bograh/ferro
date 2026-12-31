@@ -1,0 +1,45 @@
+// Word count: the program of spec section 1. `main` reads lines from
+// standard input and hands batches of 1,000 to four goroutines, which
+// count the words; then it adds up their counts.
+
+fn count(lines: Vec[String]) -> int {
+    var n = 0
+    for line in &lines {
+        n += line.split_whitespace().len()
+    }
+    n
+}
+
+fn main() {
+    let (tx, rx) = chan[Vec[String]](8)
+    var workers: Vec[Task[int]] = Vec.new()
+    for _ in 0..4 {
+        let rx = rx.clone()
+        workers.push(go fn() -> int {
+            var total = 0
+            while let Some(batch) = rx.recv() {
+                total += count(batch)
+            }
+            total
+        })
+    }
+    std.mem.drop(rx)
+
+    var lines = 0
+    var batch: Vec[String] = Vec.new()
+    while let Some(line) = read_line() {
+        lines += 1
+        batch.push(line)
+        if batch.len() == 1000 {
+            let _ = tx.send(std.mem.take(&mut batch))
+        }
+    }
+    let _ = tx.send(batch)
+    std.mem.drop(tx)
+
+    var words = 0
+    while let Some(w) = workers.pop() {
+        words += w.join()
+    }
+    println("{} lines, {} words", lines, words)
+}

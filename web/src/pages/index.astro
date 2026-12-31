@@ -5,6 +5,7 @@ import BarChart from '../components/BarChart.astro';
 import CodeSheet from '../components/CodeSheet.astro';
 import Terminal from '../components/Terminal.astro';
 import { buildRows, data, duration, programRows } from '../lib/benchmarks';
+import { concurrency, concurrencyRows } from '../lib/concurrency';
 import { REPO_URL } from '../lib/repo.mjs';
 
 const title = 'Ferro: memory safety, minus the lifetimes';
@@ -262,6 +263,15 @@ const roadmap = [
                 full build then waits for a C compiler, which takes
                 {duration(data.builds.debug.ferro.cc_ms)} of the debug build. The native backend
                 planned for v0.5 is meant to remove that wait.
+              </p>
+            </section>
+            <section aria-labelledby="goroutines">
+              <h3 id="goroutines">Goroutines and channels, against Go</h3>
+              <BarChart rows={concurrencyRows} />
+              <p class="why">
+                Measured on {concurrency.date}, on {concurrency.machine.threads} cores, with Go
+                {concurrency.versions.go}. The word count is slower for the same reason as text:
+                splitting a line copies every word.
               </p>
             </section>
           </div>
