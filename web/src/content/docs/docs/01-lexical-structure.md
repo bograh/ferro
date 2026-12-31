@@ -81,7 +81,7 @@ fn let var type struct enum impl match if else for in while loop
 break continue return true false self Self
 ```
 
-`for` and `in` start a [`for` loop](04-functions-and-control-flow.md#for). `mut` is not a keyword: it only appears after `&`, in `&mut T`, `&mut x` and `&mut self`, and before `fn`, in the type of a [function that may change something](21-closures.md#closures-that-change-something). Neither is `trait`: it starts a [trait](20-traits.md) where a declaration can stand, and is an ordinary name elsewhere. The same goes for `import` and its `as`, at the top of a file, and for `pub`, before a declaration or a field: see [Packages](23-packages.md).
+`for` and `in` start a [`for` loop](04-functions-and-control-flow.md#for). `mut` is not a keyword: it only appears after `&`, in `&mut T`, `&mut x` and `&mut self`, and before `fn`, in the type of a [function that may change something](21-closures.md#closures-that-change-something). Neither is `trait`: it starts a [trait](20-traits.md) where a declaration can stand, and is an ordinary name elsewhere. The same goes for `import` and its `as`, at the top of a file, and for `pub`, before a declaration or a field: see [Packages](23-packages.md). `go` is a keyword only when a name or `fn` follows it on the same line, and `select` only where `{` follows it at the start of a statement or a value: see [Goroutines](25-goroutines.md#starting-one) and [`select`](26-channels.md#select-is-also-a-name). Elsewhere both are ordinary names.
 
 ## Operators and punctuation
 
