@@ -5,8 +5,8 @@
 #include <sys/resource.h>
 
 /* 100,000 goroutines, each sending one value, all alive at once: main
- * starts them all before it receives. With FERRO_TEST_LIMITS set, this
- * must take less than a second and a gigabyte. */
+ * starts them all before it receives. With FERRO_TEST_LIMITS set (in the
+ * release pass), this must take less than a second and a gigabyte. */
 
 enum { N = 100000 };
 

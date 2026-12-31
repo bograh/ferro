@@ -4,14 +4,16 @@
 /* Recursing too deep in a goroutine panics instead of crashing. Depths
  * that fit in 8 MiB work. */
 
-/* Not inlined, so that its frame is what it says. */
+/* Not inlined, so that its frame is what it says. ThreadSanitizer
+ * fails on recursion much deeper than this. */
 #if defined(__GNUC__) && !defined(__TINYC__)
 __attribute__((noinline))
 #endif
 static int64_t down(int64_t n) {
     FERRO_STACK_CHECK("stack_overflow.c:8:5");
+    /* Every part is written, so the compiler keeps all of it. */
     volatile char frame[512];
-    frame[0] = (char)n;
+    for (int i = 0; i < (int)sizeof frame; i += 64) frame[i] = (char)n;
     if (n == 0) return frame[0];
     return down(n - 1) + frame[0] - (char)n;
 }

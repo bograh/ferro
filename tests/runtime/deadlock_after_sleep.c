@@ -1,4 +1,5 @@
 #define FERRO_SCHED 1
+#define _DEFAULT_SOURCE /* for usleep */
 #include "ferro_rt.h"
 
 #include <pthread.h>
@@ -6,15 +7,18 @@
 
 /* No deadlock while a goroutine sleeps, or while `main` waits for input:
  * either may still wake the others. The input comes from a thread of the
- * test's own, outside the scheduler. Once both have happened and every
- * goroutine waits on a channel, it is a deadlock. */
+ * test's own, outside the scheduler, 50 ms after the goroutine has slept
+ * and waits on a channel. Once both have happened and every goroutine
+ * waits on a channel, it is a deadlock. */
 
 static ferro_chan *c;
-static int input[2];
+static int input[2], go_ahead[2];
 
 static void *write_later(void *arg) {
     (void)arg;
-    usleep(100 * 1000);
+    char byte;
+    if (read(go_ahead[0], &byte, 1) != 1) return NULL;
+    usleep(50 * 1000);
     if (write(input[1], "hello\n", 6) != 6) return NULL;
     close(input[1]);
     return NULL;
@@ -25,6 +29,7 @@ static void sleeps(void *arg, void *result) {
     (void)result;
     ferro_sleep_ms(50);
     printf("slept\n");
+    if (write(go_ahead[1], "x", 1) != 1) return;
     int64_t v;
     ferro_chan_recv(c, &v, "rx.recv()", "deadlock_after_sleep.c:29:5");
 }
@@ -43,7 +48,7 @@ static void ferro_main(void) {
 
 int main(void) {
     pthread_t t;
-    if (pipe(input) != 0 || dup2(input[0], 0) != 0) return 1;
+    if (pipe(input) != 0 || pipe(go_ahead) != 0 || dup2(input[0], 0) != 0) return 1;
     pthread_create(&t, NULL, write_later, NULL);
     return ferro_sched_main(ferro_main);
 }

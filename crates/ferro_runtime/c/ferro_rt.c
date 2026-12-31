@@ -19,6 +19,18 @@
 #define BLOCK_EXIT() ((void)0)
 #endif
 
+/* ThreadSanitizer can't see the lock on a FILE, but sees the buffer that
+ * the inlined `getc_unlocked` reads. These tell it about the lock. */
+#if FERRO_SCHED && FERRO_TSAN
+void __tsan_acquire(void *addr);
+void __tsan_release(void *addr);
+#define FILE_LOCKED(f) __tsan_acquire(f)
+#define FILE_UNLOCKING(f) __tsan_release(f)
+#else
+#define FILE_LOCKED(f) ((void)0)
+#define FILE_UNLOCKING(f) ((void)0)
+#endif
+
 void ferro_panic(const char *msg, const char *loc) {
     ferro_buf b;
     ferro_panic_start(&b, loc);
@@ -658,12 +670,14 @@ bool ferro_read_line(ferro_string *out) {
     /* The lock is held for the whole line, so the line is read whole. */
     BLOCK_ENTER();
     flockfile(stdin);
+    FILE_LOCKED(stdin);
     while ((c = getc_unlocked(stdin)) != EOF) {
         any = true;
         if (c == '\n') break;
         char byte = (char)c;
         string_append(&line, &byte, 1);
     }
+    FILE_UNLOCKING(stdin);
     funlockfile(stdin);
     BLOCK_EXIT();
     if (!any) return false;

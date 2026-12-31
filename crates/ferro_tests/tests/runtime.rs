@@ -26,8 +26,8 @@
 //!   there, and each goroutine's lines are numbered 0, 1, 2, ... without a
 //!   gap.
 //! - `alone` runs the program after the others in its pass, while no other
-//!   program of any pass runs, and with `FERRO_TEST_LIMITS` set unless it
-//!   is built with a sanitizer.
+//!   program of any pass is built or run. In the release pass it also sets
+//!   `FERRO_TEST_LIMITS`, for limits that hold for optimized code.
 //!
 //! Sanitizer reports fail a test in every pass. The passes: the default C
 //! compiler in debug and release mode, ASan and UBSan, tcc, and
@@ -185,12 +185,6 @@ enum Pass {
     Tsan,
 }
 
-impl Pass {
-    fn sanitized(self) -> bool {
-        matches!(self, Pass::Sanitized | Pass::Tsan)
-    }
-}
-
 /// Builds `src` to `exe`.
 fn build(src: &str, exe: &Path, pass: Pass) -> Result<(), String> {
     let opts = BuildOptions {
@@ -265,7 +259,8 @@ fn run(exe: &Path, e: &Expect, limits: bool) -> (i32, String, String) {
 }
 
 /// The passes run at the same time. A program marked `alone` holds this
-/// for writing while it runs, the others for reading.
+/// for writing while it runs, the others for reading while they are built
+/// and run.
 static GATE: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
 /// Builds and runs one program; `Err` says what went wrong.
@@ -279,12 +274,13 @@ fn run_one(path: &Path, out_dir: &Path, pass: Pass) -> Result<(), String> {
     );
     let e = parse_expect(&src);
     let exe = out_dir.join(path.file_stem().unwrap());
-    build(&src, &exe, pass).map_err(|err| format!("{name}: {err}"))?;
     let (code, stdout, stderr) = if e.alone {
+        build(&src, &exe, pass).map_err(|err| format!("{name}: {err}"))?;
         let _gate = GATE.write().unwrap_or_else(|e| e.into_inner());
-        run(&exe, &e, !pass.sanitized())
+        run(&exe, &e, pass == Pass::Release)
     } else {
         let _gate = GATE.read().unwrap_or_else(|e| e.into_inner());
+        build(&src, &exe, pass).map_err(|err| format!("{name}: {err}"))?;
         run(&exe, &e, false)
     };
     let mut problems = vec![];
