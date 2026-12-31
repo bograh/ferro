@@ -45,6 +45,13 @@ fn spaces() {
     body("if a{b}else{}", "if a { b } else {}");
     body("for i in 0 .. n {  }", "for i in 0..n {}");
     body("for i in - 1 .. - n {}", "for i in -1..-n {}");
+    body("for i in 0 ..= n+1 {  }", "for i in 0..=n + 1 {}");
+    body("for (var k , v) in pairs {}", "for (var k, v) in pairs {}");
+    body("let P{var x,y:var z}=p", "let P { var x, y: var z } = p");
+    body(
+        "let f=fn( ( var a,b ):( int,int ) )=>a",
+        "let f = fn((var a, b): (int, int)) => a",
+    );
     body(
         "match x{A(_)|B=>1,2 ..= 3=>4}",
         "match x { A(_) | B => 1, 2..=3 => 4 }",
