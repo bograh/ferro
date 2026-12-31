@@ -9,7 +9,23 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Around calls that may block the thread: with goroutines, the thread
+ * hands its share of them to another while it waits. */
+#if FERRO_SCHED
+#define BLOCK_ENTER() ferro_block_enter()
+#define BLOCK_EXIT() ferro_block_exit()
+#else
+#define BLOCK_ENTER() ((void)0)
+#define BLOCK_EXIT() ((void)0)
+#endif
+
 void ferro_panic(const char *msg, const char *loc) {
+#if FERRO_SCHED
+    ferro_sched_panic_start(loc);
+    fprintf(stderr, "%s\n", msg);
+    fflush(stderr);
+    _Exit(101);
+#endif
     fflush(stdout);
     fprintf(stderr, "panic at %s: %s\n", loc, msg);
     fflush(stderr);
@@ -17,6 +33,10 @@ void ferro_panic(const char *msg, const char *loc) {
 }
 
 void ferro_panic_start(const char *loc) {
+#if FERRO_SCHED
+    ferro_sched_panic_start(loc);
+    return;
+#endif
     fflush(stdout);
     fprintf(stderr, "panic at %s: ", loc);
 }
@@ -28,6 +48,12 @@ void ferro_panic_end(void) {
 }
 
 static _Noreturn void out_of_memory(void) {
+#if FERRO_SCHED
+    ferro_sched_panic_start(NULL);
+    fputs("out of memory\n", stderr);
+    fflush(stderr);
+    _Exit(101);
+#endif
     fflush(stdout);
     fputs("panic: out of memory\n", stderr);
     fflush(stderr);
@@ -580,12 +606,18 @@ bool ferro_read_line(ferro_string *out) {
     ferro_string line = ferro_string_new();
     int c = EOF;
     bool any = false;
-    while ((c = getchar()) != EOF) {
+    /* Holding the lock on stdin for the whole line, so two goroutines that
+     * read at once each get whole lines. */
+    BLOCK_ENTER();
+    flockfile(stdin);
+    while ((c = getc_unlocked(stdin)) != EOF) {
         any = true;
         if (c == '\n') break;
         char byte = (char)c;
         string_append(&line, &byte, 1);
     }
+    funlockfile(stdin);
+    BLOCK_EXIT();
     if (!any) return false;
     if (c == '\n' && line.len > 0 && line.ptr[line.len - 1] == '\r') line.len--;
     *out = utf8_lossy(line);
@@ -616,10 +648,12 @@ bool ferro_read_file(const ferro_string *path, ferro_string *out, ferro_string *
     if (path->len > 0) memcpy(name, path->ptr, path->len);
     name[path->len] = '\0';
     errno = 0;
+    BLOCK_ENTER();
     FILE *f = fopen(name, "rb");
     ferro_free(name);
     if (f == NULL) {
         int code = errno != 0 ? errno : EIO;
+        BLOCK_EXIT();
         return file_error(err, path, strerror(code), code);
     }
     ferro_string text = ferro_string_new();
@@ -630,6 +664,7 @@ bool ferro_read_file(const ferro_string *path, ferro_string *out, ferro_string *
     /* Reading a directory fails here, with EISDIR. */
     int code = ferror(f) ? (errno != 0 ? errno : EIO) : 0;
     fclose(f);
+    BLOCK_EXIT();
     if (code != 0) {
         ferro_string_drop(&text);
         return file_error(err, path, strerror(code), code);

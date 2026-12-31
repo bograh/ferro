@@ -18,6 +18,12 @@
 #define FERRO_CHECKED 1
 #endif
 
+/* Programs that use goroutines are built with FERRO_SCHED=1, and get the
+ * scheduler. */
+#if FERRO_SCHED
+#include "ferro_sched.h"
+#endif
+
 typedef uint8_t ferro_unit;
 
 /* Prints the panic message and exits with status 101. It skips atexit
