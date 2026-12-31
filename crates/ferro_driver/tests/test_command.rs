@@ -314,6 +314,18 @@ fn options() {
         (&["--jobs", "x"], "`--jobs` needs a number, 1 or more"),
         (&["--jobs"], "`--jobs` needs a number, 1 or more"),
         (&["--filter"], "`--filter` needs a text"),
+        (
+            &["--timeout=0"],
+            "`--timeout` needs a number of seconds, 1 or more",
+        ),
+        (
+            &["--timeout=x"],
+            "`--timeout` needs a number of seconds, 1 or more",
+        ),
+        (
+            &["--timeout", "5"],
+            "`--timeout` needs a number of seconds, 1 or more",
+        ),
         (&["--sanitize"], "unknown option `--sanitize`"),
         (
             &["a_test.fe"],
@@ -341,6 +353,53 @@ fn options() {
     for stage in [" codegen ", " cc ", " tests "] {
         assert_eq!(err.matches(stage).count(), 1, "{err}");
     }
+    remove(&app);
+}
+
+/// A test that runs for longer than the limit is killed, and fails with what
+/// it wrote. The others still run.
+#[test]
+fn a_test_that_runs_too_long() {
+    use std::time::{Duration, Instant};
+
+    let app = app(&[(
+        "a_test.fe",
+        "\
+fn spin() { loop {} }
+fn test_endless() {
+    println(\"started\")
+    spin()
+}
+fn test_quick() {}
+fn test_fails() { panic(\"no\") }
+",
+    )]);
+    let start = Instant::now();
+    let out = ferro_test(&app, &["--timeout=1"]);
+    let wanted = "\
+FAIL  app   2 of 3 tests failed
+
+--- test_endless
+started
+the test timed out after 1 s
+
+--- test_fails
+panic at a_test.fe:7:19: no
+";
+    expect(&out, 1, wanted, "");
+    assert!(start.elapsed() < Duration::from_secs(30));
+    let out = ferro_test(&app, &["--timeout=1", "--filter", "quick"]);
+    expect(&out, 0, "ok    app   1 test\n", "");
+    let out = Command::new(env!("CARGO_BIN_EXE_ferro"))
+        .args(["run", "--timeout=1"])
+        .current_dir(&app)
+        .output()
+        .unwrap();
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        err.starts_with("error: `--timeout` only applies to `test`\n"),
+        "{err}"
+    );
     remove(&app);
 }
 

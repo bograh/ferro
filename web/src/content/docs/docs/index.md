@@ -80,7 +80,7 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 | Aliasing checks | Implemented |
 | `Box[T]`, recursive types, deterministic drops | Implemented |
 | `Rc[T]`: shared read-only values, `Rc.count`, `Rc.ptr_eq`, `Rc.try_unwrap` | Implemented |
-| `std.mem.swap`, `std.mem.replace` | Implemented |
+| `std.mem.swap`, `std.mem.replace`, `std.mem.drop` | Implemented |
 | `Option`, `Result`, `Some`/`None`/`Ok`/`Err`, `?`, `unwrap` and friends | Implemented |
 | `String`: literals, `==`, `+`, methods, `parse_int`/`parse_float`; `std.mem.take` | Implemented |
 | `Vec[T]`, `vec[...]`, indexing with bounds checks, `String.chars`/`split_whitespace` | Implemented |

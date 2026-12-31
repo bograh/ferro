@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ferro_diag::Diagnostic;
 use ferro_driver::{BuildError, Program, Timings, interrupt};
@@ -210,7 +210,8 @@ fn test_package(
     let tested = match ferro_driver::build_c(&compiled.c, &exe, &args.build_options(), timings) {
         Ok(()) => {
             let start = Instant::now();
-            let failures = run_tests(&exe, &package.dir, &tests, args.jobs);
+            let limit = Duration::from_secs(args.timeout);
+            let failures = run_tests(&exe, &package.dir, &tests, args.jobs, limit);
             timings.entries.push(("tests", start.elapsed()));
             Some(Tested {
                 ran: tests.len(),
@@ -224,12 +225,13 @@ fn test_package(
 }
 
 /// Runs `tests`, numbers and names, in the directory `dir`, up to `jobs` at
-/// once.
+/// once. A test that runs for longer than `limit` fails.
 fn run_tests(
     exe: &Path,
     dir: &Path,
     tests: &[(usize, String)],
     jobs: Option<usize>,
+    limit: Duration,
 ) -> Vec<Failure> {
     let cores = || std::thread::available_parallelism().map_or(1, |n| n.get());
     let jobs = jobs.unwrap_or_else(cores).min(tests.len());
@@ -243,7 +245,7 @@ fn run_tests(
                     let Some((number, name)) = tests.get(i) else {
                         break;
                     };
-                    let _ = results[i].set(run_test(exe, dir, *number, name));
+                    let _ = results[i].set(run_test(exe, dir, *number, name, limit));
                 }
             });
         }
@@ -253,12 +255,19 @@ fn run_tests(
 }
 
 /// Runs one test. `None` if it passes.
-fn run_test(exe: &Path, dir: &Path, number: usize, name: &str) -> Option<Failure> {
+fn run_test(exe: &Path, dir: &Path, number: usize, name: &str, limit: Duration) -> Option<Failure> {
     let mut cmd = Command::new(exe);
     cmd.arg(number.to_string()).current_dir(dir);
-    let (output, reason) = match interrupt::run(cmd) {
-        Ok((status, _)) if status.success() => return None,
-        Ok((status, output)) => (output, how_it_ended(status)),
+    let (output, reason) = match interrupt::run_for(cmd, Some(limit)) {
+        Ok(ran) if ran.timed_out => {
+            let secs = limit.as_secs();
+            (
+                ran.output,
+                Some(format!("the test timed out after {secs} s")),
+            )
+        }
+        Ok(ran) if ran.status.success() => return None,
+        Ok(ran) => (ran.output, how_it_ended(ran.status)),
         Err(e) => (vec![], Some(format!("cannot run the test: {e}"))),
     };
     Some(Failure {

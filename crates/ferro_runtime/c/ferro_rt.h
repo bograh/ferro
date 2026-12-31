@@ -30,10 +30,6 @@ typedef uint8_t ferro_unit;
  * handlers (_Exit), so leak checkers don't report the values a panic
  * abandons. */
 _Noreturn void ferro_panic(const char *msg, const char *loc);
-/* The same for a message in several parts: they are written to stderr
- * between these two. */
-void ferro_panic_start(const char *loc);
-_Noreturn void ferro_panic_end(void);
 /* Marks the functions that write such a message. They stay out of the
  * functions that panic, which may be small and called often. */
 #if defined(__GNUC__) && !defined(__TINYC__)
@@ -48,28 +44,47 @@ void ferro_free(void *p);
 /* ----- Rc ---------------------------------------------------------------------
  * A handle points at the shared value itself. The number of handles is in
  * a header just before the value, in the same allocation; its size keeps
- * the alignment that malloc gives. The count isn't atomic: a program has
- * one thread. It can't overflow, since every handle takes up memory. */
+ * the alignment that malloc gives. It can't overflow, since every handle
+ * takes up memory.
+ *
+ * The count is read and written only by the four functions below, in the
+ * runtime and in generated C. Today they are plain code: a program has one
+ * thread. A program with goroutines will make them atomic, with these
+ * orderings:
+ *   ferro_rc_inc          atomic add, relaxed
+ *   ferro_rc_dec_is_last  atomic subtract, release; the last one also
+ *                         takes an acquire fence before the value is dropped
+ *   ferro_rc_take_unique  compare and swap from 1 to 0, acquire
+ *   ferro_rc_load         atomic load, acquire */
 enum { FERRO_RC_HEADER = 16 };
 
 /* Memory for a value of `size` bytes, with one handle. */
 void *ferro_rc_alloc(size_t size);
 /* Frees the memory of `value`, which must have been moved out or dropped. */
 void ferro_rc_free(void *value);
-/* Where the number of handles to `value` is. */
-static inline uint64_t *ferro_rc_count(void *value) {
+/* Where the number of handles to `value` is. Only the functions below and
+ * ferro_rc_alloc, before the value is shared, use it. */
+static inline uint64_t *ferro_rc_count(const void *value) {
     return (uint64_t *)(void *)((char *)value - FERRO_RC_HEADER);
 }
-void ferro_write_str(FILE *f, const char *s, size_t len);
-void ferro_write_i64(FILE *f, int64_t v);
-void ferro_write_u64(FILE *f, uint64_t v);
-void ferro_write_bool(FILE *f, bool v);
-/* Display (`{}`) or Debug (`{:?}`) of a float, matching Rust's output. */
-void ferro_write_f64(FILE *f, double v, bool debug);
-void ferro_write_f32(FILE *f, float v, bool debug);
-/* Display (`x`) or Debug (`'x'`) of a char (a Unicode scalar value). */
-void ferro_write_char(FILE *f, uint32_t c, bool debug);
-void ferro_write_newline(FILE *f);
+/* A new handle to `value`: clone. */
+static inline void ferro_rc_inc(const void *value) { ++*ferro_rc_count(value); }
+/* Drops one handle to `value`. True if it was the last one, so the caller
+ * drops the value and frees it. */
+static inline bool ferro_rc_dec_is_last(const void *value) {
+    return --*ferro_rc_count(value) == 0;
+}
+/* The number of handles to `value`: Rc.count. */
+static inline uint64_t ferro_rc_load(const void *value) { return *ferro_rc_count(value); }
+/* True if `value` has one handle, which the caller now owns alone: the
+ * count is set to 0 and the caller moves the value out and frees it.
+ * False, with nothing changed, if there are more: Rc.try_unwrap. */
+static inline bool ferro_rc_take_unique(const void *value) {
+    uint64_t *count = ferro_rc_count(value);
+    if (*count != 1) return false;
+    *count = 0;
+    return true;
+}
 
 /* ----- strings --------------------------------------------------------------
  * A `String` owns the `cap` bytes at `ptr` (NULL when `cap` is 0, so the
@@ -117,18 +132,60 @@ ferro_string ferro_string_to_lower(const ferro_string *s);
  * they store a new string with Rust's error message in `*err`. */
 bool ferro_string_parse_int(const ferro_string *s, int64_t *out, ferro_string *err);
 bool ferro_string_parse_float(const ferro_string *s, double *out, ferro_string *err);
-/* Display (the text) or Debug (quoted, with escapes) of a string. */
-void ferro_write_string(FILE *f, ferro_string s, bool debug);
-/* A string that is written like a file, for `format`. `ferro_text_open`
- * returns the stream to write to, and `ferro_text_close` closes it and
- * returns the text. They panic when memory runs out. */
-typedef struct ferro_text {
-    FILE *file;
+/* ----- output ---------------------------------------------------------------
+ * `print`, `println`, `eprintln`, panic messages and `format` build their
+ * whole text in a ferro_buf, then write it to the stream with one call, so
+ * the text of one never mixes with another's. The first FERRO_BUF_ROOM
+ * bytes are inside the buffer itself, which lives on the stack; longer
+ * text moves to the heap. A ferro_buf can't be copied: `ptr` may point at
+ * its own `room`. */
+enum { FERRO_BUF_ROOM = 128 };
+typedef struct ferro_buf {
     char *ptr;
     size_t len;
-} ferro_text;
-FILE *ferro_text_open(ferro_text *t);
-ferro_string ferro_text_close(ferro_text *t);
+    size_t cap;
+    char room[FERRO_BUF_ROOM];
+} ferro_buf;
+
+static inline void ferro_buf_init(ferro_buf *b) {
+    b->ptr = b->room;
+    b->len = 0;
+    b->cap = FERRO_BUF_ROOM;
+}
+/* Makes room for `extra` more bytes. */
+void ferro_buf_grow(ferro_buf *b, size_t extra);
+/* Writes the text to `f` with one call and frees the buffer. */
+void ferro_buf_print(ferro_buf *b, FILE *f);
+/* The text as a new string. The buffer is given up. */
+ferro_string ferro_buf_string(ferro_buf *b);
+/* Writes text that is known whole, such as `println("done")`. */
+void ferro_print_str(FILE *f, const char *s, size_t len);
+
+/* Appends the `len` bytes at `s`. */
+static inline void ferro_write_str(ferro_buf *b, const char *s, size_t len) {
+    if (b->cap - b->len < len) ferro_buf_grow(b, len);
+    if (len > 0) memcpy(b->ptr + b->len, s, len);
+    b->len += len;
+}
+void ferro_write_i64(ferro_buf *b, int64_t v);
+void ferro_write_u64(ferro_buf *b, uint64_t v);
+void ferro_write_bool(ferro_buf *b, bool v);
+/* Display (`{}`) or Debug (`{:?}`) of a float, matching Rust's output. */
+void ferro_write_f64(ferro_buf *b, double v, bool debug);
+void ferro_write_f32(ferro_buf *b, float v, bool debug);
+/* Display (`x`) or Debug (`'x'`) of a char (a Unicode scalar value). */
+void ferro_write_char(ferro_buf *b, uint32_t c, bool debug);
+void ferro_write_newline(ferro_buf *b);
+/* Display (the text) or Debug (quoted, with escapes) of a string. */
+void ferro_write_string(ferro_buf *b, ferro_string s, bool debug);
+/* A panic whose message is written in parts: `ferro_panic_start` starts
+ * the buffer with "panic at <loc>: ", and `ferro_panic_end` ends the line,
+ * writes it to stderr and exits as ferro_panic does. */
+void ferro_panic_start(ferro_buf *b, const char *loc);
+_Noreturn void ferro_panic_end(ferro_buf *b);
+
+/* ----- more strings ---------------------------------------------------------- */
+
 /* `s.chars()` and `s.split_whitespace()`: store a new buffer of chars or
  * of strings, its length and its capacity, the parts of a `Vec`. */
 void ferro_string_chars(const ferro_string *s, uint32_t **ptr, size_t *len, size_t *cap);
@@ -139,7 +196,8 @@ void ferro_string_split_whitespace(const ferro_string *s, ferro_string **ptr, si
 
 /* `read_line()`: reads the next line of stdin into a new string in `*out`,
  * without its "\n" or "\r\n", and returns true; returns false at the end
- * of the input. Flushes stdout first. Invalid UTF-8 becomes U+FFFD. */
+ * of the input. Flushes stdout first. Invalid UTF-8 becomes U+FFFD. It
+ * holds the lock on stdin while it reads the line. */
 bool ferro_read_line(ferro_string *out);
 /* `read_file(path)`: stores the whole file in a new string in `*out` and
  * returns true. Otherwise stores a new message in `*err`, the path and

@@ -1,5 +1,5 @@
-/* `open_memstream` is from POSIX, and hidden by -std=c11 without this. It
- * must come before the first header. */
+/* `flockfile` and `getc_unlocked` are from POSIX, and hidden by -std=c11
+ * without this. It must come before the first header. */
 #define _POSIX_C_SOURCE 200809L
 
 #include "ferro_rt.h"
@@ -20,39 +20,54 @@
 #endif
 
 void ferro_panic(const char *msg, const char *loc) {
-#if FERRO_SCHED
-    ferro_sched_panic_start(loc);
-    fprintf(stderr, "%s\n", msg);
-    fflush(stderr);
-    _Exit(101);
-#endif
-    fflush(stdout);
-    fprintf(stderr, "panic at %s: %s\n", loc, msg);
-    fflush(stderr);
-    _Exit(101);
+    ferro_buf b;
+    ferro_panic_start(&b, loc);
+    ferro_write_str(&b, msg, strlen(msg));
+    ferro_panic_end(&b);
 }
 
-void ferro_panic_start(const char *loc) {
+void ferro_panic_start(ferro_buf *b, const char *loc) {
+    ferro_buf_init(b);
 #if FERRO_SCHED
-    ferro_sched_panic_start(loc);
-    return;
+    /* With goroutines, the message names the one that panics. */
+    int64_t id = ferro_goroutine_id();
+    if (id >= 0) {
+        ferro_write_str(b, "panic in goroutine ", 19);
+        ferro_write_i64(b, id);
+        ferro_write_str(b, " at ", 4);
+        ferro_write_str(b, loc, strlen(loc));
+        ferro_write_str(b, ": ", 2);
+        return;
+    }
 #endif
-    fflush(stdout);
-    fprintf(stderr, "panic at %s: ", loc);
+    ferro_write_str(b, "panic at ", 9);
+    ferro_write_str(b, loc, strlen(loc));
+    ferro_write_str(b, ": ", 2);
 }
 
-void ferro_panic_end(void) {
-    fputc('\n', stderr);
+void ferro_panic_end(ferro_buf *b) {
+    ferro_write_newline(b);
+#if FERRO_SCHED
+    /* Only the first panic is printed; a later one stops here. */
+    ferro_sched_panic_claim();
+#endif
+    /* What the program printed comes first. */
+    fflush(stdout);
+    ferro_buf_print(b, stderr);
     fflush(stderr);
     _Exit(101);
 }
 
 static _Noreturn void out_of_memory(void) {
 #if FERRO_SCHED
-    ferro_sched_panic_start(NULL);
-    fputs("out of memory\n", stderr);
-    fflush(stderr);
-    _Exit(101);
+    ferro_sched_panic_claim();
+    int64_t id = ferro_goroutine_id();
+    if (id >= 0) {
+        fflush(stdout);
+        fprintf(stderr, "panic in goroutine %" PRId64 ": out of memory\n", id);
+        fflush(stderr);
+        _Exit(101);
+    }
 #endif
     fflush(stdout);
     fputs("panic: out of memory\n", stderr);
@@ -78,15 +93,58 @@ void *ferro_rc_alloc(size_t size) {
 
 void ferro_rc_free(void *value) { ferro_free((char *)value - FERRO_RC_HEADER); }
 
-void ferro_write_str(FILE *f, const char *s, size_t len) { fwrite(s, 1, len, f); }
+/* ----- output -------------------------------------------------------------- */
 
-void ferro_write_i64(FILE *f, int64_t v) { fprintf(f, "%" PRId64, v); }
+void ferro_buf_grow(ferro_buf *b, size_t extra) {
+    size_t cap = b->cap * 2;
+    if (cap < b->len + extra) cap = b->len + extra;
+    char *ptr = ferro_alloc(cap);
+    memcpy(ptr, b->ptr, b->len);
+    if (b->ptr != b->room) ferro_free(b->ptr);
+    b->ptr = ptr;
+    b->cap = cap;
+}
 
-void ferro_write_u64(FILE *f, uint64_t v) { fprintf(f, "%" PRIu64, v); }
+void ferro_buf_print(ferro_buf *b, FILE *f) {
+    fwrite(b->ptr, 1, b->len, f);
+    if (b->ptr != b->room) ferro_free(b->ptr);
+}
 
-void ferro_write_bool(FILE *f, bool v) { fputs(v ? "true" : "false", f); }
+ferro_string ferro_buf_string(ferro_buf *b) {
+    if (b->ptr == b->room) return ferro_string_from(b->room, b->len);
+    ferro_string s = {b->ptr, b->len, b->cap};
+    return s;
+}
 
-void ferro_write_newline(FILE *f) { fputc('\n', f); }
+void ferro_print_str(FILE *f, const char *s, size_t len) { fwrite(s, 1, len, f); }
+
+static void buf_putc(ferro_buf *b, char c) { ferro_write_str(b, &c, 1); }
+
+static void buf_puts(ferro_buf *b, const char *s) { ferro_write_str(b, s, strlen(s)); }
+
+void ferro_write_u64(ferro_buf *b, uint64_t v) {
+    char digits[20];
+    size_t i = sizeof digits;
+    do {
+        digits[--i] = (char)('0' + v % 10);
+        v /= 10;
+    } while (v > 0);
+    ferro_write_str(b, digits + i, sizeof digits - i);
+}
+
+void ferro_write_i64(ferro_buf *b, int64_t v) {
+    if (v < 0) {
+        buf_putc(b, '-');
+        /* Unsigned, so that the smallest value has a positive form. */
+        ferro_write_u64(b, 0 - (uint64_t)v);
+        return;
+    }
+    ferro_write_u64(b, (uint64_t)v);
+}
+
+void ferro_write_bool(ferro_buf *b, bool v) { buf_puts(b, v ? "true" : "false"); }
+
+void ferro_write_newline(ferro_buf *b) { buf_putc(b, '\n'); }
 
 /* ----- floats -------------------------------------------------------------
  * Rust prints the shortest decimal that reads back as the same value.
@@ -118,97 +176,106 @@ static int shortest_digits(double v, bool is_f32, char *digits) {
     return atoi(p + 1);
 }
 
-static void write_float(FILE *f, double v, bool is_f32, bool debug) {
+static void write_float(ferro_buf *f, double v, bool is_f32, bool debug) {
     if (v != v) {
-        fputs("NaN", f);
+        buf_puts(f, "NaN");
         return;
     }
     if (signbit(v)) {
-        fputc('-', f);
+        buf_putc(f, '-');
         v = -v;
     }
     if (isinf(v)) {
-        fputs("inf", f);
+        buf_puts(f, "inf");
         return;
     }
     if (v == 0) {
-        fputs(debug ? "0.0" : "0", f);
+        buf_puts(f, debug ? "0.0" : "0");
         return;
     }
     char digits[24];
     int exp = shortest_digits(v, is_f32, digits);
     int n = (int)strlen(digits);
     if (debug && (v < 1e-4 || v >= 1e16)) {
-        fputc(digits[0], f);
+        buf_putc(f, digits[0]);
         if (n > 1) {
-            fputc('.', f);
-            fputs(digits + 1, f);
+            buf_putc(f, '.');
+            buf_puts(f, digits + 1);
         }
-        fprintf(f, "e%d", exp);
+        char e[16];
+        snprintf(e, sizeof e, "e%d", exp);
+        buf_puts(f, e);
         return;
     }
     if (exp < 0) {
-        fputs("0.", f);
-        for (int i = 0; i < -exp - 1; i++) fputc('0', f);
-        fputs(digits, f);
+        buf_puts(f, "0.");
+        for (int i = 0; i < -exp - 1; i++) buf_putc(f, '0');
+        buf_puts(f, digits);
         return;
     }
     /* Integer part: digits[0..=exp], padded with zeros. */
-    for (int i = 0; i <= exp; i++) fputc(i < n ? digits[i] : '0', f);
+    for (int i = 0; i <= exp; i++) buf_putc(f, i < n ? digits[i] : '0');
     if (n > exp + 1) {
-        fputc('.', f);
-        fputs(digits + exp + 1, f);
+        buf_putc(f, '.');
+        buf_puts(f, digits + exp + 1);
     } else if (debug) {
-        fputs(".0", f);
+        buf_puts(f, ".0");
     }
 }
 
-void ferro_write_f64(FILE *f, double v, bool debug) { write_float(f, v, false, debug); }
+void ferro_write_f64(ferro_buf *f, double v, bool debug) { write_float(f, v, false, debug); }
 
-void ferro_write_f32(FILE *f, float v, bool debug) { write_float(f, (double)v, true, debug); }
+void ferro_write_f32(ferro_buf *f, float v, bool debug) { write_float(f, (double)v, true, debug); }
 
 /* ----- chars --------------------------------------------------------------- */
 
-static void write_utf8(FILE *f, uint32_t c) {
+/* `\u{1b}`, Rust's escape for a control character. */
+static void write_escape(ferro_buf *f, uint32_t c) {
+    char e[16];
+    snprintf(e, sizeof e, "\\u{%" PRIx32 "}", c);
+    buf_puts(f, e);
+}
+
+static void write_utf8(ferro_buf *f, uint32_t c) {
     if (c < 0x80) {
-        fputc((int)c, f);
+        buf_putc(f, (char)c);
     } else if (c < 0x800) {
-        fputc((int)(0xC0 | (c >> 6)), f);
-        fputc((int)(0x80 | (c & 0x3F)), f);
+        buf_putc(f, (char)(0xC0 | (c >> 6)));
+        buf_putc(f, (char)(0x80 | (c & 0x3F)));
     } else if (c < 0x10000) {
-        fputc((int)(0xE0 | (c >> 12)), f);
-        fputc((int)(0x80 | ((c >> 6) & 0x3F)), f);
-        fputc((int)(0x80 | (c & 0x3F)), f);
+        buf_putc(f, (char)(0xE0 | (c >> 12)));
+        buf_putc(f, (char)(0x80 | ((c >> 6) & 0x3F)));
+        buf_putc(f, (char)(0x80 | (c & 0x3F)));
     } else {
-        fputc((int)(0xF0 | (c >> 18)), f);
-        fputc((int)(0x80 | ((c >> 12) & 0x3F)), f);
-        fputc((int)(0x80 | ((c >> 6) & 0x3F)), f);
-        fputc((int)(0x80 | (c & 0x3F)), f);
+        buf_putc(f, (char)(0xF0 | (c >> 18)));
+        buf_putc(f, (char)(0x80 | ((c >> 12) & 0x3F)));
+        buf_putc(f, (char)(0x80 | ((c >> 6) & 0x3F)));
+        buf_putc(f, (char)(0x80 | (c & 0x3F)));
     }
 }
 
-void ferro_write_char(FILE *f, uint32_t c, bool debug) {
+void ferro_write_char(ferro_buf *f, uint32_t c, bool debug) {
     if (!debug) {
         write_utf8(f, c);
         return;
     }
-    fputc('\'', f);
+    buf_putc(f, '\'');
     switch (c) {
-    case '\n': fputs("\\n", f); break;
-    case '\r': fputs("\\r", f); break;
-    case '\t': fputs("\\t", f); break;
-    case '\0': fputs("\\0", f); break;
-    case '\'': fputs("\\'", f); break;
-    case '\\': fputs("\\\\", f); break;
+    case '\n': buf_puts(f, "\\n"); break;
+    case '\r': buf_puts(f, "\\r"); break;
+    case '\t': buf_puts(f, "\\t"); break;
+    case '\0': buf_puts(f, "\\0"); break;
+    case '\'': buf_puts(f, "\\'"); break;
+    case '\\': buf_puts(f, "\\\\"); break;
     default:
         /* C0 controls, DEL and C1 controls, as Rust's escape_debug. */
         if (c < 0x20 || (c >= 0x7F && c <= 0x9F)) {
-            fprintf(f, "\\u{%" PRIx32 "}", c);
+            write_escape(f, c);
         } else {
             write_utf8(f, c);
         }
     }
-    fputc('\'', f);
+    buf_putc(f, '\'');
 }
 
 /* ----- strings ------------------------------------------------------------- */
@@ -502,50 +569,32 @@ bool ferro_string_parse_float(const ferro_string *s, double *out, ferro_string *
     return true;
 }
 
-void ferro_write_string(FILE *f, ferro_string s, bool debug) {
+void ferro_write_string(ferro_buf *f, ferro_string s, bool debug) {
     if (!debug) {
-        if (s.len > 0) fwrite(s.ptr, 1, s.len, f);
+        ferro_write_str(f, s.ptr, s.len);
         return;
     }
-    fputc('"', f);
+    buf_putc(f, '"');
     size_t n;
     for (size_t i = 0; i < s.len; i += n) {
         uint32_t c = utf8_decode(s.ptr + i, &n);
         switch (c) {
-        case '\n': fputs("\\n", f); break;
-        case '\r': fputs("\\r", f); break;
-        case '\t': fputs("\\t", f); break;
-        case '\0': fputs("\\0", f); break;
-        case '"': fputs("\\\"", f); break;
-        case '\\': fputs("\\\\", f); break;
+        case '\n': buf_puts(f, "\\n"); break;
+        case '\r': buf_puts(f, "\\r"); break;
+        case '\t': buf_puts(f, "\\t"); break;
+        case '\0': buf_puts(f, "\\0"); break;
+        case '"': buf_puts(f, "\\\""); break;
+        case '\\': buf_puts(f, "\\\\"); break;
         default:
             /* C0 controls, DEL and C1 controls, as for chars. */
             if (c < 0x20 || (c >= 0x7F && c <= 0x9F)) {
-                fprintf(f, "\\u{%" PRIx32 "}", c);
+                write_escape(f, c);
             } else {
-                fwrite(s.ptr + i, 1, n, f);
+                ferro_write_str(f, s.ptr + i, n);
             }
         }
     }
-    fputc('"', f);
-}
-
-FILE *ferro_text_open(ferro_text *t) {
-    t->ptr = NULL;
-    t->len = 0;
-    t->file = open_memstream(&t->ptr, &t->len);
-    if (t->file == NULL) out_of_memory();
-    return t->file;
-}
-
-ferro_string ferro_text_close(ferro_text *t) {
-    /* A write only fails for want of memory. Closing sets `ptr` and `len`. */
-    bool failed = ferror(t->file) != 0;
-    if (fclose(t->file) != 0 || failed) out_of_memory();
-    /* A copy, because the buffer may be much larger than the text. */
-    ferro_string s = ferro_string_from(t->ptr, t->len);
-    free(t->ptr);
-    return s;
+    buf_putc(f, '"');
 }
 
 void ferro_string_chars(const ferro_string *s, uint32_t **ptr, size_t *len, size_t *cap) {
@@ -606,8 +655,7 @@ bool ferro_read_line(ferro_string *out) {
     ferro_string line = ferro_string_new();
     int c = EOF;
     bool any = false;
-    /* Holding the lock on stdin for the whole line, so two goroutines that
-     * read at once each get whole lines. */
+    /* The lock is held for the whole line, so the line is read whole. */
     BLOCK_ENTER();
     flockfile(stdin);
     while ((c = getc_unlocked(stdin)) != EOF) {

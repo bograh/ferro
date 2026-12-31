@@ -1436,22 +1436,9 @@ static _Noreturn void main_returned(void) {
     _Exit(0);
 }
 
-void ferro_sched_panic_start(const char *loc) {
+void ferro_sched_panic_claim(void) {
     if (!claim_ending()) lose();
     stop_stdout();
-    flockfile(stderr);
-    int64_t id = ferro_goroutine_id();
-    if (id < 0) {
-        if (loc != NULL) {
-            fprintf(stderr, "panic at %s: ", loc);
-        } else {
-            fputs("panic: ", stderr);
-        }
-    } else if (loc != NULL) {
-        fprintf(stderr, "panic in goroutine %" PRId64 " at %s: ", id, loc);
-    } else {
-        fprintf(stderr, "panic in goroutine %" PRId64 ": ", id);
-    }
 }
 
 void ferro_stack_overflow(const char *loc) { ferro_panic("stack overflow", loc); }

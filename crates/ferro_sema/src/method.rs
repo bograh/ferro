@@ -19,7 +19,7 @@ const STD_FNS: &str = "call its functions by their full path: `std.mem.swap(&mut
 
 /// The functions of `std.mem`, for hints.
 const STD_MEM_FNS: &str =
-    "`swap(&mut a, &mut b)`, `replace(&mut place, value)` and `take(&mut place)`";
+    "`swap(&mut a, &mut b)`, `replace(&mut place, value)`, `take(&mut place)` and `drop(value)`";
 
 /// The types `std.mem.take` works on (see `TyCtx::has_empty_value`), for
 /// hints.
@@ -550,7 +550,8 @@ impl Checker<'_> {
     }
 
     /// `std.mem.swap(&mut a, &mut b)`, `std.mem.replace(&mut a, v)` or
-    /// `std.mem.take(&mut a)`. The value type `T` comes from the first
+    /// `std.mem.take(&mut a)`, or `std.mem.drop(x)`, which moves any value
+    /// in. The value type `T` of the others comes from the first
     /// argument, which must be a `&mut T`; the second is a `&mut T` for
     /// `swap` and a `T` for `replace`. `replace` and `take` return a `T`;
     /// `take` needs a `T` with an empty value to leave behind (E0240).
@@ -560,6 +561,7 @@ impl Checker<'_> {
             "swap" => (MethodRes::MemSwap, 2),
             "replace" => (MethodRes::MemReplace, 2),
             "take" => (MethodRes::MemTake, 1),
+            "drop" => (MethodRes::MemDrop, 1),
             _ => {
                 self.check_args_only(args);
                 let msg = format!("cannot find function `std.mem.{method}`");
@@ -590,6 +592,10 @@ impl Checker<'_> {
             let span = self.span(e);
             self.err(Diagnostic::error("E0203", msg).primary(span, ""));
             return result(Ty::ERROR);
+        }
+        if res == MethodRes::MemDrop {
+            self.expr(args[0]);
+            return Ty::UNIT;
         }
         // `std.mem.replace(&mut x, 1)` where a `u8` is expected: `x` is one.
         let hint = expected

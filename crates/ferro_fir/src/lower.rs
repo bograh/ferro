@@ -868,6 +868,23 @@ impl<'a> FnLowerer<'a> {
                 MethodRes::MemSwap => self.call_mem(dest, Callee::MemSwap, args, span),
                 MethodRes::MemReplace => self.call_mem(dest, Callee::MemReplace, args, span),
                 MethodRes::MemTake => self.call_mem(dest, Callee::MemTake, args, span),
+                MethodRes::MemDrop => {
+                    let ty = self.t.value_ty(args[0]);
+                    if ty == Ty::NEVER {
+                        // `std.mem.drop(return)`: nothing to drop.
+                        self.temp_of(args[0]);
+                        return;
+                    }
+                    // Moved to a temporary of its own, which is dropped
+                    // here and not again at the end of the statement.
+                    let op = self.operand(args[0]);
+                    let tmp = self.temp(ty);
+                    self.assign(&tmp, Rvalue::Use(op), span);
+                    if self.tcx.needs_drop(ty) {
+                        self.drop_place(tmp, span);
+                    }
+                    self.assign_unit(dest, span);
+                }
                 MethodRes::StringNew => self.assign(dest, Rvalue::Str(String::new()), span),
                 MethodRes::String(m) => self.lower_string_method(dest, m, *recv, args, span),
                 MethodRes::Rc(f) => self.lower_rc_fn(dest, f, args, span),

@@ -264,10 +264,22 @@ fn render_all(
 #[derive(Debug, Default, Clone)]
 pub struct BuildOptions {
     pub release: bool,
-    /// Build with AddressSanitizer and UBSan (used by the test harness).
-    pub sanitize: bool,
+    /// The sanitizers to build with (used by the test harness).
+    pub sanitize: Sanitize,
     /// C compiler to use; defaults to `$CC`, then `tcc` (debug only), then `cc`.
     pub cc: Option<String>,
+}
+
+/// Which sanitizers a build has. Both kinds build with `-O1 -g`, and stop
+/// the program at the first report.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Sanitize {
+    #[default]
+    None,
+    /// AddressSanitizer and UBSan.
+    Address,
+    /// ThreadSanitizer, which can't be combined with AddressSanitizer.
+    Thread,
 }
 
 #[derive(Debug)]
@@ -295,7 +307,7 @@ fn pick_cc(opts: &BuildOptions) -> String {
     if let Ok(cc) = std::env::var("CC") {
         return cc;
     }
-    if !opts.release && !opts.sanitize && on_path("tcc") {
+    if !opts.release && opts.sanitize == Sanitize::None && on_path("tcc") {
         return "tcc".to_string();
     }
     "cc".to_string()
@@ -437,18 +449,25 @@ pub fn build_c(
     if sched {
         cmd.arg("-DFERRO_SCHED=1");
     }
-    if opts.sanitize {
-        cmd.args([
-            "-O1",
-            "-g",
-            "-fsanitize=address,undefined",
-            "-fno-omit-frame-pointer",
-            "-fno-sanitize-recover=all",
-        ]);
-    } else if opts.release {
-        cmd.arg("-O2");
-    } else {
-        cmd.args(["-O0", "-g"]);
+    match opts.sanitize {
+        Sanitize::Address => {
+            cmd.args([
+                "-O1",
+                "-g",
+                "-fsanitize=address,undefined",
+                "-fno-omit-frame-pointer",
+                "-fno-sanitize-recover=all",
+            ]);
+        }
+        Sanitize::Thread => {
+            cmd.args(["-O1", "-g", "-fsanitize=thread", "-fno-omit-frame-pointer"]);
+        }
+        Sanitize::None if opts.release => {
+            cmd.arg("-O2");
+        }
+        Sanitize::None => {
+            cmd.args(["-O0", "-g"]);
+        }
     }
     // The C compiler runs in `dir` and is given the C files by name: tcc
     // puts the directory of the file it compiles in front of every

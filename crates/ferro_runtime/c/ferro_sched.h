@@ -211,11 +211,11 @@ int ferro_sched_main(void (*main_fn)(void));
  * the order they start. -1 outside a goroutine. */
 int64_t ferro_goroutine_id(void);
 
-/* Called by the panics of `ferro_rt.c`. The first panic wins: it locks
- * stdout, flushes it and writes `panic in goroutine N at LOC: ` to stderr
- * (or `panic in goroutine N: ` when `loc` is NULL). A panic that comes
- * later, in any goroutine, stops its thread for good. */
-void ferro_sched_panic_start(const char *loc);
+/* Called by the panics of `ferro_rt.c` just before they print. The first
+ * panic wins: it returns with stdout locked, so no other line is printed
+ * after its own. A panic that comes later, in any goroutine, stops its
+ * thread for good. */
+void ferro_sched_panic_claim(void);
 
 /* ----- goroutines and tasks -------------------------------------------- */
 

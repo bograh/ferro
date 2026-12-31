@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use ferro_codegen_c::CodegenOptions;
 use ferro_diag::{Diagnostics, SourceFile, Span};
-use ferro_driver::{BuildOptions, Program, Timings};
+use ferro_driver::{BuildOptions, Program, Sanitize, Timings};
 use ferro_fir::*;
 use ferro_sema::{
     AdtDef, AdtKind, AdtTemplate, Bound, CallRes, MethodRes, ParamDef, Tables, TemplateId,
@@ -419,7 +419,7 @@ fn generic_c(body: &str, stand_in: &str, bounds: &[Bound], args: &[Arg]) -> Stri
 }
 
 /// Builds `c`, runs it and returns what it prints.
-fn run_c(c: &str, name: &str, sanitize: bool) -> String {
+fn run_c(c: &str, name: &str, sanitize: Sanitize) -> String {
     let dir = ferro_driver::temp_dir("ferro-specialize").unwrap();
     let exe = dir.join(name);
     let opts = BuildOptions {
@@ -445,7 +445,7 @@ fn expected(body: &str, a: &Arg, name: &str) -> String {
     let compiled = ferro_driver::compile_to_c(&program, false, &mut Timings::default());
     let c = compiled
         .unwrap_or_else(|d| panic!("{}", ferro_driver::render_diagnostics(&d, &program.sources)));
-    run_c(&c.c, name, false)
+    run_c(&c.c, name, Sanitize::None)
 }
 
 /// Runs `body` for each type of `args`, both ways. The types are split up
@@ -453,7 +453,7 @@ fn expected(body: &str, a: &Arg, name: &str) -> String {
 fn compare(name: &str, body: &str, stand_in: &str, bounds: &[Bound], args: &[Arg]) {
     let compare_some = |args: &[Arg]| {
         let c = generic_c(body, stand_in, bounds, args);
-        let got = run_c(&c, name, true);
+        let got = run_c(&c, name, Sanitize::Address);
         assert!(got.lines().count() > args.len(), "{name} prints nothing");
         let expected: String = args.iter().map(|a| expected(body, a, name)).collect();
         assert_eq!(got, expected, "{name}");

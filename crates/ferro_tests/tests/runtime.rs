@@ -30,14 +30,15 @@
 //!
 //! Sanitizer reports fail a test in every pass. The passes: the default C
 //! compiler in debug and release mode, ASan and UBSan, tcc, and
-//! ThreadSanitizer with clang.
+//! ThreadSanitizer with clang (gcc's doesn't start on some newer kernels),
+//! as for `run_tests_thread_sanitized`.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use ferro_driver::{BuildOptions, Timings};
+use ferro_driver::{BuildOptions, Sanitize, Timings};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -191,49 +192,21 @@ impl Pass {
 
 /// Builds `src` to `exe`.
 fn build(src: &str, exe: &Path, pass: Pass) -> Result<(), String> {
-    if pass == Pass::Tsan {
-        return build_tsan(src, exe);
-    }
     let opts = BuildOptions {
-        sanitize: pass == Pass::Sanitized,
+        sanitize: match pass {
+            Pass::Sanitized => Sanitize::Address,
+            Pass::Tsan => Sanitize::Thread,
+            _ => Sanitize::None,
+        },
         release: pass == Pass::Release,
-        cc: (pass == Pass::Tcc).then(|| "tcc".to_string()),
+        cc: match pass {
+            Pass::Tcc => Some("tcc".to_string()),
+            Pass::Tsan => Some("clang".to_string()),
+            _ => None,
+        },
     };
     ferro_driver::build_c(src, exe, &opts, &mut Timings::default())
         .map_err(|e| format!("build error: {e:?}"))
-}
-
-/// The driver has no ThreadSanitizer mode, so this pass runs clang itself,
-/// the way the driver would.
-fn build_tsan(src: &str, exe: &Path) -> Result<(), String> {
-    let dir = ferro_driver::temp_dir("ferro-tsan").unwrap();
-    let files = [
-        ("main.c", src),
-        (ferro_runtime::HEADER_NAME, ferro_runtime::HEADER),
-        (ferro_runtime::SOURCE_NAME, ferro_runtime::SOURCE),
-        (ferro_runtime::SCHED_HEADER_NAME, ferro_runtime::SCHED_HEADER),
-        (ferro_runtime::SCHED_SOURCE_NAME, ferro_runtime::SCHED_SOURCE),
-    ];
-    for (name, text) in files {
-        std::fs::write(dir.join(name), text).unwrap();
-    }
-    let output = Command::new("clang")
-        .args(["-std=c11", "-DFERRO_SCHED=1", "-O1", "-g", "-fsanitize=thread"])
-        .arg("-o")
-        .arg(exe)
-        .args(["main.c", ferro_runtime::SOURCE_NAME, ferro_runtime::SCHED_SOURCE_NAME])
-        .args(["-lpthread", "-lm"])
-        .current_dir(&dir)
-        .output()
-        .unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
-    if !output.status.success() {
-        return Err(format!(
-            "clang failed:\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
-    Ok(())
 }
 
 /// How long a program may run.
@@ -414,7 +387,6 @@ fn runtime_tests_tcc() {
     run_all(Pass::Tcc);
 }
 
-/// ThreadSanitizer with clang: gcc's doesn't start on some newer kernels.
 #[test]
 fn runtime_tests_tsan() {
     if !on_path("clang") {
@@ -431,11 +403,7 @@ fn no_marker_no_scheduler() {
     let dir = ferro_driver::temp_dir("ferro-no-sched").unwrap();
     let exe = dir.join("prog");
     let src = "#include \"ferro_rt.h\"\nint main(void) { return ferro_sched_main(0); }\n";
-    let opts = BuildOptions {
-        sanitize: false,
-        release: false,
-        cc: None,
-    };
+    let opts = BuildOptions::default();
     let result = ferro_driver::build_c(src, &exe, &opts, &mut Timings::default());
     let _ = std::fs::remove_dir_all(&dir);
     assert!(result.is_err(), "built a call to the scheduler without it");

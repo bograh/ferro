@@ -211,6 +211,8 @@ pub enum MethodRes {
     /// `std.mem.take(dest)`: returns the value behind the `&mut T` `dest`
     /// and leaves `T`'s empty value there (see `TyCtx::has_empty_value`).
     MemTake,
+    /// `std.mem.drop(x)`: moves `x` in and drops it.
+    MemDrop,
     /// `String.new()`: an empty string.
     StringNew,
     /// A method of `String`. The receiver is borrowed (through any
@@ -277,6 +279,7 @@ impl MethodRes {
             | MethodRes::MemSwap
             | MethodRes::MemReplace
             | MethodRes::MemTake
+            | MethodRes::MemDrop
             | MethodRes::StringNew
             | MethodRes::VecNew => None,
         }
@@ -296,7 +299,9 @@ impl MethodRes {
             | MethodRes::EnumFn(_)
             | MethodRes::VecFn(_)
             | MethodRes::Field { .. } => ArgUse::Params,
-            MethodRes::BoxNew | MethodRes::BoxInner | MethodRes::UnwrapOr => ArgUse::Owned,
+            MethodRes::BoxNew | MethodRes::BoxInner | MethodRes::UnwrapOr | MethodRes::MemDrop => {
+                ArgUse::Owned
+            }
             MethodRes::Rc(f) => f.args(),
             MethodRes::Cast(_)
             | MethodRes::Clone

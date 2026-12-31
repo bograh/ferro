@@ -333,12 +333,14 @@ impl Checker<'_> {
     }
 
     /// If the method call `e` moves its argument to the heap (`Box.new(x)`,
-    /// `Rc.new(x)`), the message of E0310 for an argument that holds a
-    /// reference.
+    /// `Rc.new(x)`) or drops it (`std.mem.drop(x)`), the message of E0310
+    /// for an argument that holds a reference.
     fn heap_owner(&self, e: ExprId) -> Option<&'static str> {
         match self.t.method.get(&e)? {
             MethodRes::BoxNew => Some("a `Box` can't hold a reference"),
             MethodRes::Rc(RcFn::New) => Some("an `Rc` can't hold a reference"),
+            // Dropping a reference does nothing: it is a mistake.
+            MethodRes::MemDrop => Some("`std.mem.drop` takes a value, not a reference"),
             MethodRes::Rc(RcFn::TryUnwrap | RcFn::PtrEq | RcFn::Count)
             | MethodRes::Cast(_)
             | MethodRes::Method(_)

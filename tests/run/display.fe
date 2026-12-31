@@ -106,6 +106,7 @@ fn main() {
     println("{}", Display.to_string(&3))
 }
 
+// sanitize: thread
 // expect:
 // (1, -1)
 // (1, -1) and Point { x: 1, y: -1 }

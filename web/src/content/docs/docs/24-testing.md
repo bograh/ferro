@@ -69,7 +69,7 @@ A test passes if it returns, and fails if it [panics](05-printing-panics-and-ove
 - **Each test runs in a process of its own.** A test that panics or crashes ends only itself, and tests share nothing. Several run at the same time, so they can't count on an order.
 - **Standard input is empty.** [`read_line`](15-input-and-files.md#read_line) returns `None`.
 - **A test runs in the directory of its package,** wherever you started `ferro test`. `read_file(&"testdata/small.txt")` finds a file that is stored with the tests.
-- **There is no time limit.** A test that never ends keeps `ferro test` waiting until you stop it with Ctrl-C.
+- **A test may run for 60 seconds.** A test that runs for longer is stopped and fails. `--timeout=<seconds>` changes the limit.
 
 ## Running tests
 
@@ -79,7 +79,7 @@ A test passes if it returns, and fails if it [panics](05-printing-panics-and-ove
 | `ferro test stack` | Those of the package in the directory `stack` |
 | `ferro test --filter pop` | Only tests with `pop` in their names |
 
-`--jobs <n>` runs at most `n` tests at once. The default is one for each core of the machine. `--release`, `--cc=<path>`, `--timings` and `--color=<when>` mean the same as for [the other commands](16-the-ferro-tool.md#options).
+`--jobs <n>` runs at most `n` tests at once. The default is one for each core of the machine. `--timeout=<seconds>` sets how long each test may run, 60 seconds by default. `--release`, `--cc=<path>`, `--timings` and `--color=<when>` mean the same as for [the other commands](16-the-ferro-tool.md#options).
 
 ## What it prints
 
@@ -87,7 +87,7 @@ One line says how the package did. Then comes each failed test, in the order of 
 
 ```console
 $ ferro test
-FAIL  stack   2 of 3 tests failed
+FAIL  stack   3 of 4 tests failed
 
 --- test_pop_takes_the_last_item
 panic at stack_test.fe:11:5: assertion failed: `a == b`
@@ -97,11 +97,14 @@ panic at stack_test.fe:11:5: assertion failed: `a == b`
 --- test_depth
 measuring
 the test was killed by signal 11 (SIGSEGV)
+
+--- test_wait
+the test timed out after 60 s
 ```
 
 The output of tests that pass isn't shown. So a `println` in a test does no harm, and helps when the test fails.
 
-A test that ends in another way than by a panic has a last line that says how. `SIGSEGV` in a Ferro program nearly always means that a function calls itself without end, until the stack is full.
+A test that ends in another way than by a panic has a last line that says how. `SIGSEGV` in a Ferro program nearly always means that a function calls itself without end, until the stack is full. A test that runs for longer than the limit is stopped, and says so.
 
 If the package doesn't compile, the errors go to standard error as with `ferro check`, and no test runs:
 

@@ -5,7 +5,7 @@
 use std::process::Command;
 
 use ferro_diag::SourceFile;
-use ferro_driver::{BuildOptions, Program, Timings};
+use ferro_driver::{BuildOptions, Program, Sanitize, Timings};
 use ferro_syntax::ast::{ExprKind, PackageId};
 
 /// A program of `packages`, each with its files as (name, text). The first
@@ -84,7 +84,7 @@ fn run_all(packages: &[&[(&str, &str)]]) -> String {
     let dir = ferro_driver::temp_dir("ferro-packages").unwrap();
     let exe = dir.join("app");
     let opts = BuildOptions {
-        sanitize: true,
+        sanitize: Sanitize::Address,
         ..BuildOptions::default()
     };
     if let Err(e) = ferro_driver::build_c(&c, &exe, &opts, &mut Timings::default()) {

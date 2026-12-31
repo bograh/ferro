@@ -28,7 +28,7 @@ println("{{}} {}", true)              // {} true
 
 The format string must be written in place: a `String` variable is E0215 (print it with `println("{}", s)`). The number of placeholders must match the number of arguments (E0217). `{:?}` accepts every type. `{}` accepts numbers, `bool`, `char` and `String`, and your own structs and enums once they [say how they print](20-traits.md#printing-your-own-types). Using `{}` on any other type, such as a tuple, a vector or an `Option`, is error E0218.
 
-The arguments are borrowed, not moved, and evaluated from left to right before anything is printed.
+The arguments are borrowed, not moved, and evaluated from left to right before anything is printed. The whole text, with the newline, is then written at once, and so is the message of a [`panic`](#panic).
 
 ### `format`
 
