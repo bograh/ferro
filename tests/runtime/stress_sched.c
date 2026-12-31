@@ -8,8 +8,9 @@
 #include <unistd.h>
 
 /* Hammers the run queues: stealing, rings that overflow, workers that go
- * idle and are woken, blocking calls that hand their share on, and the
- * deadlock check, which must not fire. The program runs itself once with
+ * idle and are woken, blocking calls that hand their share on, timers
+ * while every other thread is busy, and the deadlock check, which must
+ * not fire. The program runs itself once with
  * each of 1, 2, 4 and 8 threads, and checks that every run prints the same
  * sums and ends with status 0. */
 
@@ -140,6 +141,35 @@ static int64_t bursts(void) {
     return got;
 }
 
+/* ----- goroutines that never wait, while `main` sleeps on a timer ----- */
+
+static uint64_t stop;
+
+static void busy(void *arg, void *result) {
+    (void)arg;
+    (void)result;
+    while (ferro_atomic_load_acquire(&stop) == 0) {
+    }
+}
+
+/* Keeps every thread but one busy; `main` must still wake up. */
+static int64_t sleep_while_busy(void) {
+    int threads = atoi(getenv("FERRO_THREADS"));
+    int64_t rounds = 0;
+    for (int round = 0; round < 20; round++) {
+        ferro_atomic_store_release(&stop, 0);
+        ferro_task *t[8];
+        for (int i = 0; i < threads - 1; i++) {
+            t[i] = ferro_go(busy, NULL, 0, NULL, "stress_sched.c:163:20");
+        }
+        ferro_sleep_ms(round % 4);
+        ferro_atomic_store_release(&stop, 1);
+        for (int i = 0; i < threads - 1; i++) ferro_task_join(t[i], NULL, "t.join()", "stress_sched.c:167:48");
+        rounds++;
+    }
+    return rounds;
+}
+
 static void ferro_main(void) {
     ferro_mutex_init(&m);
     int64_t trees = 0;
@@ -162,6 +192,7 @@ static void ferro_main(void) {
     for (int i = 0; i < ADDERS; i++) ferro_task_join(t[i], NULL, "t.join()", "stress_sched.c:157:38");
     printf("counter %lld\n", (long long)counter);
     printf("bursts %lld\n", (long long)bursts());
+    printf("busy %lld\n", (long long)sleep_while_busy());
 }
 
 /* Runs this program again with FERRO_THREADS=`threads`; returns its
@@ -196,7 +227,11 @@ static void run_child(const char *threads, char *out, size_t size) {
 }
 
 int main(void) {
-    if (getenv("STRESS_CHILD") != NULL) return ferro_sched_main(ferro_main);
+    if (getenv("STRESS_CHILD") != NULL) {
+        /* A run that hangs is killed, and fails. */
+        alarm(60);
+        return ferro_sched_main(ferro_main);
+    }
     static const char *threads[] = {"1", "2", "4", "8"};
     char first[256], out[256];
     run_child(threads[0], first, sizeof first);
@@ -217,3 +252,4 @@ int main(void) {
 // ring 2889600
 // counter 24000
 // bursts 496
+// busy 20

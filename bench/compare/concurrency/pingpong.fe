@@ -1,0 +1,25 @@
+// Ping-pong: two goroutines pass a number back and forth over two
+// unbuffered channels, a million round trips.
+
+fn pong(rx: Receiver[int], tx: Sender[int]) {
+    while let Some(n) = rx.recv() {
+        let _ = tx.send(n + 1)
+    }
+}
+
+fn main() {
+    let (ping_tx, ping_rx) = chan[int](0)
+    let (pong_tx, pong_rx) = chan[int](0)
+    let t = go pong(ping_rx, pong_tx)
+    var n = 0
+    for _ in 0..1000000 {
+        let _ = ping_tx.send(n)
+        match pong_rx.recv() {
+            Some(m) => n = m,
+            None => {}
+        }
+    }
+    std.mem.drop(ping_tx)
+    t.join()
+    println("{} round trips", n)
+}

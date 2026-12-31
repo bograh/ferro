@@ -234,6 +234,7 @@ static struct {
     uint64_t nspinning;    /* workers looking for goroutines to steal */
     uint64_t nshare_wait;  /* goroutines waiting on `share` */
     uint64_t watcher;      /* an idle worker watches the `runnext`s */
+    worker *timekeeper;    /* the idle worker that sleeps until the next timer */
     uint64_t gq_len;       /* the global queue's length */
     int nblocking;         /* goroutines in a blocking call */
     int nfiring;           /* idle workers firing timers */
@@ -730,11 +731,11 @@ static void wakep(void) {
 }
 
 /* Wakes an idle worker without a share: to watch the `runnext`s, or to
- * wait for a new timer. */
+ * sleep until a new timer, which is the timekeeper's job. */
 static void poke(bool watch) {
     pthread_mutex_lock(&S.lock);
     if (S.nidle > 0 && !(watch && S.watcher)) {
-        worker *x = idle_workers[S.nidle - 1];
+        worker *x = !watch && S.timekeeper != NULL ? S.timekeeper : idle_workers[S.nidle - 1];
         if (watch) {
             SET(S.watcher, 1);
             x->watch = true;
@@ -1065,8 +1066,10 @@ static entry find_work(worker *w) {
 }
 
 /* Sleeps until the worker is handed a share, or takes a free one for work
- * it sees. Needs S.lock; the worker holds no share. Fires timers that are
- * due, and watches the `runnext`s while there are any. */
+ * it sees. Needs S.lock; the worker holds no share. One idle worker, the
+ * timekeeper, sleeps until the next timer and fires it; the others sleep
+ * until they are woken. One watches the `runnext`s while there are any. A
+ * worker that leaves with either job passes it on. */
 static void idle_wait(worker *w) {
     for (;;) {
         if (deadlocked()) {
@@ -1076,7 +1079,11 @@ static void idle_wait(worker *w) {
         if (GET(ending) != 0) {
             for (;;) pthread_cond_wait(&w->cond, &S.lock);
         }
-        int64_t deadline = (int64_t)GET(T.next);
+        int64_t deadline = NEVER;
+        if (S.timekeeper == NULL || S.timekeeper == w) {
+            S.timekeeper = w;
+            deadline = (int64_t)GET(T.next);
+        }
         bool watching = false;
         if (w->watch || (S.watcher == 0 && any_runnext())) {
             w->watch = false;
@@ -1088,6 +1095,7 @@ static void idle_wait(worker *w) {
         idle_push(w);
         wait_until(&w->cond, deadline);
         if (w->idle) idle_remove(w);
+        if (S.timekeeper == w) S.timekeeper = NULL;
         if (watching) {
             SET(S.watcher, 0);
             steal_stale();
@@ -1113,6 +1121,11 @@ static void idle_wait(worker *w) {
     if (w->watch) {
         w->watch = false;
         SET(S.watcher, 0);
+    }
+    /* Another idle worker takes the jobs on. */
+    if (S.nidle > 0 && ((S.timekeeper == NULL && timers_pending()) ||
+                        (S.watcher == 0 && any_runnext()))) {
+        pthread_cond_signal(&idle_workers[S.nidle - 1]->cond);
     }
 }
 
