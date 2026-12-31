@@ -73,3 +73,18 @@ It checks that all versions of each program print the same thing, times them, ti
 | `--runs N` | Run each program `N` times instead of 15. |
 | `--builds N` | Run each build `N` times instead of 5. |
 | `--no-record` | Print the results without writing the file. |
+
+## Goroutines and channels against Go
+
+`compare/concurrency/` holds four programs written the same way in Ferro and Go: starting 100,000 goroutines, a million channel round trips between two goroutines, a pipeline of 1,000 goroutines, and a parallel word count. The word count is the program of section 1 of the [v0.4 design](../docs/superpowers/specs/2026-12-31-ferro-v0.4-design.md), which reads about 100 MB of text from standard input; the script writes that text once, with a fixed seed, to `bench/out/words.txt`. This needs `go` on `PATH`:
+
+```console
+$ python3 bench/compare/concurrency.py
+```
+
+It checks that both versions of each program print the same thing, times them, and writes the medians, the peak memory and Ferro's time divided by Go's to `web/src/data/concurrency.json`, which the benchmarks page and the landing page show. The target of v0.4 is a ratio of at most 3 on each program. Leave the machine idle while it runs.
+
+| Option | Meaning |
+|---|---|
+| `--runs N` | Run each program `N` times instead of 21. |
+| `--no-record` | Print the results without writing the file. |

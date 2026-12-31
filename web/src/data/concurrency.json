@@ -1,0 +1,83 @@
+{
+  "date": "2026-12-31",
+  "commit": "c8a8b7f",
+  "machine": {
+    "cpu": "AMD EPYC",
+    "threads": 4,
+    "system": "Linux x86_64"
+  },
+  "max_map_count": 65530,
+  "versions": {
+    "ferro": "0.3",
+    "cc": "cc (Debian 14.2.0-19) 14.2.0",
+    "go": "1.27.5"
+  },
+  "runs": 31,
+  "target_ratio": 3.0,
+  "programs": [
+    {
+      "name": "spawn",
+      "ferro": {
+        "median_ms": 215.4,
+        "min_ms": 125.9,
+        "max_ms": 257.0,
+        "peak_mb": 404.9
+      },
+      "go": {
+        "median_ms": 144.1,
+        "min_ms": 114.6,
+        "max_ms": 180.3,
+        "peak_mb": 266.8
+      },
+      "ratio": 1.49
+    },
+    {
+      "name": "pingpong",
+      "ferro": {
+        "median_ms": 95.7,
+        "min_ms": 93.7,
+        "max_ms": 104.5,
+        "peak_mb": 1.6
+      },
+      "go": {
+        "median_ms": 216.0,
+        "min_ms": 206.6,
+        "max_ms": 222.1,
+        "peak_mb": 1.8
+      },
+      "ratio": 0.44
+    },
+    {
+      "name": "pipeline",
+      "ferro": {
+        "median_ms": 271.1,
+        "min_ms": 198.6,
+        "max_ms": 363.1,
+        "peak_mb": 5.5
+      },
+      "go": {
+        "median_ms": 971.2,
+        "min_ms": 478.6,
+        "max_ms": 1188.5,
+        "peak_mb": 4.6
+      },
+      "ratio": 0.28
+    },
+    {
+      "name": "wordcount",
+      "ferro": {
+        "median_ms": 375.7,
+        "min_ms": 295.0,
+        "max_ms": 513.3,
+        "peak_mb": 1.9
+      },
+      "go": {
+        "median_ms": 205.2,
+        "min_ms": 150.8,
+        "max_ms": 254.7,
+        "peak_mb": 11.6
+      },
+      "ratio": 1.83
+    }
+  ]
+}
