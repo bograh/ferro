@@ -1,0 +1,109 @@
+// A worker pool. Jobs go to the workers on one channel and results come
+// back on another. Nothing says "stop": the feeder drops the jobs sender
+// when it is done, each worker ends when the jobs run out, and the results
+// channel closes when the last worker drops its sender.
+
+type Job struct {
+    id: int
+    n: int
+}
+
+type Done struct {
+    id: int
+    steps: int
+    worker: int
+}
+
+// The steps of the Collatz sequence from `n` down to 1.
+fn collatz(n: int) -> int {
+    var n = n
+    var steps = 0
+    while n != 1 {
+        if n % 2 == 0 {
+            n = n / 2
+        } else {
+            n = 3 * n + 1
+        }
+        steps += 1
+    }
+    steps
+}
+
+fn worker(id: int, jobs: Receiver[Job], results: Sender[Done]) -> int {
+    var count = 0
+    while let Some(job) = jobs.recv() {
+        let _ = results.send(Done { id: job.id, steps: collatz(job.n), worker: id })
+        count += 1
+    }
+    count
+}
+
+fn pool(workers: int, jobs: int, capacity: int) {
+    let (job_tx, job_rx) = chan[Job](capacity)
+    let (done_tx, done_rx) = chan[Done](capacity)
+    var tasks: Vec[Task[int]] = Vec.new()
+    for w in 0..workers {
+        tasks.push(go worker(w, job_rx.clone(), done_tx.clone()))
+    }
+    std.mem.drop(job_rx)
+    std.mem.drop(done_tx)
+    go fn() {
+        for id in 0..jobs {
+            let _ = job_tx.send(Job { id, n: id + 1 })
+        }
+    }
+    var results: Vec[Done] = Vec.new()
+    while let Some(d) = done_rx.recv() {
+        results.push(d)
+    }
+    results.sort_by(fn(a, b) => a.id < b.id)
+    var longest = results[0].id
+    var total = 0
+    var right = true
+    var i = 0
+    for d in &results {
+        right = right && d.id == i && d.steps == collatz(i + 1) && d.worker < workers
+        total += d.steps
+        if d.steps > results[longest].steps {
+            longest = d.id
+        }
+        i += 1
+    }
+    var handled = 0
+    while let Some(t) = tasks.pop() {
+        handled += t.join()
+    }
+    println(
+        "{} workers: {} results, all right {}, {} handled, {} steps, longest from {}",
+        workers,
+        results.len(),
+        right,
+        handled,
+        total,
+        longest + 1,
+    )
+}
+
+fn main() {
+    pool(1, 100, 0)
+    pool(4, 10000, 0)
+    pool(4, 10000, 8)
+    pool(32, 10000, 2)
+    // More workers than jobs: some get none, and end all the same.
+    pool(16, 5, 0)
+    // No jobs at all.
+    let (job_tx, job_rx) = chan[Job](0)
+    let (done_tx, done_rx) = chan[Done](0)
+    let t = go worker(0, job_rx, done_tx)
+    std.mem.drop(job_tx)
+    println("{:?} {}", done_rx.recv(), t.join())
+}
+
+// sanitize: thread
+// expect:
+// 1 workers: 100 results, all right true, 100 handled, 3142 steps, longest from 97
+// 4 workers: 10000 results, all right true, 10000 handled, 849666 steps, longest from 6171
+// 4 workers: 10000 results, all right true, 10000 handled, 849666 steps, longest from 6171
+// 32 workers: 10000 results, all right true, 10000 handled, 849666 steps, longest from 6171
+// 16 workers: 5 results, all right true, 5 handled, 15 steps, longest from 3
+// None 0

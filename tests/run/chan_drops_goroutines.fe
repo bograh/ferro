@@ -1,0 +1,154 @@
+// Values that need dropping, left in a channel when every handle is gone,
+// with the handles in goroutines. Each is dropped once, wherever the last
+// handle goes. A `File` reports its drop on a log channel, so the drops of
+// several goroutines can be counted and sorted.
+
+type File struct {
+    fd: int
+    name: String
+    log: Sender[int]
+}
+
+impl Drop for File {
+    fn drop(&mut self) {
+        let _ = self.log.send(self.fd)
+    }
+}
+
+type Loud struct {
+    n: int
+}
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println("drop {}", self.n)
+    }
+}
+
+fn file(fd: int, log: &Sender[int]) -> File {
+    File { fd, name: format("file {}", fd), log: log.clone() }
+}
+
+// The drops reported so far, sorted. Every `File` has been dropped and
+// `log` is the last sender, so the log ends.
+fn drops(log: Sender[int], logged: &Receiver[int]) -> Vec[int] {
+    std.mem.drop(log)
+    var fds: Vec[int] = Vec.new()
+    while let Some(fd) = logged.recv() {
+        fds.push(fd)
+    }
+    fds.sort_by(fn(a, b) => a < b)
+    fds
+}
+
+fn main() {
+    // Five goroutines each send a file and end; then `main` drops the
+    // receiver with the files still in it.
+    let (log, logged) = chan[int](1000)
+    let (tx, rx) = chan[File](8)
+    var tasks: Vec[Task[()]] = Vec.new()
+    for i in 0..5 {
+        let f = file(i, &log)
+        let tx = tx.clone()
+        tasks.push(go fn() {
+            let _ = tx.send(f)
+        })
+    }
+    std.mem.drop(tx)
+    while let Some(t) = tasks.pop() {
+        t.join()
+    }
+    std.mem.drop(rx)
+    println("{:?}", drops(log, &logged))
+
+    // The last receiver is in a goroutine that takes one value and ends:
+    // that value is dropped there, then the receiver and with it the rest,
+    // in the order they were sent.
+    let (tx, rx) = chan[Loud](3)
+    for n in 1..4 {
+        let _ = tx.send(Loud { n })
+    }
+    std.mem.drop(tx)
+    let t = go fn() -> int {
+        let first = rx.recv().unwrap()
+        first.n * 10
+    }
+    println("took {}", t.join())
+
+    // Goroutines wait in `send` when the last receiver goes: each gets
+    // its file back and drops it.
+    let (log, logged) = chan[int](1000)
+    let (tx, rx) = chan[File](0)
+    var tasks: Vec[Task[bool]] = Vec.new()
+    for i in 10..13 {
+        let f = file(i, &log)
+        let tx = tx.clone()
+        tasks.push(go fn() -> bool { tx.send(f).is_err() })
+    }
+    std.time.sleep_ms(20)
+    std.mem.drop(rx)
+    var failed = 0
+    while let Some(t) = tasks.pop() {
+        if t.join() {
+            failed += 1
+        }
+    }
+    println("{} failed, dropped {:?}", failed, drops(log, &logged))
+
+    // Many senders and receivers, each in a goroutine of its own, all end
+    // while values are still in the channel. Each value is dropped once,
+    // received, given back by `send` or left in the channel, and the
+    // vectors and boxes in them are freed.
+    let (log, logged) = chan[int](1000)
+    let (tx, rx) = chan[Vec[Box[File]]](5)
+    var senders: Vec[Task[()]] = Vec.new()
+    for s in 0..10 {
+        var batch: Vec[Vec[Box[File]]] = Vec.new()
+        for k in 0..5 {
+            let fd = 100 + s * 10 + k * 2
+            batch.push(vec[Box.new(file(fd, &log)), Box.new(file(fd + 1, &log))])
+        }
+        let tx = tx.clone()
+        senders.push(go fn() {
+            var batch = batch
+            while let Some(files) = batch.pop() {
+                let _ = tx.send(files)
+            }
+        })
+    }
+    std.mem.drop(tx)
+    var receivers: Vec[Task[int]] = Vec.new()
+    for _ in 0..4 {
+        let rx = rx.clone()
+        receivers.push(go fn() -> int {
+            match rx.recv() {
+                Some(files) => files.len()
+                None => 0
+            }
+        })
+    }
+    std.mem.drop(rx)
+    var received = 0
+    while let Some(t) = receivers.pop() {
+        received += t.join()
+    }
+    while let Some(t) = senders.pop() {
+        t.join()
+    }
+    let fds = drops(log, &logged)
+    var each_once = fds.len() == 100
+    for i in 0..fds.len() {
+        each_once = each_once && fds[i] == 100 + i
+    }
+    println("received {}, {} dropped, each once {}", received, fds.len(), each_once)
+}
+
+// sanitize: thread
+// expect:
+// [0, 1, 2, 3, 4]
+// drop 1
+// drop 2
+// drop 3
+// took 10
+// 3 failed, dropped [10, 11, 12]
+// received 8, 100 dropped, each once true
