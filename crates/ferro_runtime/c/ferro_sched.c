@@ -1271,7 +1271,8 @@ int ferro_select(ferro_select_arm *arms, int n, bool has_default, const char *wh
         if (has_default) return -1;
         g->what = what;
         g->loc = loc;
-        park(g, ACT_NONE, NULL, 0); /* for good */
+        park(g, ACT_NONE, NULL, 0); /* for good: nothing can wake it */
+        fatal("a select without arms woke up");
     }
     enum { SMALL = 8 };
     waiter small_waiters[SMALL];
