@@ -231,6 +231,8 @@ impl<'a> Words<'a> {
         let before = self.list.last().filter(|_| !word.starts());
         let after_operand = before.is_some_and(|w| w.ends_operand());
         match word.kind {
+            // `-> !`: the type of a function that never returns.
+            Kind::Not if before.is_some_and(|w| self.text(w) == "->") => ENDS_OPERAND,
             Kind::Not => PREFIX,
             Kind::Sign | Kind::Amp | Kind::AndAnd if !after_operand => PREFIX,
             // The `mut` of `&mut x`, which isn't a keyword.

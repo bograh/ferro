@@ -35,6 +35,7 @@ const compare = [
 ];
 
 const roadmap = [
+  ['v0.4.1', 'Done: for over vectors and channels, var in patterns, functions that never return, std.process, program arguments, and cutting strings by byte position. The parallel word count is twice as fast as v0.3’s'],
   ['v0.5', 'A native backend, aiming for debug builds faster than go build'],
 ];
 ---
@@ -77,7 +78,7 @@ const roadmap = [
           </p>
           <div class="actions">
             <a class="button solid" href="/docs/">Read the docs</a>
-            <a class="button" href="#install">Install v0.4</a>
+            <a class="button" href="#install">Install v0.4.1</a>
           </div>
         </div>
 
@@ -300,8 +301,9 @@ const roadmap = [
               <BarChart rows={concurrencyRows} />
               <p class="why">
                 Measured on {concurrency.date}, on {concurrency.machine.threads} cores, with Go
-                {concurrency.versions.go}. The word count is the <code>wordcount</code> example. It is
-                slower for the same reason as text: splitting a line copies every word.
+                {concurrency.versions.go}. The word count is the <code>wordcount</code> example, 2.3 times as
+                fast as v0.3’s. It is slower than Go for the same reason as text: splitting a line copies
+                every word.
               </p>
             </section>
           </div>
@@ -331,8 +333,8 @@ const roadmap = [
         <div class="prose">
           <h2 id="roadmap">Not ready for production</h2>
           <p>
-            Ferro is at v0.4, which added goroutines, channels, <code>select</code> and
-            <code>Mutex</code>. A program can’t use packages from other projects yet, and builds still
+            Ferro is at v0.4.1. v0.4 added goroutines, channels, <code>select</code> and
+            <code>Mutex</code>, and v0.4.1 closed the gaps that programs kept running into. A program can’t use packages from other projects yet, and builds still
             go through a C compiler. Everything in the <a href="/docs/">language guide</a> works today,
             but the syntax and the library will still change. This is what comes next.
           </p>

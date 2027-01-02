@@ -1,0 +1,9 @@
+// `substring` with an end inside a character panics.
+
+fn main() {
+    let s: String = "aé b"
+    println("{}", s.substring(0, 2))
+}
+
+// expect-exit: 101
+// expect-stderr: panic at string_substring_inside.fe:5:19: substring 0..2: byte 2 is inside a character

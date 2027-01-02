@@ -322,7 +322,8 @@ impl Checker<'_> {
             TypeExprKind::Named(_)
             | TypeExprKind::Unit
             | TypeExprKind::Tuple(_)
-            | TypeExprKind::Generic(..) => {}
+            | TypeExprKind::Generic(..)
+            | TypeExprKind::Never => {}
         }
         let ty = self.resolve_type(&imp.ty);
         if self.t.tcx.dyn_inside(ty).is_some() {

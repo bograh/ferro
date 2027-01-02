@@ -226,6 +226,8 @@ pub enum MethodRes {
     TaskJoin,
     /// A function of `std.time`.
     Time(TimeFn),
+    /// A function of `std.process`.
+    Process(ProcessFn),
     /// `String.new()`: an empty string.
     StringNew,
     /// A method of `String`. The receiver is borrowed (through any
@@ -299,6 +301,7 @@ impl MethodRes {
             | MethodRes::MemTake
             | MethodRes::MemDrop
             | MethodRes::Time(_)
+            | MethodRes::Process(_)
             | MethodRes::StringNew
             | MethodRes::VecNew => None,
         }
@@ -314,6 +317,7 @@ impl MethodRes {
             | MethodRes::MemReplace
             | MethodRes::MemTake
             | MethodRes::Time(_)
+            | MethodRes::Process(_)
             | MethodRes::String(_)
             | MethodRes::Vec(_)
             | MethodRes::EnumFn(_)
@@ -547,6 +551,43 @@ impl TimeFn {
     }
 }
 
+/// The functions of `std.process`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessFn {
+    /// `exit(code: int) -> !`: ends the program with status `code`, which
+    /// must be in 0..=255. Flushes standard output; drops nothing.
+    Exit,
+    /// `args() -> Vec[String]`: the program's arguments, without its name.
+    Args,
+}
+
+impl ProcessFn {
+    pub const ALL: [ProcessFn; 2] = [ProcessFn::Exit, ProcessFn::Args];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ProcessFn::Exit => "exit",
+            ProcessFn::Args => "args",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<ProcessFn> {
+        ProcessFn::ALL.into_iter().find(|f| f.name() == name)
+    }
+
+    /// The parameters, and the result. The `Vec[String]` of `args` is made
+    /// by sema when it checks a call.
+    pub fn sig(self, tcx: &crate::TyCtx) -> (&'static [crate::Ty], crate::Ty) {
+        match self {
+            ProcessFn::Exit => (&[crate::Ty::I64], crate::Ty::NEVER),
+            ProcessFn::Args => {
+                let v = crate::TyKind::Vec(crate::Ty::STRING);
+                (&[], tcx.lookup(&v).unwrap_or(crate::Ty::ERROR))
+            }
+        }
+    }
+}
+
 /// The functions of `Rc`. They are called on the name of the type, so
 /// they never hide a method of the contents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -621,10 +662,25 @@ pub enum StringMethod {
     /// `split_whitespace() -> Vec[String]`: the words between runs of
     /// whitespace, without empty ones.
     SplitWhitespace,
+    /// `substring(lo: int, hi: int) -> String`: a copy of bytes `lo..hi`.
+    /// Panics unless `0 <= lo <= hi <= len` and both are char boundaries.
+    Substring,
+    /// `find(pat: &String) -> Option[int]`: the byte position of the
+    /// first `pat`.
+    Find,
+    /// `find_from(pat: &String, from: int) -> Option[int]`: the same,
+    /// starting at byte `from`, which must be a char boundary.
+    FindFrom,
+    /// `find_whitespace_from(from: int) -> Option[int]`: the byte position
+    /// of the first whitespace char at or after `from`, as `trim` sees it.
+    FindWhitespaceFrom,
+    /// `is_char_boundary(i: int) -> bool`: whether byte `i` starts a char,
+    /// or is the length.
+    IsCharBoundary,
 }
 
 impl StringMethod {
-    pub const ALL: [StringMethod; 11] = [
+    pub const ALL: [StringMethod; 16] = [
         StringMethod::Len,
         StringMethod::IsEmpty,
         StringMethod::Push,
@@ -636,6 +692,11 @@ impl StringMethod {
         StringMethod::ParseFloat,
         StringMethod::Chars,
         StringMethod::SplitWhitespace,
+        StringMethod::Substring,
+        StringMethod::Find,
+        StringMethod::FindFrom,
+        StringMethod::FindWhitespaceFrom,
+        StringMethod::IsCharBoundary,
     ];
 
     pub fn name(self) -> &'static str {
@@ -651,6 +712,11 @@ impl StringMethod {
             StringMethod::ParseFloat => "parse_float",
             StringMethod::Chars => "chars",
             StringMethod::SplitWhitespace => "split_whitespace",
+            StringMethod::Substring => "substring",
+            StringMethod::Find => "find",
+            StringMethod::FindFrom => "find_from",
+            StringMethod::FindWhitespaceFrom => "find_whitespace_from",
+            StringMethod::IsCharBoundary => "is_char_boundary",
         }
     }
 
@@ -671,7 +737,12 @@ impl StringMethod {
             | StringMethod::ParseInt
             | StringMethod::ParseFloat
             | StringMethod::Chars
-            | StringMethod::SplitWhitespace => ReceiverKind::Ref,
+            | StringMethod::SplitWhitespace
+            | StringMethod::Substring
+            | StringMethod::Find
+            | StringMethod::FindFrom
+            | StringMethod::FindWhitespaceFrom
+            | StringMethod::IsCharBoundary => ReceiverKind::Ref,
         }
     }
 }

@@ -1,0 +1,17 @@
+// `std.process.args()`: the arguments, without the program's name.
+
+fn main() {
+    let args = std.process.args()
+    println("{}", args.len())
+    for a in &args {
+        println("{:?} {}", *a, a.len())
+    }
+}
+
+// args: one --two=2 héllo -
+// expect:
+// 4
+// "one" 3
+// "--two=2" 7
+// "héllo" 6
+// "-" 1

@@ -1,0 +1,29 @@
+// `std.process.exit` ends the program with its status. What was printed is
+// flushed, also without a newline; nothing is dropped.
+
+type Loud struct {
+    name: String
+}
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println("drop {}", self.name)
+    }
+}
+
+fn usage(msg: &String) -> ! {
+    eprintln("usage: {}", msg)
+    std.process.exit(3)
+}
+
+fn main() {
+    let l = Loud { name: "l" }
+    println("start")
+    let n: int = if std.process.args().is_empty() { usage(&"no arguments") } else { 1 }
+    println("{} {}", n, l.name)
+}
+
+// expect:
+// start
+// expect-exit: 3
+// expect-stderr: usage: no arguments

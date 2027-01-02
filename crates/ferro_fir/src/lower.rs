@@ -903,6 +903,11 @@ impl<'a> FnLowerer<'a> {
                 }
                 MethodRes::TaskJoin => self.lower_join(dest, *recv, span),
                 MethodRes::Time(f) => self.lower_time(dest, f, args, span),
+                MethodRes::Process(f) => {
+                    let ops = self.operands(args);
+                    let never = f == ProcessFn::Exit;
+                    self.emit_call_to(dest, Callee::Process(f), ops, span, never);
+                }
                 MethodRes::StringNew => self.assign(dest, Rvalue::Str(String::new()), span),
                 MethodRes::String(m) => self.lower_string_method(dest, m, *recv, args, span),
                 MethodRes::Rc(f) => self.lower_rc_fn(dest, f, args, span),
@@ -1191,8 +1196,32 @@ impl<'a> FnLowerer<'a> {
         self.t.type_args.get(&call).cloned().unwrap_or_default()
     }
 
-    /// A call that returns, continuing in a new block.
+    /// A call, continuing in a new block if it returns. A call of a
+    /// function that returns `!` ends the path, as `panic` does.
     fn emit_call(&mut self, dest: &Place, callee: Callee, args: Vec<Operand>, span: Span) {
+        let never = self.never_returns(&callee);
+        self.emit_call_to(dest, callee, args, span, never);
+    }
+
+    /// `emit_call`, where the caller says whether `callee` never returns.
+    fn emit_call_to(
+        &mut self,
+        dest: &Place,
+        callee: Callee,
+        args: Vec<Operand>,
+        span: Span,
+        never: bool,
+    ) {
+        if never {
+            self.diverge(Terminator::Call {
+                callee,
+                args,
+                dest: dest.clone(),
+                target: None,
+                span,
+            });
+            return;
+        }
         let next = self.new_block();
         self.terminate(Terminator::Call {
             callee,
@@ -1202,6 +1231,24 @@ impl<'a> FnLowerer<'a> {
             span,
         });
         self.switch_to(next);
+    }
+
+    /// Whether `callee` is a function, or a function value, whose result
+    /// type is `!`. The closures, which are numbered after the functions,
+    /// are called through `call_once`, which knows.
+    fn never_returns(&self, callee: &Callee) -> bool {
+        let ret = match callee {
+            Callee::Fn(id, _) => match self.t.fns.get(*id) {
+                Some(f) => f.sig.ret,
+                None => return false,
+            },
+            Callee::Value(place) => match self.tcx.fn_ty(self.place_ty(place)) {
+                Some(f) => f.ret,
+                None => return false,
+            },
+            _ => return false,
+        };
+        ret == Ty::NEVER
     }
 
     /// Like `operands`, but all are stable: for arguments with something

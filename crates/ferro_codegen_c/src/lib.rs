@@ -103,7 +103,15 @@ fn emit_main(m: &FirModule, out: &mut String) {
     let start = m.main.filter(|_| m.tests.is_empty());
     if let Some(main) = start {
         let call = call(&m.fns[main].symbol);
-        let _ = writeln!(out, "int main(void) {{\n    {call}\n}}");
+        // Only a program that asks for its arguments keeps them.
+        if m.uses_args() {
+            let _ = writeln!(
+                out,
+                "int main(int argc, char **argv) {{\n    ferro_set_args(argc, argv);\n    {call}\n}}"
+            );
+        } else {
+            let _ = writeln!(out, "int main(void) {{\n    {call}\n}}");
+        }
         return;
     }
     out.push_str("#include <stdlib.h>\n");
@@ -455,6 +463,15 @@ impl FnGen<'_> {
 
     /// The C lvalue for a place, e.g. `_3.f1.f0`. An element of a vector
     /// is reached through its checked `_at` function.
+    /// `dest = ` before a call, or nothing for a call that never returns
+    /// (`target` is `None`): its result, `!`, fits any destination.
+    fn call_dest(&self, dest: &Place, target: &Option<BlockId>) -> String {
+        match target {
+            Some(_) => format!("{} = ", self.place(dest)),
+            None => String::new(),
+        }
+    }
+
     fn place(&self, p: &Place) -> String {
         let mut out = format!("_{}", p.local.0);
         let mut ty = self.f.local_ty(p.local);
@@ -722,8 +739,9 @@ impl FnGen<'_> {
 
     /// A call of the `String` method `m`, implemented by the runtime. The
     /// first argument is a pointer to the receiver.
-    fn string_call(&mut self, m: StringMethod, args: &[Operand], dest: &Place) {
+    fn string_call(&mut self, m: StringMethod, args: &[Operand], dest: &Place, span: Span) {
         let args: Vec<String> = args.iter().map(|a| self.operand(a)).collect();
+        let loc = self.loc(span);
         let dest_ty = self.f.place_ty(&self.m.tcx, dest);
         let dest = self.place(dest);
         let s = &args[0];
@@ -735,6 +753,30 @@ impl FnGen<'_> {
                 format!("ferro_string_push_str({s}, {}); {dest} = 0;", args[1])
             }
             StringMethod::Trim => format!("{dest} = ferro_string_trim({s});"),
+            StringMethod::Substring => format!(
+                "{dest} = ferro_string_substring({s}, {}, {}, {loc});",
+                args[1], args[2]
+            ),
+            StringMethod::IsCharBoundary => {
+                format!("{dest} = ferro_string_is_char_boundary({s}, {});", args[1])
+            }
+            // The runtime gives -1 for none.
+            StringMethod::Find | StringMethod::FindFrom | StringMethod::FindWhitespaceFrom => {
+                let call = match m {
+                    StringMethod::Find => format!("ferro_string_find({s}, {}, 0, NULL)", args[1]),
+                    StringMethod::FindFrom => {
+                        format!("ferro_string_find({s}, {}, {}, {loc})", args[1], args[2])
+                    }
+                    _ => format!("ferro_string_find_whitespace({s}, {}, {loc})", args[1]),
+                };
+                let option = c_type(self.m, dest_ty);
+                let (some, none) = (BuiltinEnum::SOME, BuiltinEnum::NONE);
+                format!(
+                    "{{ int64_t ferro_v = {call}; \
+                     if (ferro_v >= 0) {dest} = (({option}){{ .tag = {some}, .u.v{some} = {{ ferro_v }} }}); \
+                     else {dest}.tag = {none}; }}"
+                )
+            }
             StringMethod::ToUpper => format!("{dest} = ferro_string_to_upper({s});"),
             StringMethod::ToLower => format!("{dest} = ferro_string_to_lower({s});"),
             // The runtime fills in the vector's buffer, length and capacity.
@@ -1153,8 +1195,8 @@ impl FnGen<'_> {
                         let args: Vec<String> = args.iter().map(|a| self.operand(a)).collect();
                         let _ = writeln!(
                             self.out,
-                            "    {} = {}({});",
-                            self.place(dest),
+                            "    {}{}({});",
+                            self.call_dest(dest, target),
                             self.m.fns[*i].symbol,
                             args.join(", ")
                         );
@@ -1177,8 +1219,8 @@ impl FnGen<'_> {
                         c_args.extend(args.iter().map(|a| self.operand(a)));
                         let _ = writeln!(
                             self.out,
-                            "    {} = {f}.call({});",
-                            self.place(dest),
+                            "    {}{f}.call({});",
+                            self.call_dest(dest, target),
                             c_args.join(", ")
                         );
                     }
@@ -1228,7 +1270,7 @@ impl FnGen<'_> {
                         let _ = writeln!(self.out, "    {} = *{a};", self.place(dest));
                         let _ = writeln!(self.out, "    *{a} = {empty};");
                     }
-                    Callee::String(sm) => self.string_call(*sm, args, dest),
+                    Callee::String(sm) => self.string_call(*sm, args, dest, *span),
                     Callee::Vec(vm) => self.vec_call(*vm, args, dest),
                     Callee::VecFn(vm) => {
                         let (recv, f) = (self.ty(&args[0]), self.ty(&args[1]));
@@ -1276,6 +1318,17 @@ impl FnGen<'_> {
                         let n = self.operand(&args[0]);
                         let dest = self.place(dest);
                         let _ = writeln!(self.out, "    {dest} = ferro_after_ms({n});");
+                    }
+                    Callee::Process(ProcessFn::Exit) => {
+                        let (code, loc) = (self.operand(&args[0]), self.loc(*span));
+                        let _ = writeln!(self.out, "    ferro_exit({code}, {loc});");
+                    }
+                    Callee::Process(ProcessFn::Args) => {
+                        let dest = self.place(dest);
+                        let _ = writeln!(
+                            self.out,
+                            "    ferro_args(&{dest}.ptr, &{dest}.len, &{dest}.cap);"
+                        );
                     }
                     Callee::Time(TimeFn::NowMs) => {
                         let dest = self.place(dest);

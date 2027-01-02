@@ -79,7 +79,8 @@ pub fn terminator_effects(t: &Terminator) -> Vec<Effect> {
                 | Callee::ReadFile
                 | Callee::Go(_)
                 | Callee::TaskJoin
-                | Callee::Time(_) => {}
+                | Callee::Time(_)
+                | Callee::Process(_) => {}
             }
             write_effects(dest, &mut out);
         }

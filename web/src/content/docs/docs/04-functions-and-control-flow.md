@@ -1,6 +1,6 @@
 ---
 title: Functions and control flow
-description: "fn, if, while, for over ranges, vectors and channels, loop, break, continue and return."
+description: "fn, if, while, for over ranges, vectors and channels, loop, break, continue, return, functions that never return, and ending the program."
 sidebar:
   label: 4. Functions and control flow
 ---
@@ -140,5 +140,49 @@ let x = if ok { 1 } else { return 0 }
 ```
 
 That includes function arguments: `add(1, return n)` evaluates `1`, then returns `n` without calling `add`. An expression that needs a value of type `!` to finish has type `!` itself, so `Box.new(return 3)` fits where a `Box[int]` is expected.
+
+### Functions that never return
+
+A function whose result type is `!` never returns. A call of it has type `!`, as `panic(..)` has:
+
+```ferro
+fn fail(msg: &String) -> ! {
+    eprintln("error: {}", msg)
+    std.process.exit(2)
+}
+
+fn parse(s: &String) -> int {
+    match s.parse_int() {
+        Ok(n) => n,
+        Err(e) => fail(&e),
+    }
+}
+```
+
+- **The body must not come back.** It ends with `panic(..)`, [`std.process.exit(..)`](#ending-the-program), a call of another such function, or a `loop` without `break`. A body that can reach its end, and `return` in it, are E0202.
+- **The checks know it.** After the call, nothing runs: a value moved on that path isn't moved for the code after the `if`, as after `panic`.
+- **Only as a result type.** `fn() -> !` is a function type, and a closure can return `!`: `fn(x: int) -> ! { fail(&"x") }`. `!` anywhere else, as a parameter, a field, a variable's type, in a tuple or as a type argument, is E0204.
+- **Function types don't convert.** A `fn() -> !` is not a `fn() -> int`. A closure without a written result type takes the one that is expected: `o.unwrap_or_else(fn() => fail(&"none"))`.
+
+## Ending the program
+
+`std.process.exit(code)` ends the program at once with the status `code`, which must be from 0 to 255; any other status panics. It returns `!`.
+
+- What was printed to stdout is flushed first. Values still alive are **not** dropped, as after a panic.
+- Called in a [goroutine](25-goroutines.md), it ends the whole program, with every other goroutine.
+- Returning from `main` is exit status 0, and a panic is 101.
+
+`std.process.args()` gives the program's arguments as a `Vec[String]`, without the program's name. An argument that isn't valid UTF-8 is converted as `read_line` converts input: each invalid part becomes U+FFFD. [`ferro run`](16-the-ferro-tool.md#arguments-for-the-program) passes them on:
+
+```ferro
+fn main() {
+    let args = std.process.args()
+    if args.len() != 1 {
+        eprintln("usage: greet <name>")
+        std.process.exit(2)
+    }
+    println("hello, {}", args[0])
+}
+```
 
 `match`, `if let` and `while let` are described in [chapter 9](09-pattern-matching.md).

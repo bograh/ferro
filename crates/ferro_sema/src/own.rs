@@ -46,7 +46,10 @@ impl Checker<'_> {
     /// as the whole type of a parameter; anywhere else it is E0310, and the
     /// type becomes the error type so its uses don't report again.
     pub(crate) fn resolve_type_at(&mut self, t: &TypeExpr, pos: TypePos) -> Ty {
-        let ty = self.resolve_type(t);
+        let ty = match pos {
+            TypePos::Return => self.resolve_result_type(t),
+            _ => self.resolve_type(t),
+        };
         let ok = match (&t.kind, pos) {
             (TypeExprKind::Ref(_, inner), TypePos::Param) => {
                 self.reject_ref_types(inner, REF_TO_REF)
@@ -111,7 +114,10 @@ impl Checker<'_> {
                 }
                 ok
             }
-            TypeExprKind::Named(_) | TypeExprKind::Unit | TypeExprKind::Dyn(_) => true,
+            TypeExprKind::Named(_)
+            | TypeExprKind::Unit
+            | TypeExprKind::Dyn(_)
+            | TypeExprKind::Never => true,
         }
     }
 
@@ -362,6 +368,7 @@ impl Checker<'_> {
             | MethodRes::MemTake
             | MethodRes::TaskJoin
             | MethodRes::Time(_)
+            | MethodRes::Process(_)
             | MethodRes::StringNew
             | MethodRes::String(_)
             | MethodRes::VecNew

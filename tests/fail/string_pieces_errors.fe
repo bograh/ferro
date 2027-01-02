@@ -1,0 +1,12 @@
+// The new methods of `String`, called wrongly.
+
+fn main() {
+    let s: String = "abc"
+    let a = s.substring(1) // error: E0203 @ 5
+    let b = s.find("b") // error: E0202 @ 6
+    let c: int = s.find(&"b") // error: E0202 @ 7
+    let d = s.find_from(&"b", 1.0) // error: E0202 @ 8
+    let e = s.find_whitespace_from('x') // error: E0202 @ 9
+    let f: int = s.is_char_boundary(1) // error: E0202 @ 10
+    let g = s.find_whitespace() // error: E0225 @ 11
+}

@@ -180,6 +180,7 @@ impl Dumper<'_> {
                 format!("{kw}({}){ret}", params.join(", "))
             }
             TypeExprKind::Dyn(name) => format!("dyn {}", self.path(*name)),
+            TypeExprKind::Never => "!".to_string(),
         }
     }
 

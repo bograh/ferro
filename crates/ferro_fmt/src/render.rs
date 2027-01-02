@@ -82,6 +82,8 @@ fn space_before(words: &Words, i: usize) -> bool {
         (_, Dot | Dots) | (Dot | Dots, _) => false,
         // `& &x` isn't `&&x`, which is one token.
         (Amp, Amp | AndAnd) if prev.prefix() => true,
+        // `x: ! = ..` isn't `x: != ..`.
+        (Not, Eq) => true,
         _ if prev.prefix() => false,
         (_, LBracket) | (Fn, LParen) => false,
         (_, LParen) => !prev.ends_operand(),

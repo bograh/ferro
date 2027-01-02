@@ -1,0 +1,8 @@
+// A status outside 0..=255 panics at the call.
+
+fn main() {
+    std.process.exit(255 + 1)
+}
+
+// expect-exit: 101
+// expect-stderr: panic at process_exit_range.fe:4:5: exit code 256 is out of range 0..=255

@@ -1,8 +1,9 @@
 // Word count: `examples/wordcount` written the same way in Go. It reads the
-// path of a file on standard input, reads the file once, splits it into
-// words and hands batches of 32,768 positions to four goroutines, each with
-// a map of its own. A fifth goroutine counts the lines. The maps are merged
-// at the end, and it prints exactly what the Ferro program prints.
+// path of a file on standard input, reads the file once and cuts it at
+// whitespace into one piece for each of four goroutines. Each splits its
+// piece into words, counts them in a map of its own, and counts its
+// newlines. The maps are merged at the end, and it prints exactly what the
+// Ferro program prints.
 package main
 
 import (
@@ -11,6 +12,8 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // The letters, digits and apostrophes of `word`, in lower case. Like
@@ -28,24 +31,30 @@ func normalize(word string) string {
 	return out.String()
 }
 
-func countLines(text string) int {
-	n := 0
-	atStart := true
-	for _, c := range text {
-		if atStart {
-			n++
+// The places where `text` is cut into `n` pieces of about the same size,
+// each at a whitespace character.
+func cuts(text string, n int) []int {
+	at := []int{0}
+	for k := 1; k < n; k++ {
+		i := max(len(text)*k/n, at[len(at)-1])
+		for i < len(text) && !utf8.RuneStart(text[i]) {
+			i++
 		}
-		atStart = c == '\n'
+		if w := strings.IndexFunc(text[i:], unicode.IsSpace); w >= 0 {
+			i += w
+		} else {
+			i = len(text)
+		}
+		at = append(at, i)
 	}
-	return n
+	return append(at, len(text))
 }
 
 type counted struct {
 	uses  map[string]int
 	words int
+	lines int
 }
-
-type span struct{ from, to int }
 
 func main() {
 	fmt.Fprintln(os.Stderr, "file to count (press Enter for examples/wordfreq.txt):")
@@ -64,32 +73,26 @@ func main() {
 	text := string(data)
 
 	const workers = 4
-	const batchSize = 32768
-	lines := make(chan int, 1)
-	go func() { lines <- countLines(text) }()
-
-	all := strings.Fields(text)
-	spans := make(chan span, workers*2)
+	at := cuts(text, workers)
 	results := make(chan counted)
-	for range workers {
+	for k := range workers {
+		piece := strings.Clone(text[at[k]:at[k+1]])
 		go func() {
 			c := counted{uses: map[string]int{}}
-			for s := range spans {
-				for _, w := range all[s.from:s.to] {
-					if word := normalize(w); word != "" {
-						c.words++
-						c.uses[word]++
-					}
+			for _, w := range strings.Fields(piece) {
+				if word := normalize(w); word != "" {
+					c.words++
+					c.uses[word]++
 				}
 			}
+			c.lines = strings.Count(piece, "\n")
 			results <- c
 		}()
 	}
-	for from := 0; from < len(all); from += batchSize {
-		spans <- span{from, min(from+batchSize, len(all))}
+	lines := 0
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		lines = 1
 	}
-	close(spans)
-
 	uses := map[string]int{}
 	words := 0
 	for range workers {
@@ -98,6 +101,7 @@ func main() {
 			uses[w] += n
 		}
 		words += c.words
+		lines += c.lines
 	}
 	type entry struct {
 		word string
@@ -116,7 +120,7 @@ func main() {
 
 	out := bufio.NewWriter(os.Stdout)
 	defer out.Flush()
-	fmt.Fprintf(out, "%d lines, %d words, %d distinct\n", <-lines, words, len(counts))
+	fmt.Fprintf(out, "%d lines, %d words, %d distinct\n", lines, words, len(counts))
 	for i := 0; i < 5 && i < len(counts); i++ {
 		fmt.Fprintf(out, "%d. %s %d %s\n", i+1, counts[i].word, counts[i].n, strings.Repeat("*", counts[i].n))
 	}

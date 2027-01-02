@@ -537,6 +537,7 @@ impl Validator<'_> {
             .collect::<Result<Vec<Ty>, String>>()?;
         let ref_to_string = |ty: Ty, mutable: bool| tcx.pointee(ty) == Some((Ty::STRING, mutable));
         let receiver_mut = m.receiver() == ReceiverKind::RefMut;
+        let int = |ty: Ty| ty == Ty::I64 || ty == Ty::NEVER;
         // A `!` argument (`s.push_str(&(return))`) is never passed.
         let args_ok = match (m, tys.as_slice()) {
             (StringMethod::Push, [r, c]) => {
@@ -546,6 +547,26 @@ impl Validator<'_> {
                 ref_to_string(*r, receiver_mut) && (ref_to_string(*s, false) || *s == Ty::NEVER)
             }
             (StringMethod::Push | StringMethod::PushStr, _) => false,
+            (StringMethod::Find, [r, p]) => {
+                ref_to_string(*r, false) && (ref_to_string(*p, false) || *p == Ty::NEVER)
+            }
+            (StringMethod::FindFrom, [r, p, i]) => {
+                ref_to_string(*r, false) && (ref_to_string(*p, false) || *p == Ty::NEVER) && int(*i)
+            }
+            (StringMethod::Substring, [r, lo, hi]) => {
+                ref_to_string(*r, false) && int(*lo) && int(*hi)
+            }
+            (StringMethod::FindWhitespaceFrom | StringMethod::IsCharBoundary, [r, i]) => {
+                ref_to_string(*r, false) && int(*i)
+            }
+            (
+                StringMethod::Find
+                | StringMethod::FindFrom
+                | StringMethod::Substring
+                | StringMethod::FindWhitespaceFrom
+                | StringMethod::IsCharBoundary,
+                _,
+            ) => false,
             (_, [r]) => ref_to_string(*r, receiver_mut),
             _ => false,
         };
@@ -572,6 +593,12 @@ impl Validator<'_> {
             StringMethod::ParseFloat => parsed(Ty::F64),
             StringMethod::Chars => tcx.vec_elem(dest_ty) == Some(Ty::CHAR),
             StringMethod::SplitWhitespace => tcx.vec_elem(dest_ty) == Some(Ty::STRING),
+            StringMethod::Substring => dest_ty == Ty::STRING,
+            StringMethod::Find | StringMethod::FindFrom | StringMethod::FindWhitespaceFrom => {
+                tcx.builtin_enum_of(dest_ty) == Some(BuiltinEnum::Option)
+                    && tcx.builtin_payload(dest_ty, BuiltinEnum::SOME) == Some(Ty::I64)
+            }
+            StringMethod::IsCharBoundary => dest_ty == Ty::BOOL,
         };
         if !dest_ok {
             return Err(format!(
@@ -859,7 +886,11 @@ impl Validator<'_> {
 
     /// The destination of a call that returns a `ret`.
     fn expect_dest(&self, dest_ty: Ty, ret: Ty) -> Result<(), String> {
-        if dest_ty == Ty::NEVER || dest_ty == ret || self.m.tcx.same_fn(ret, dest_ty) {
+        if dest_ty == Ty::NEVER
+            || ret == Ty::NEVER
+            || dest_ty == ret
+            || self.m.tcx.same_fn(ret, dest_ty)
+        {
             Ok(())
         } else {
             self.expect_ty("call destination", dest_ty, ret)
@@ -1135,11 +1166,18 @@ impl Validator<'_> {
                             let param_ty = self.subst(g.locals[k + 1].ty, g, type_args);
                             self.expect_ty(&what, self.operand_ty(a)?, param_ty)?;
                         }
-                        if target.is_none() {
-                            return Err(format!("call to `{}` has no return block", g.name));
-                        }
                         let ret_ty = self.subst(g.ret_ty, g, type_args);
-                        self.expect_dest(dest_ty, ret_ty)
+                        // A function that returns `!` ends the path.
+                        match (target, ret_ty == Ty::NEVER) {
+                            (None, false) => {
+                                Err(format!("call to `{}` has no return block", g.name))
+                            }
+                            (Some(_), true) => Err(format!(
+                                "call to `{}`, which never returns, has a return block",
+                                g.name
+                            )),
+                            _ => self.expect_dest(dest_ty, ret_ty),
+                        }
                     }
                     Callee::Dyn(t, n) => {
                         let name = format!("`dyn {}` method {n}", self.m.tcx.trait_def(*t).name);
@@ -1164,8 +1202,19 @@ impl Validator<'_> {
                         self.expect_dest(dest_ty, sig.ret)
                     }
                     Callee::Value(place) => {
-                        if target.is_none() {
-                            return Err("call of a function value has no return block".into());
+                        let never = self
+                            .m
+                            .tcx
+                            .fn_ty(self.place_ty(place)?)
+                            .is_some_and(|f| f.ret == Ty::NEVER);
+                        match (target, never) {
+                            (None, false) => {
+                                return Err("call of a function value has no return block".into());
+                            }
+                            (Some(_), true) => {
+                                return Err("call of a function value that never returns has a return block".into());
+                            }
+                            _ => {}
                         }
                         self.value_call(place, args, dest_ty)
                     }
@@ -1342,6 +1391,22 @@ impl Validator<'_> {
                         let (params, ret) = f.sig(&self.m.tcx);
                         if args.len() != params.len() {
                             return Err(format!("a wrong call of `std.time.{}`", f.name()));
+                        }
+                        for (a, &p) in args.iter().zip(params) {
+                            self.expect_ty("argument", self.operand_ty(a)?, p)?;
+                        }
+                        self.expect_dest(dest_ty, ret)
+                    }
+                    Callee::Process(f) => {
+                        let (params, ret) = f.sig(&self.m.tcx);
+                        if target.is_none() != (ret == Ty::NEVER) {
+                            return Err(format!(
+                                "call to `std.process.{}` with a wrong return block",
+                                f.name()
+                            ));
+                        }
+                        if args.len() != params.len() {
+                            return Err(format!("a wrong call of `std.process.{}`", f.name()));
                         }
                         for (a, &p) in args.iter().zip(params) {
                             self.expect_ty("argument", self.operand_ty(a)?, p)?;

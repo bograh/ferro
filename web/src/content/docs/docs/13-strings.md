@@ -101,6 +101,11 @@ In a loop, `s += x.to_string()` or `s += format(..)` adds to a string without co
 | `to_upper()`, `to_lower()` | `&self` | a new `String` with ASCII letters changed |
 | `chars()` | `&self` | `Vec[char]`: the characters (Unicode scalar values), in order |
 | `split_whitespace()` | `&self` | `Vec[String]`: the pieces between runs of whitespace, without empty ones |
+| `substring(lo: int, hi: int)` | `&self` | a new `String`: a copy of bytes `lo` up to `hi` |
+| `find(pat: &String)` | `&self` | `Option[int]`: the byte position of the first `pat` |
+| `find_from(pat: &String, from: int)` | `&self` | `Option[int]`: the same, starting at byte `from` |
+| `find_whitespace_from(from: int)` | `&self` | `Option[int]`: the byte position of the first whitespace character at or after `from` |
+| `is_char_boundary(i: int)` | `&self` | `bool`: whether byte `i` starts a character, or is `len()` |
 | `parse_int()` | `&self` | `Result[int, String]` |
 | `parse_float()` | `&self` | `Result[f64, String]` |
 
@@ -116,6 +121,25 @@ println("[{}] [{}] {}", s.trim(), s.to_upper(), s.len())  // [Ferro !] [  FERRO 
 - **Aliasing.** `s.push_str(&s)` is E0303: `s` would be changed while it is read. Append a copy instead: `s.push_str(&s.clone())`, or write `s += s`: the right side of `+=` is only read, so it may be the left side (see `+=` above).
 - **`chars` and `split_whitespace`** return new [vectors](14-vectors.md); the string is unchanged. `"héllo".chars()` is `['h', 'é', 'l', 'l', 'o']`, five `char`s for six bytes. `split_whitespace` splits on the same Unicode whitespace as `trim`, so `" a  b\tc ".split_whitespace()` is `["a", "b", "c"]`, and a string of only whitespace gives an empty vector. To loop over them, borrow the vector: `for c in &s.chars() { ... }` makes `c` a `&char` for each character, and the vector is dropped after the loop (see [Iterating](14-vectors.md#iterating)).
 - **Other methods** are E0225.
+
+### Byte positions
+
+`substring`, `find`, `find_from`, `find_whitespace_from` and `is_char_boundary` work with positions in bytes, as `len()` counts them. They cut a string into large pieces without looking at each character, which is fast:
+
+```ferro
+let s = "héllo wörld"
+let i = s.find_whitespace_from(0).unwrap()                        // 6: é takes two bytes
+println("{} {}", s.substring(0, i), s.substring(i + 1, s.len()))  // héllo wörld
+println("{:?} {:?}", s.find(&"wö"), s.find(&"x"))                 // Some(7) None
+println("{} {}", s.is_char_boundary(1), s.is_char_boundary(2))    // true false
+```
+
+- **Boundaries.** A position must be a character boundary: `0`, `len()`, or a byte where a character starts. `substring(lo, hi)` panics unless `0 <= lo <= hi <= len()` and both are boundaries; `find_from` and `find_whitespace_from` panic unless `from` is one. The message names the call and the position: `panic at main.fe:3:13: substring 0..2: byte 2 is inside a character`.
+- **`find`** of an empty pattern is `Some(0)`, and `find_from` of one is `Some(from)`. A match always starts at a boundary.
+- **Whitespace** is what `trim` and `split_whitespace` skip.
+- **`is_char_boundary`** never panics: a position below 0 or past `len()` is `false`.
+
+[`examples/wordcount`](https://github.com/bograh/ferro/tree/main/examples/wordcount) uses them to cut a text into one piece per goroutine, at whitespace.
 
 ### `parse_int` and `parse_float`
 

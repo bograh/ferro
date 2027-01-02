@@ -1,0 +1,9 @@
+// Without arguments, `std.process.args()` is empty.
+
+fn main() {
+    let args = std.process.args()
+    println("{} {:?}", args.len(), args)
+}
+
+// expect:
+// 0 []

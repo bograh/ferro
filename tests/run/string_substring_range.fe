@@ -1,0 +1,9 @@
+// `substring` past the end panics.
+
+fn main() {
+    let s: String = "aé b"
+    println("{}", s.substring(1, 9))
+}
+
+// expect-exit: 101
+// expect-stderr: panic at string_substring_range.fe:5:19: substring 1..9 is out of range for a string of 5 bytes

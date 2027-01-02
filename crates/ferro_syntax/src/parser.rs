@@ -1123,6 +1123,13 @@ impl Parser<'_> {
                 })
             }
             TokenKind::Fn => self.parse_fn_type(),
+            TokenKind::Not => {
+                let span = self.bump().span;
+                Some(TypeExpr {
+                    kind: TypeExprKind::Never,
+                    span,
+                })
+            }
             TokenKind::Ident(_) if self.at_mut_fn() => self.parse_fn_type(),
             TokenKind::Ident(_) if self.at_name_after(self.dyn_sym) => self.parse_dyn(),
             TokenKind::Ident(_) => {

@@ -1,0 +1,9 @@
+// `substring` with a negative start panics.
+
+fn main() {
+    let s: String = "aé b"
+    println("{}", s.substring(-1, 1))
+}
+
+// expect-exit: 101
+// expect-stderr: panic at string_substring_negative.fe:5:19: substring -1..1 is out of range for a string of 5 bytes

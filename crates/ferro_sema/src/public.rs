@@ -20,7 +20,7 @@ impl Mentioned {
     fn ty(&mut self, t: &TypeExpr) {
         match &t.kind {
             TypeExprKind::Named(path) | TypeExprKind::Dyn(path) => self.0.push(*path),
-            TypeExprKind::Unit => {}
+            TypeExprKind::Unit | TypeExprKind::Never => {}
             TypeExprKind::Tuple(ts) => ts.iter().for_each(|t| self.ty(t)),
             TypeExprKind::Ref(_, t) => self.ty(t),
             TypeExprKind::Generic(path, args) => {

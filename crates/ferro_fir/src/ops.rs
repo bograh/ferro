@@ -205,6 +205,7 @@ fn callee_ops(
         | Callee::ReadLine
         | Callee::ReadFile
         | Callee::TaskJoin
-        | Callee::Time(_) => vec![],
+        | Callee::Time(_)
+        | Callee::Process(_) => vec![],
     }
 }

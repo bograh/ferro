@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use ferro_diag::Span;
 pub use ferro_sema::{
-    AdtDef, ChanEnd, ChanMethod, EnumFn, FloatTy, FmtPiece, IntTy, MutexFn, ParamId, RcFn,
-    StringMethod, TimeFn, TraitId, Ty, TyCtx, TyKind, VecFn, VecMethod,
+    AdtDef, ChanEnd, ChanMethod, EnumFn, FloatTy, FmtPiece, IntTy, MutexFn, ParamId, ProcessFn,
+    RcFn, StringMethod, TimeFn, TraitId, Ty, TyCtx, TyKind, VecFn, VecMethod,
 };
 pub use ferro_sema::{Bound, Op};
 pub use ferro_syntax::ast::PackageId;
@@ -359,6 +359,8 @@ pub enum Callee {
     TaskJoin,
     /// A function of `std.time`, with its arguments.
     Time(TimeFn),
+    /// A function of `std.process`. `exit` never returns.
+    Process(ProcessFn),
 }
 
 /// What `Callee::Mutex` does.
@@ -403,7 +405,9 @@ impl Callee {
     pub fn function(&self) -> Option<(usize, &[Ty])> {
         match self {
             Callee::Fn(i, type_args) | Callee::Go(GoFn::Fn(i, type_args)) => Some((*i, type_args)),
-            Callee::Go(GoFn::Value) | Callee::TaskJoin | Callee::Time(_) => None,
+            Callee::Go(GoFn::Value) | Callee::TaskJoin | Callee::Time(_) | Callee::Process(_) => {
+                None
+            }
             Callee::Dyn(..)
             | Callee::Value(_)
             | Callee::Op(..)
@@ -431,7 +435,9 @@ impl Callee {
         match self {
             Callee::Fn(_, type_args) | Callee::Go(GoFn::Fn(_, type_args)) => type_args,
             Callee::Op(_, ty) => std::slice::from_mut(ty),
-            Callee::Go(GoFn::Value) | Callee::TaskJoin | Callee::Time(_) => &mut [],
+            Callee::Go(GoFn::Value) | Callee::TaskJoin | Callee::Time(_) | Callee::Process(_) => {
+                &mut []
+            }
             Callee::Dyn(..)
             | Callee::Value(_)
             | Callee::Print { .. }
@@ -467,6 +473,7 @@ impl Callee {
             | Callee::Mutex(..)
             | Callee::Select { .. } => true,
             Callee::Fn(..)
+            | Callee::Process(_)
             | Callee::Dyn(..)
             | Callee::Value(_)
             | Callee::Op(..)
@@ -712,6 +719,20 @@ impl FirModule {
     /// `needs_scheduler` and `Callee::needs_scheduler`). Only such a
     /// program is built with the scheduler, runs `main` as a goroutine and
     /// checks its stack.
+    /// Whether the program calls `std.process.args()`.
+    pub fn uses_args(&self) -> bool {
+        let terms = self.fns.iter().flat_map(|f| &f.blocks).map(|bb| &bb.term);
+        terms.into_iter().any(|t| {
+            matches!(
+                t,
+                Terminator::Call {
+                    callee: Callee::Process(ProcessFn::Args),
+                    ..
+                }
+            )
+        })
+    }
+
     pub fn uses_scheduler(&self) -> bool {
         if self.tcx.has_chan() {
             return true;

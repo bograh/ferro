@@ -1,0 +1,9 @@
+// A negative status panics too.
+
+fn main() {
+    let code = -1
+    std.process.exit(code)
+}
+
+// expect-exit: 101
+// expect-stderr: panic at process_exit_negative.fe:5:5: exit code -1 is out of range 0..=255

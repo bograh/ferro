@@ -1,0 +1,9 @@
+// Calls of `std.process` that are wrong.
+
+fn main() {
+    std.process.quit(1) // error: E0225 @ 4
+    std.process.exit("1") // error: E0202 @ 5
+    std.process.exit() // error: E0203 @ 6
+    let a = std.process.args(1) // error: E0203 @ 7
+    let n: String = std.process.args() // error: E0202 @ 8
+}

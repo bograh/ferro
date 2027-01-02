@@ -91,5 +91,5 @@ fn word_count(path: &String) -> Result[int, String] {
 
 - Writing files, appending, and reading files in pieces.
 - `lines()` and other ways to split text.
-- Command-line arguments and environment variables.
+- Environment variables. (The program's arguments are [`std.process.args()`](04-functions-and-control-flow.md#ending-the-program).)
 - An error type richer than a message, with the kind of error to match on.
