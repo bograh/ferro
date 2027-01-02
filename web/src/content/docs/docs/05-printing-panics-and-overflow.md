@@ -114,7 +114,7 @@ In this message, `a` is the first argument and `b` the second. That of `assert(v
 
 - **`assert_eq` compares like [`==`](03-expressions-and-operators.md).** Both arguments have the same type, which needs `Eq` (E0241), and your own `eq` is used if you wrote one. Two `NaN`s are not equal. Every type can be shown, so no other trait is needed.
 - **It borrows its arguments**, so you can use them afterwards, and each is evaluated once. Don't write a `&`. If you have a reference `r`, compare `*r`.
-- **The compiler doesn't learn anything from an `assert`.** After `assert(false)` the function still has to return a value; `panic` is the one that never returns.
+- **The compiler doesn't learn anything from an `assert`.** After `assert(false)` the function still has to return a value; `panic` is the one that never returns, with [`std.process.exit`](04-functions-and-control-flow.md#ending-the-program) and [functions that return `!`](04-functions-and-control-flow.md#functions-that-never-return).
 - [Tests](24-testing.md) are built on them.
 - A function or a variable of your own called `assert` or `assert_eq` takes the place of the built-in one.
 
