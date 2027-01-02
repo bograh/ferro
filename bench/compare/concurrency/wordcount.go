@@ -56,7 +56,6 @@ type counted struct {
 	lines int
 }
 
-
 func main() {
 	fmt.Fprintln(os.Stderr, "file to count (press Enter for examples/wordfreq.txt):")
 	path := "examples/wordfreq.txt"
