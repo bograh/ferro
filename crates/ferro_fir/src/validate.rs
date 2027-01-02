@@ -551,11 +551,11 @@ impl Validator<'_> {
                 ref_to_string(*r, false) && (ref_to_string(*p, false) || *p == Ty::NEVER)
             }
             (StringMethod::FindFrom, [r, p, i]) => {
-                ref_to_string(*r, false)
-                    && (ref_to_string(*p, false) || *p == Ty::NEVER)
-                    && int(*i)
+                ref_to_string(*r, false) && (ref_to_string(*p, false) || *p == Ty::NEVER) && int(*i)
             }
-            (StringMethod::Substring, [r, lo, hi]) => ref_to_string(*r, false) && int(*lo) && int(*hi),
+            (StringMethod::Substring, [r, lo, hi]) => {
+                ref_to_string(*r, false) && int(*lo) && int(*hi)
+            }
             (StringMethod::FindWhitespaceFrom | StringMethod::IsCharBoundary, [r, i]) => {
                 ref_to_string(*r, false) && int(*i)
             }

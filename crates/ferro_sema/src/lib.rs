@@ -37,8 +37,7 @@ pub use format::FmtPiece;
 pub use tables::{
     ArgUse, Builtin, CallRes, Capture, CaptureBy, ChanMethod, ClosureInfo, ClosureMode, Coercion,
     EnumFn, FnId, FnInfo, FnSig, FnSource, ForKind, LocalId, LocalInfo, MethodRes, MutexFn,
-    ProcessFn, RcFn,
-    Res, StringMethod, Tables, TimeFn, TraitItem, VecFn, VecMethod,
+    ProcessFn, RcFn, Res, StringMethod, Tables, TimeFn, TraitItem, VecFn, VecMethod,
 };
 pub use test_fns::find_tests;
 pub use traits::{
