@@ -60,7 +60,7 @@ match find(&names, "ann") {
     }
     None => {}
 }
-for (var key, n) in pairs { key.push_str("?") }
+for (var key, n) in pairs { key.push('?') }
 ```
 
 `var` goes before a name only: `var _`, `var (a, b)` and `var Some(x)` are E0101. `let` and `var` statements keep their meaning: `var (a, b) = pair` makes both variables mutable.
