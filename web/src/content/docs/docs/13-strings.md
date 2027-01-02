@@ -128,9 +128,9 @@ println("[{}] [{}] {}", s.trim(), s.to_upper(), s.len())  // [Ferro !] [  FERRO 
 
 ```ferro
 let s = "héllo wörld"
-let i = s.find_whitespace_from(0).unwrap()  // 6: é takes two bytes
+let i = s.find_whitespace_from(0).unwrap()                        // 6: é takes two bytes
 println("{} {}", s.substring(0, i), s.substring(i + 1, s.len()))  // héllo wörld
-println("{:?} {:?}", s.find(&"wö"), s.find(&"x"))                  // Some(7) None
+println("{:?} {:?}", s.find(&"wö"), s.find(&"x"))                 // Some(7) None
 println("{} {}", s.is_char_boundary(1), s.is_char_boundary(2))    // true false
 ```
 
