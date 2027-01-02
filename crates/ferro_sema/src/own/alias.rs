@@ -268,7 +268,7 @@ impl Checker<'_> {
     /// The first binding of `pat` that holds a reference, if any.
     fn ref_binding(&self, pat: PatId) -> Option<PatId> {
         match &self.m.pat(pat).kind {
-            PatKind::Binding(_) => {
+            PatKind::Binding(..) => {
                 let local = self.t.pat_local.get(&pat)?;
                 let ty = self.t.local(*local).ty;
                 self.t.tcx.borrow_mutability(ty).is_some().then_some(pat)
@@ -423,7 +423,7 @@ impl Checker<'_> {
             }
             ExprKind::For(_, target, body) => {
                 match *target {
-                    ForTarget::Range(lo, hi) => out.extend([lo, hi]),
+                    ForTarget::Range(lo, hi, _) => out.extend([lo, hi]),
                     ForTarget::Expr(t) => out.push(t),
                 }
                 block(body, &mut out);
@@ -744,7 +744,7 @@ impl<'c, 'a> Uses<'c, 'a> {
             for stmt in &b.stmts {
                 match stmt {
                     Stmt::Let { pat, init, .. } => {
-                        if matches!(u.cx.m.pat(*pat).kind, PatKind::Binding(_)) {
+                        if matches!(u.cx.m.pat(*pat).kind, PatKind::Binding(..)) {
                             u.value(*init);
                         } else {
                             u.scrutinee(*init, &[*pat]);
@@ -870,9 +870,15 @@ impl<'c, 'a> Uses<'c, 'a> {
             }
             ExprKind::For(_, target, body) => self.transient(|u| {
                 match *target {
-                    ForTarget::Range(lo, hi) => {
+                    ForTarget::Range(lo, hi, _) => {
                         u.value(lo);
                         u.value(hi);
+                    }
+                    // A vector or a receiver by value is moved.
+                    ForTarget::Expr(t)
+                        if u.cx.t.for_targets.get(&t).is_some_and(|k| k.consumes()) =>
+                    {
+                        u.value(t)
                     }
                     // `&v` borrows `v`; a reference lends its pointee.
                     // The loop variable never moves an element out.
@@ -1091,7 +1097,7 @@ impl Checker<'_> {
             // A `break` in a loop body leaves that loop only.
             ExprKind::While(cond, _) => self.breaks_with_ref(*cond),
             ExprKind::WhileLet(_, scrut, _) => self.breaks_with_ref(*scrut),
-            ExprKind::For(_, ForTarget::Range(lo, hi), _) => any(&[*lo, *hi]),
+            ExprKind::For(_, ForTarget::Range(lo, hi, _), _) => any(&[*lo, *hi]),
             ExprKind::For(_, ForTarget::Expr(t), _) => self.breaks_with_ref(*t),
             ExprKind::Loop(_) => false,
             ExprKind::Block(b) => block(b),
@@ -1232,7 +1238,7 @@ impl AliasCheck<'_, '_> {
             }
             ExprKind::For(pat, target, body) => {
                 match *target {
-                    ForTarget::Range(lo, hi) => {
+                    ForTarget::Range(lo, hi, _) => {
                         self.expr(lo);
                         self.expr(hi);
                     }
@@ -1489,7 +1495,7 @@ impl AliasCheck<'_, '_> {
             return None;
         }
         let holder = match &self.cx.m.pat(binding).kind {
-            PatKind::Binding(name) => format!("`{}`", self.cx.name(name.sym)),
+            PatKind::Binding(name, _) => format!("`{}`", self.cx.name(name.sym)),
             _ => unreachable!("ref_binding returns bindings"),
         };
         let in_rc = match self.cx.m.expr(scrut).kind {
@@ -1527,7 +1533,7 @@ impl AliasCheck<'_, '_> {
             return None;
         }
         let holder = match &self.cx.m.pat(pat).kind {
-            PatKind::Binding(name) => {
+            PatKind::Binding(name, _) => {
                 format!("the loop variable `{}`", self.cx.name(name.sym))
             }
             _ => "the loop variable".to_string(),

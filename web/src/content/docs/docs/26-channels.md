@@ -76,6 +76,28 @@ fn main() {
 }
 ```
 
+### Receiving in a loop
+
+A `for` loop does the same as that `while let`: `for n in &rx` receives until the channel is closed and empty, and leaves `rx` where it is. `for n in rx` consumes the handle, so `rx` can't be used after the loop (E0301), and the receiver is dropped when the loop ends:
+
+```ferro
+fn main() {
+    let (tx, rx) = chan[int](0)
+    go fn() {
+        for i in 1..=3 {
+            tx.send(i)
+        }
+    }()
+    var sum = 0
+    for n in rx {
+        sum += n
+    }
+    println("{}", sum)  // 6
+}
+```
+
+The loop variable can be a pattern, `for (id, text) in rx`. A loop that waits forever is reported like `recv`, as `rx.recv()` at the target of the loop (see [Waiting forever](#waiting-forever)). A loop left early with `break` leaves the values that weren't received in the channel; they are dropped with it.
+
 [`std.mem.drop`](10-ownership.md#dropping-a-value-early) drops a handle before the end of its block. A sender that is dropped at the end of its block closes the channel there, like any other drop.
 
 When the last `Receiver` goes, nothing can take values out any more. A `send` then fails and gives the value back:

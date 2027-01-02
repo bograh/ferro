@@ -5,7 +5,7 @@ sidebar:
   label: 9. Pattern matching
 ---
 
-A *pattern* describes the shape of a value. It can test the value (is this a `Circle`? is this number between 1 and 9?) and take it apart into variables. Patterns appear in `match`, `if let`, `while let` and `let`.
+A *pattern* describes the shape of a value. It can test the value (is this a `Circle`? is this number between 1 and 9?) and take it apart into variables. Patterns appear in `match`, `if let`, `while let`, `let`, `for` loops and closure parameters.
 
 ## `match`
 
@@ -33,6 +33,7 @@ The value being matched (the *scrutinee*) is evaluated once. Like the condition 
 |---|---|
 | `_` | anything, and binds nothing |
 | `name` | anything, and binds it to a new variable `name` |
+| `var name` | the same, and the variable is mutable |
 | `1`, `-1`, `'a'`, `true` | that exact value (integers, `char` and `bool`) |
 | `()` | the unit value, as in `Ok(())` |
 | `1..=9`, `'a'..='z'` | any value in the range, including both ends |
@@ -44,6 +45,25 @@ The value being matched (the *scrutinee*) is evaluated once. Like the condition 
 | `p \| q` | either pattern |
 
 Patterns nest: `Click(Point { x, y: 0 }, _)` matches a `Click` whose point has `y == 0` and binds its `x`.
+
+### `var` in a pattern
+
+A variable bound by a pattern can't be assigned to. `var` before its name makes that one variable mutable, wherever the pattern stands:
+
+```ferro
+let (var total, step) = (0, 5)
+total += step
+match find(&names, "ann") {
+    Some(var name) => {
+        name.push('!')
+        println("{}", name)
+    }
+    None => {}
+}
+for (var key, n) in pairs { key.push('?') }
+```
+
+`var` goes before a name only: `var _`, `var (a, b)` and `var Some(x)` are E0101. `let` and `var` statements keep their meaning: `var (a, b) = pair` makes both variables mutable.
 
 Float literals can't be used as patterns, and string literals can't either yet (E0101); compare with `==` in a guard: `s if s == "stop" => ...`.
 
@@ -135,7 +155,7 @@ The scrutinee is evaluated again before each iteration. `break` and `continue` w
 
 The left side of `let` is a pattern too, but it must match **every** possible value. This is called being *irrefutable*. Examples are `let (a, _) = pair`, `let Point { x, .. } = p`, and a variant of an enum that has only one variant. A pattern that can fail, such as `let Circle(r) = s` or `let 1 = n`, is E0403. Use `if let` or `match` for those.
 
-The variable of a [`for` loop](04-functions-and-control-flow.md#for) is an irrefutable pattern in the same way: `for (name, n) in &pairs` is fine, and `for Some(x) in &options` is E0403. A loop over a vector matches each element through a reference, as described [below](#matching-through-references). (See [below](#patterns-in-let-exactly) for how this is decided.)
+The variable of a [`for` loop](04-functions-and-control-flow.md#for) is an irrefutable pattern in the same way: `for (name, n) in &pairs` is fine, and `for Some(x) in &options` is E0403. A loop over `&v` matches each element through a reference, as described [below](#matching-through-references); a loop over `v` by value matches each element, owned. A [closure's parameters](21-closures.md#parameters-that-are-patterns) can be irrefutable patterns too. (See [below](#patterns-in-let-exactly) for how this is decided.)
 
 A pattern that binds a struct or an enum by value takes the matched value apart, so the value is moved; see [Patterns and moves](10-ownership.md#patterns-and-moves).
 
@@ -155,6 +175,8 @@ impl Event {
 ```
 
 Through `&mut`, the bindings can be used to change the matched value: after `match &mut ev { Click(at, _) => at.x = 0, _ => {} }`, `ev` holds the new `x`. See [chapter 10](10-ownership.md#matching-on-references).
+
+A variable bound as a reference into the matched value can't be `var` (E0302): `match &p { P { var name, .. } => ... }` with a `String` field `name`. Change the value through the reference, `*name = ...` with `&mut`, or clone it into a variable of its own. A scalar field is copied, so `var` on it is allowed.
 
 ## Exhaustiveness
 

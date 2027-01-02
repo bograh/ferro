@@ -37,29 +37,29 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 1. [Lexical structure](01-lexical-structure.md): source files, comments, line breaks, literals, keywords
 2. [Values and variables](02-values-and-variables.md): types, number literals, conversions, `let` and `var`, assignment, scope
 3. [Expressions and operators](03-expressions-and-operators.md): arithmetic, comparison, logic, precedence, blocks
-4. [Functions and control flow](04-functions-and-control-flow.md): `fn`, `if`, `while`, `for` over ranges and vectors, `loop`, `break`, `continue`, `return`
+4. [Functions and control flow](04-functions-and-control-flow.md): `fn`, `if`, `while`, `for` over ranges, vectors and channels, `loop`, `break`, `continue`, `return`
 5. [Printing, panics and overflow](05-printing-panics-and-overflow.md): `print`, `println`, `format`, format strings, `panic`, `assert`, `assert_eq`, runtime checks
 6. [Tuples](06-tuples.md): tuple values and types, `.0` access, destructuring with `let`
 7. [Structs and methods](07-structs-and-methods.md): declaring structs, literals, fields, `impl`, methods, `Self`
 8. [Enums](08-enums.md): declaring enums, variants with fields, building enum values
-9. [Pattern matching](09-pattern-matching.md): `match`, pattern forms, guards, `|`, `if let`, `while let`, patterns in `let`, exhaustiveness
+9. [Pattern matching](09-pattern-matching.md): `match`, pattern forms, guards, `|`, `if let`, `while let`, patterns in `let`, `var` in patterns, exhaustiveness
 10. [Ownership and references](10-ownership.md): moves, `.clone()`, `&T` and `&mut T`, `&`, `*`, automatic dereferencing, reference conversions at calls, where references can be, matching on references, aliasing rules, `std.mem.swap` and `std.mem.replace`, drops
 11. [Boxes](11-boxes.md): `Box[T]`, `*b`, `Box.into_inner`, recursive types, a binary search tree, deep `.clone()`
 12. [Option and Result](12-option-and-result.md): `Option[T]`, `Result[T, E]`, `Some`/`None`/`Ok`/`Err`, type inference, the `?` operator, `unwrap`, `map` and the other methods
 13. [Strings](13-strings.md): `String`, literals as values, printing, `==`, `+`, the methods, `chars`/`split_whitespace`, `parse_int`/`parse_float`, ownership, `std.mem.take`
-14. [Vectors](14-vectors.md): `Vec[T]`, `vec[...]` literals, the methods, indexing and bounds checks, `for` loops over `&v` and `&mut v`, elements and ownership, the aliasing rules for elements and loops, recursive types through `Vec`
+14. [Vectors](14-vectors.md): `Vec[T]`, `vec[...]` literals, the methods, indexing and bounds checks, `for` loops over `v`, `&v` and `&mut v`, elements and ownership, the aliasing rules for elements and loops, recursive types through `Vec`
 15. [Input and files](15-input-and-files.md): `read_line`, `read_file`, their errors
 16. [The `ferro` tool](16-the-ferro-tool.md): `run`, `build`, `check`, `test`, `fmt`, programs of several files, and the options
 17. [Error reference](17-errors.md): every compiler error code and what it means
 18. [Sharing with Rc](18-rc.md): `Rc[T]`, handles and `.clone()`, `Rc.count`, `Rc.ptr_eq`, `Rc.try_unwrap`, why shared values are read-only, shared lists. Read it after [Boxes](11-boxes.md)
 19. [Generics](19-generics.md): type parameters on functions, structs, enums and `impl` blocks, type arguments, the bounds `Copy`, `Clone`, `Eq`, `Ord` and `Hash`
 20. [Traits](20-traits.md): declaring and implementing traits, traits as bounds, default methods, `Self`, how a method is found, which impls are allowed, printing your own types with `{}`
-21. [Functions as values and closures](21-closures.md): function types, `fn(x) => ...`, what a closure captures, `mut fn`, borrowed functions, functions in fields, the methods that take functions
+21. [Functions as values and closures](21-closures.md): function types, `fn(x) => ...`, parameters that are patterns, what a closure captures, `mut fn`, borrowed functions, functions in fields, the methods that take functions
 22. [Formatting](22-formatting.md): `ferro fmt`, the Ferro style, what it never changes, which files it finds
 23. [Packages](23-packages.md): `ferro.mod`, `import`, `pub`, what is private, impls across packages, `ferro check --all`
 24. [Testing](24-testing.md): test files, `test_` functions, `ferro test`, what it prints
 25. [Goroutines and tasks](25-goroutines.md): `go`, `Task[T]` and `join`, what a goroutine may be given, sharing through `Rc`, `std.time`, panics, `FERRO_THREADS`
-26. [Channels](26-channels.md): `chan[T](capacity)`, `Sender[T]` and `Receiver[T]`, `send` and `recv`, closing by dropping the senders, what is left in a channel, the deadlock report, `select` and timeouts
+26. [Channels](26-channels.md): `chan[T](capacity)`, `Sender[T]` and `Receiver[T]`, `send` and `recv`, closing by dropping the senders, `for` loops over a receiver, what is left in a channel, the deadlock report, `select` and timeouts
 27. [Sharing with Mutex](27-mutex.md): `Mutex[T]`, `lock` with a function, waiting, locking twice, deadlocks, what runs while a mutex is held
 
 ## Status
@@ -75,7 +75,7 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 | Overflow and division checks | Implemented |
 | Structs, methods, `impl`, `Self` | Implemented |
 | Enums with data | Implemented |
-| `match`, `if let`, `while let`, all pattern forms | Implemented |
+| `match`, `if let`, `while let`, all pattern forms; `var` inside a pattern | Implemented |
 | Exhaustiveness and unreachable-arm checking | Implemented |
 | Diagnostics that point at the problem, hints for mechanical fixes ([chapter 17](17-errors.md)) | Implemented |
 | Ownership: moves, use-after-move checks, `.clone()` | Implemented |
@@ -87,12 +87,12 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 | `Option`, `Result`, `Some`/`None`/`Ok`/`Err`, `?`, `unwrap` and friends | Implemented |
 | `String`: literals, `==`, `+`, methods, `parse_int`/`parse_float`; `std.mem.take` | Implemented |
 | `Vec[T]`, `vec[...]`, indexing with bounds checks, `String.chars`/`split_whitespace` | Implemented |
-| `for` loops over integer ranges, `&v` and `&mut v`; loop-variable borrows | Implemented |
+| `for` loops over integer ranges `a..b` and `a..=b`, `&v` and `&mut v`, and a vector `v` they consume; loop-variable borrows | Implemented |
 | `read_line`, `read_file` | Implemented |
 | Generic functions, types and `impl` blocks; the bounds `Copy`, `Clone`, `Eq`, `Ord` and `Hash` | Implemented |
 | Traits: `impl Trait for Type`, default methods, associated functions, traits as bounds | Implemented |
 | The built-in traits `Eq`, `Ord`, `Hash`, `Clone`, `Drop` and `Display` for your own types; `format` | Implemented |
-| Functions as values, closures, `fn` and `mut fn` types; `map`, `and_then`, `unwrap_or_else`, `map_err`, `filter`, `retain`, `sort_by` | Implemented |
+| Functions as values, closures, closure parameters that are patterns, `fn` and `mut fn` types; `map`, `and_then`, `unwrap_or_else`, `map_err`, `filter`, `retain`, `sort_by` | Implemented |
 | `dyn Trait`: `Box[dyn Shape]`, `Rc[dyn Shape]`, `&dyn Shape` | Implemented |
 | Debug builds that `gdb` and sanitizers map back to `.fe` lines (`#line`) | Implemented |
 | Programs of several files: all `.fe` files in a directory | Implemented |
@@ -104,7 +104,7 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 | Example programs in `examples/` | Implemented |
 | Compile-speed benchmark in [`bench/`](../../../../../bench/README.md) | Implemented |
 | Goroutines: `go`, `Task[T]` and `join`, stacks that are checked, panics in goroutines, `FERRO_THREADS` | Implemented |
-| Channels: `chan[T](capacity)`, `Sender[T]`, `Receiver[T]`, closing by dropping, the deadlock report | Implemented |
+| Channels: `chan[T](capacity)`, `Sender[T]`, `Receiver[T]`, closing by dropping, `for v in rx` and `for v in &rx`, the deadlock report | Implemented |
 | `select`, with `default` and timeouts; `std.time`: `sleep_ms`, `after_ms`, `now_ms` | Implemented |
 | `Mutex[T]`, and `Rc` shared between goroutines | Implemented |
 | Programs without goroutines start no threads and compile no scheduler | Implemented |

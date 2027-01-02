@@ -1,13 +1,19 @@
-//! `for` loops: over a half-open integer range `a..b`, or over the
-//! elements of a vector through a reference (`&v`, `&mut v`, or a
-//! reference parameter).
+//! `for` loops: over an integer range `a..b` or `a..=b`, over a vector,
+//! and over a channel's `Receiver`.
 //!
-//! The loop variable of a vector loop is a reference to each element in
-//! turn, `&T` or `&mut T` as the target allows; elements are never copied
-//! or moved out. The vector stays borrowed for the whole body, and the
-//! aliasing check (`own/alias.rs`) enforces that like it does for the
-//! bindings of a `match` on a reference (E0304). Any other target is
-//! E0239.
+//! - A vector by value is consumed: the loop variable is each element in
+//!   turn, moved out, and the vector is used up (E0301 after the loop).
+//! - Through a reference (`&v`, `&mut v`, or a reference parameter), the
+//!   loop variable is a reference to each element in turn, `&T` or
+//!   `&mut T` as the target allows; elements are never copied or moved
+//!   out. The vector stays borrowed for the whole body, and the aliasing
+//!   check (`own/alias.rs`) enforces that like it does for the bindings of
+//!   a `match` on a reference (E0304).
+//! - A `Receiver`, by value or through a reference, gives each value
+//!   received until the channel is closed and empty. By value, the loop
+//!   consumes the handle.
+//!
+//! Any other target is E0239.
 
 use std::collections::HashMap;
 
@@ -15,15 +21,15 @@ use ferro_diag::Diagnostic;
 use ferro_syntax::ast::*;
 
 use crate::check::{Checker, LoopCx, LoopKind};
-use crate::{Ty, TyKind};
+use crate::{ChanEnd, ForKind, Ty, TyKind};
 
 impl Checker<'_> {
     /// `for pat in target { body }`, whose value is `()`. The target is
     /// checked outside the scope of the loop variable.
     pub(crate) fn for_expr(&mut self, pat: PatId, target: ForTarget, body: &Block) -> Ty {
         let item = match target {
-            ForTarget::Range(lo, hi) => self.range_target(lo, hi),
-            ForTarget::Expr(e) => self.vec_target(e),
+            ForTarget::Range(lo, hi, _) => self.range_target(lo, hi),
+            ForTarget::Expr(e) => self.iter_target(e),
         };
         self.scopes.push(HashMap::new());
         self.bind_pat(pat, item, false);
@@ -84,24 +90,45 @@ impl Checker<'_> {
         Ty::ERROR
     }
 
-    /// A target that isn't a range: a reference to a vector, through any
-    /// number of references and boxes. The loop variable is a reference
-    /// to an element, `&mut` only if every reference on the way is. The
-    /// `&Vec[T]` that reads the length is made here for lowering.
-    fn vec_target(&mut self, e: ExprId) -> Ty {
+    /// A target that isn't a range: a vector or a `Receiver`, by value or
+    /// through any number of references and boxes. Records what kind of
+    /// loop it is, and makes the types lowering needs.
+    fn iter_target(&mut self, e: ExprId) -> Ty {
         let ty = self.expr(e);
         if matches!(ty, Ty::ERROR | Ty::NEVER) {
             return ty;
         }
-        if self.t.tcx.pointee(ty).is_some() {
-            let vec_ty = self.t.tcx.auto_deref(ty);
-            if let Some(elem) = self.t.tcx.vec_elem(vec_ty) {
+        let tcx = &mut self.t.tcx;
+        // By value: a vector or a receiver, not one in a box or an `Rc`.
+        if let Some(elem) = tcx.vec_elem(ty) {
+            tcx.intern(TyKind::Ref(true, ty));
+            tcx.option(elem);
+            self.t.for_targets.insert(e, ForKind::Vec);
+            return elem;
+        }
+        if let Some((ChanEnd::Receiver, elem)) = tcx.chan_of(ty) {
+            tcx.intern(TyKind::Ref(false, ty));
+            tcx.option(elem);
+            self.t.for_targets.insert(e, ForKind::Recv);
+            return elem;
+        }
+        if tcx.pointee(ty).is_some() {
+            let inner = tcx.auto_deref(ty);
+            if let Some(elem) = tcx.vec_elem(inner) {
                 if self.mut_loop_over_rc(e) {
                     return Ty::ERROR;
                 }
-                let mutable = self.t.tcx.deref_mutability(ty) == Some(true);
-                self.t.tcx.intern(TyKind::Ref(false, vec_ty));
+                let tcx = &mut self.t.tcx;
+                let mutable = tcx.deref_mutability(ty) == Some(true);
+                tcx.intern(TyKind::Ref(false, inner));
+                self.t.for_targets.insert(e, ForKind::VecRef);
                 return self.t.tcx.intern(TyKind::Ref(mutable, elem));
+            }
+            if let Some((ChanEnd::Receiver, elem)) = tcx.chan_of(inner) {
+                tcx.intern(TyKind::Ref(false, inner));
+                tcx.option(elem);
+                self.t.for_targets.insert(e, ForKind::RecvRef);
+                return elem;
             }
         }
         if !self.t.tcx.has_error(ty) {
@@ -130,8 +157,8 @@ impl Checker<'_> {
             };
             let msg = format!("cannot iterate over a `{}` by value", self.ty_name(ty));
             Diagnostic::error("E0239", msg)
-                .primary(span, "this would move the vector into the loop")
-                .note("a `for` loop borrows a vector: the loop variable is a reference to each element in turn")
+                .primary(span, "this would move the vector out of its owner")
+                .note("a `for` loop consumes a `Vec` it is given by value, but not one inside a box or an `Rc`")
                 .hint(hint)
         } else {
             let msg = format!("`{}` is not iterable", self.ty_name(ty));
@@ -139,7 +166,7 @@ impl Checker<'_> {
                 let s = text.unwrap_or_else(|| "s".to_string());
                 format!("iterate over its characters with `for c in &{s}.chars()`")
             } else {
-                "a `for` loop iterates over an integer range `a..b`, or over a vector with `&v` or `&mut v`".to_string()
+                "a `for` loop iterates over an integer range `a..b`, a vector `v`, `&v` or `&mut v`, or a channel's `Receiver`".to_string()
             };
             Diagnostic::error("E0239", msg)
                 .primary(span, "a `for` loop can't iterate over this")

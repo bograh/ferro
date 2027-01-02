@@ -1,0 +1,93 @@
+// Closure parameters take irrefutable patterns, as `let` does: tuples,
+// structs, nested ones and `_`, with or without a type. `var` makes one
+// binding mutable.
+
+type Point struct {
+    x: int
+    y: int
+}
+
+type Named struct {
+    name: String
+    at: Point
+}
+
+fn apply(f: fn((int, int)) -> int, pair: (int, int)) -> int {
+    f(pair)
+}
+
+fn twice[T](f: fn(T) -> T, x: T) -> T {
+    f(f(x))
+}
+
+fn feed(f: &mut fn((String, int))) {
+    f(("k1", 1))
+    f(("k2", 2))
+}
+
+fn main() {
+    let pairs = vec[(1, 2), (3, 4)]
+    // `map` passes `&(int, int)`: the numbers are copied out.
+    println("{:?}", pairs.map(fn((a, b)) => a + b))
+    println("{}", apply(fn((a, _)) => a * 10, (7, 8)))
+
+    // With a type, and nested.
+    let area = fn(Point { x, y }: Point) => x * y
+    println("{}", area(Point { x: 3, y: 4 }))
+    let names = vec[Named { name: "a", at: Point { x: 1, y: 2 } }]
+    let ys = names.map(fn(Named { name, at: Point { y, .. } }) => format("{}{}", name, y))
+    println("{:?}", ys)
+
+    // Through a reference, non-Copy parts are borrowed.
+    let words = vec[("one", 1), ("two", 2)]
+    println("{:?}", words.map(fn((w, n)) => w.len() + n))
+
+    // Owned parts are moved in.
+    let join = fn((a, b): (String, String)) -> String {
+        var s = a
+        s.push_str(&b)
+        s
+    }
+    println("{}", join(("ab", "cd")))
+
+    // `var` in a parameter.
+    let count = fn(var n: int, (var acc, step): (int, int)) -> int {
+        while n > 0 {
+            acc += step
+            n -= 1
+        }
+        acc
+    }
+    println("{}", count(3, (100, 5)))
+
+    // Captures still work, and so does a generic function.
+    let base = 1000
+    let shift = fn((a, b): (int, int)) => (a + base, b)
+    println("{:?}", shift((1, 2)))
+    println("{:?}", twice(fn((a, b): (int, String)) => (b.len(), format("{}", a)), (5, "xyz")))
+
+    // A borrowing closure that changes what it captures.
+    var seen: Vec[String] = Vec.new()
+    feed(fn((k, _)) => seen.push(k))
+    println("{:?}", seen)
+
+    // An owned closure, stored and called later.
+    let fs: Vec[fn((int, int)) -> int] = vec[fn((a, b)) => a - b, fn((a, b)) => a * b + base]
+    for f in &fs {
+        print("{},", f((6, 2)))
+    }
+    println("")
+}
+
+// expect:
+// [3, 7]
+// 70
+// 12
+// ["a2"]
+// [4, 5]
+// abcd
+// 115
+// (1001, 2)
+// (1, "3")
+// ["k1", "k2"]
+// 4,1012,

@@ -1,0 +1,26 @@
+// A `for` loop over a vector or a receiver by value moves it: using it
+// after the loop is E0301, and so is a second loop over it.
+fn main() {
+    let v = vec["a", "b"]
+    for s in v {
+        println("{}", s)
+    }
+    println("{}", v.len())  // error: E0301 @ 8
+    let w = vec[1]
+    for i in 0..2 {
+        for x in w {  // error: E0301 @ 11
+            println("{}", x)
+        }
+    }
+    let (tx, rx) = chan[int](1)
+    for n in rx {
+        println("{}", n)
+    }
+    let _ = rx.recv()  // error: E0301 @ 19
+    // Through a reference, the receiver stays usable.
+    let (tx2, rx2) = chan[int](1)
+    for n in &rx2 {
+        println("{}", n)
+    }
+    let _ = rx2.recv()
+}
