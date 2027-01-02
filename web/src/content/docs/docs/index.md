@@ -37,7 +37,7 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 1. [Lexical structure](01-lexical-structure.md): source files, comments, line breaks, literals, keywords
 2. [Values and variables](02-values-and-variables.md): types, number literals, conversions, `let` and `var`, assignment, scope
 3. [Expressions and operators](03-expressions-and-operators.md): arithmetic, comparison, logic, precedence, blocks
-4. [Functions and control flow](04-functions-and-control-flow.md): `fn`, `if`, `while`, `for` over ranges and vectors, `loop`, `break`, `continue`, `return`
+4. [Functions and control flow](04-functions-and-control-flow.md): `fn`, `if`, `while`, `for` over ranges and vectors, `loop`, `break`, `continue`, `return`, functions that never return (`-> !`), `std.process.exit` and `args`
 5. [Printing, panics and overflow](05-printing-panics-and-overflow.md): `print`, `println`, `format`, format strings, `panic`, `assert`, `assert_eq`, runtime checks
 6. [Tuples](06-tuples.md): tuple values and types, `.0` access, destructuring with `let`
 7. [Structs and methods](07-structs-and-methods.md): declaring structs, literals, fields, `impl`, methods, `Self`
@@ -46,10 +46,10 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 10. [Ownership and references](10-ownership.md): moves, `.clone()`, `&T` and `&mut T`, `&`, `*`, automatic dereferencing, reference conversions at calls, where references can be, matching on references, aliasing rules, `std.mem.swap` and `std.mem.replace`, drops
 11. [Boxes](11-boxes.md): `Box[T]`, `*b`, `Box.into_inner`, recursive types, a binary search tree, deep `.clone()`
 12. [Option and Result](12-option-and-result.md): `Option[T]`, `Result[T, E]`, `Some`/`None`/`Ok`/`Err`, type inference, the `?` operator, `unwrap`, `map` and the other methods
-13. [Strings](13-strings.md): `String`, literals as values, printing, `==`, `+`, the methods, `chars`/`split_whitespace`, `parse_int`/`parse_float`, ownership, `std.mem.take`
+13. [Strings](13-strings.md): `String`, literals as values, printing, `==`, `+`, the methods, `chars`/`split_whitespace`, byte positions with `substring` and `find`, `parse_int`/`parse_float`, ownership, `std.mem.take`
 14. [Vectors](14-vectors.md): `Vec[T]`, `vec[...]` literals, the methods, indexing and bounds checks, `for` loops over `&v` and `&mut v`, elements and ownership, the aliasing rules for elements and loops, recursive types through `Vec`
 15. [Input and files](15-input-and-files.md): `read_line`, `read_file`, their errors
-16. [The `ferro` tool](16-the-ferro-tool.md): `run`, `build`, `check`, `test`, `fmt`, programs of several files, and the options
+16. [The `ferro` tool](16-the-ferro-tool.md): `run`, `build`, `check`, `test`, `fmt`, programs of several files, the options, and arguments for the program
 17. [Error reference](17-errors.md): every compiler error code and what it means
 18. [Sharing with Rc](18-rc.md): `Rc[T]`, handles and `.clone()`, `Rc.count`, `Rc.ptr_eq`, `Rc.try_unwrap`, why shared values are read-only, shared lists. Read it after [Boxes](11-boxes.md)
 19. [Generics](19-generics.md): type parameters on functions, structs, enums and `impl` blocks, type arguments, the bounds `Copy`, `Clone`, `Eq`, `Ord` and `Hash`
@@ -71,6 +71,7 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 | All integer widths, `f32`/`f64`, `char`, `as_` conversions | Implemented |
 | Tuples, `{:?}` debug printing | Implemented |
 | Functions, `let`/`var`, `if`/`while`/`loop` | Implemented |
+| Functions that never return (`-> !`); `std.process.exit` and `std.process.args`, passed on by `ferro run` | Implemented |
 | `print`/`println`/`eprintln`, `format`, `panic`, `assert`, `assert_eq` | Implemented |
 | Overflow and division checks | Implemented |
 | Structs, methods, `impl`, `Self` | Implemented |
@@ -86,6 +87,7 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 | `std.mem.swap`, `std.mem.replace`, `std.mem.drop` | Implemented |
 | `Option`, `Result`, `Some`/`None`/`Ok`/`Err`, `?`, `unwrap` and friends | Implemented |
 | `String`: literals, `==`, `+`, methods, `parse_int`/`parse_float`; `std.mem.take` | Implemented |
+| `String` byte positions: `substring`, `find`, `find_from`, `find_whitespace_from`, `is_char_boundary` | Implemented |
 | `Vec[T]`, `vec[...]`, indexing with bounds checks, `String.chars`/`split_whitespace` | Implemented |
 | `for` loops over integer ranges, `&v` and `&mut v`; loop-variable borrows | Implemented |
 | `read_line`, `read_file` | Implemented |
@@ -112,9 +114,9 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 
 ## What a release is checked against
 
-Each version has a list of things that must hold before it is finished: section 6 of the [v0.1 design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#6-v01-definition-of-done), section 9 of the [v0.2 design spec](../../../../../docs/superpowers/specs/2026-12-24-ferro-v0.2-design.md#9-definition-of-done), section 8 of the [v0.3 design spec](../../../../../docs/superpowers/specs/2026-12-27-ferro-v0.3-design.md#8-definition-of-done) and section 9 of the [v0.4 design spec](../../../../../docs/superpowers/specs/2026-12-31-ferro-v0.4-design.md#9-definition-of-done). In short:
+Each version has a list of things that must hold before it is finished: section 6 of the [v0.1 design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#6-v01-definition-of-done), section 9 of the [v0.2 design spec](../../../../../docs/superpowers/specs/2026-12-24-ferro-v0.2-design.md#9-definition-of-done), section 8 of the [v0.3 design spec](../../../../../docs/superpowers/specs/2026-12-27-ferro-v0.3-design.md#8-definition-of-done) section 9 of the [v0.4 design spec](../../../../../docs/superpowers/specs/2026-12-31-ferro-v0.4-design.md#9-definition-of-done) and section 3 of the [v0.4.1 spec](../../../../../docs/superpowers/specs/2026-12-31-ferro-v0.4.1-gaps.md#3-definition-of-done). In short:
 
-- **The example programs print what they should.** `cargo test -p ferro_tests` builds and runs every program in [`examples/`](../../../../../examples/) and `tests/run/`, and compares its output with the `// expect:` block in it. v0.4's finish line is [`wordcount`](../../../../../examples/wordcount/), a program of two packages with tests that counts words on every core.
+- **The example programs print what they should.** `cargo test -p ferro_tests` builds and runs every program in [`examples/`](../../../../../examples/) and `tests/run/`, and compares its output with the `// expect:` block in it. v0.4's finish line is [`wordcount`](../../../../../examples/wordcount/), a program of two packages with tests that counts words on every core; since v0.4.1 it is at least twice as fast as v0.3's on four cores.
 - **Every program that worked still works.** The tests of v0.3 run with the same code and print the same. A program that never says `go` compiles to the same C as before.
 - **Every rule has a test that breaks it.** Each file in `tests/fail/` must produce exactly the errors that its `// error:` comments list.
 - **No memory errors.** Every run test also runs under AddressSanitizer and UndefinedBehaviorSanitizer, with gcc and with clang. Any report fails the test.
@@ -128,4 +130,4 @@ Two things to know about the compiler as it is:
 
 ## Roadmap
 
-v0.4 is done: [goroutines](25-goroutines.md), [channels and `select`](26-channels.md) and [`Mutex`](27-mutex.md), as described in the [v0.4 design spec](../../../../../docs/superpowers/specs/2026-12-31-ferro-v0.4-design.md). Next is v0.5, with a native backend that doesn't need a C compiler. For the versions after that, see §7 of the [v0.1 design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#7-roadmap-beyond-this-spec).
+v0.4 is done: [goroutines](25-goroutines.md), [channels and `select`](26-channels.md) and [`Mutex`](27-mutex.md), as described in the [v0.4 design spec](../../../../../docs/superpowers/specs/2026-12-31-ferro-v0.4-design.md). v0.4.1 closes the gaps that programs kept running into, as the [v0.4.1 spec](../../../../../docs/superpowers/specs/2026-12-31-ferro-v0.4.1-gaps.md) lists: [functions that never return](04-functions-and-control-flow.md#functions-that-never-return), [`std.process`](04-functions-and-control-flow.md#ending-the-program) and [arguments from `ferro run`](16-the-ferro-tool.md#arguments-for-the-program), and [string byte positions](13-strings.md#byte-positions), with which the parallel word count reaches twice v0.3's speed. Next is v0.5, with a native backend that doesn't need a C compiler. For the versions after that, see §7 of the [v0.1 design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#7-roadmap-beyond-this-spec).

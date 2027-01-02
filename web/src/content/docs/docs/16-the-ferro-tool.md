@@ -7,12 +7,13 @@ sidebar:
 
 ```
 ferro <command> [path] [options]
+ferro run [path] [options] [--] [arguments for the program]...
 ferro fmt [--check] [<file.fe> | <directory> | -]...
 ```
 
 | Command | What it does |
 |---|---|
-| `ferro run` | Compiles to a temporary executable and runs it. The exit status is the program's own. |
+| `ferro run` | Compiles to a temporary executable and runs it, with the [arguments](#arguments-for-the-program) after the path. The exit status is the program's own. |
 | `ferro build` | Compiles to an executable in the current directory, named after the file or directory. At the root of a [module](23-packages.md) it is named after that. |
 | `ferro check` | Reports errors and warnings without generating code. This is the fastest way to check a program. |
 | `ferro test` | Runs the [tests](24-testing.md) in the `_test.fe` files of a directory, or of every package of a module. |
@@ -103,6 +104,22 @@ And these only for `test`:
 
 An option for another command is a usage error: `ferro check --emit=c` would write no file.
 
+### Arguments for the program
+
+`ferro run` passes the arguments after the path on to the program, which reads them with [`std.process.args()`](04-functions-and-control-flow.md#ending-the-program):
+
+```console
+$ ferro run greet.fe Ada          # args() is ["Ada"]
+$ ferro run . a b                 # the current directory; ["a", "b"]
+$ ferro run greet.fe -- -v        # ["-v"]
+$ ferro run -- -v                 # the current directory; ["-v"]
+$ ferro run greet.fe --release a  # built with --release; ["a"]
+```
+
+- Options before the first argument are `ferro`'s. From the first argument on, everything is the program's, options too.
+- If the first argument starts with `-`, write `--` before it. Without one, `ferro run greet.fe -v` is a usage error that says so.
+- `build`, `check` and `test` take no arguments for the program: one after the path is a usage error.
+
 With `--color=auto`, `ferro` colours what it prints only when that goes to a terminal, so output piped to a file or another program stays plain. It also respects the [`NO_COLOR`](https://no-color.org) convention: if the `NO_COLOR` environment variable is set to anything but the empty string, `auto` prints no colour. `--color=always` colours even then.
 
 ## Environment variables
@@ -146,4 +163,5 @@ Breakpoints, stepping and backtraces use `.fe` lines. So do the stack traces in 
 | 1 | The program has compile errors, a test failed, a file could not be read or written, a directory has no `.fe` files, a `ferro.mod` is missing or can't be understood, or the C compiler could not be started. For `ferro fmt`: a file has syntax errors, or isn't in the style (`--check`) |
 | 2 | Bad command-line usage, including a source file whose name doesn't end in `.fe`, and an option that the command doesn't have |
 | 101 | An internal compiler error (a bug in ferro; please report it), or `ferro run` of a program that panicked |
+| Other | `ferro run` only: the status the program gave [`std.process.exit`](04-functions-and-control-flow.md#ending-the-program) |
 | 128 + n | `ferro run` only: the program was killed by signal number `n` (for example 143 for SIGTERM) |
