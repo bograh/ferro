@@ -89,6 +89,25 @@ println("{} {}", add(1, 2), describe(-5))  // 3 negative
 - **`return` and `?`** leave the closure, not the function around it. `break` and `continue` can't leave a closure (E0209).
 - **A closure can't call itself**, because it has no name inside its own body. Write a named function for that.
 - **It can't return a reference** (E0310), just as a named function can't. `fn(u) => u.name.clone()` returns a copy.
+- **`var x`** makes a parameter mutable inside the body: `fn(var n: int) -> int { n += 1; n }`.
+
+### Parameters that are patterns
+
+A parameter can be a pattern that matches every value, as in [`let`](09-pattern-matching.md#patterns-in-let): a tuple, a struct, nested ones, with `_` and `var` inside, with or without a type:
+
+```ferro
+let pairs = vec[(1, 2), (3, 4)]
+println("{:?}", pairs.map(fn((a, b)) => a + b))  // [3, 7]
+let area = fn(Point { x, y }: Point) => x * y
+let join = fn((var a, b): (String, String)) -> String {
+    a.push_str(&b)
+    a
+}
+```
+
+The pattern takes the parameter apart as a `match` with one arm would. A parameter that is a reference, such as the `&(int, int)` that `map` passes, is matched through the reference: scalars are copied, and other parts are bound as references (see [Matching through references](09-pattern-matching.md#matching-through-references)). An owned parameter is moved apart, and a part of a type that implements `Drop` can't be moved out (E0312). A pattern that can fail, such as `fn(Some(n)) => n`, is E0401: take the parameter whole and use `match` or `if let` in the body. A pattern with a name in it twice is E0406.
+
+What the closure captures, and whether it owns or borrows it, doesn't depend on how its parameters are written.
 
 ## What a closure captures
 
