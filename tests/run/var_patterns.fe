@@ -1,0 +1,75 @@
+// `var` inside a pattern makes that one binding mutable, in `let`,
+// `match`, `if let`, `while let` and `for`.
+
+type Point struct {
+    x: int
+    y: int
+}
+
+fn main() {
+    let (var a, b) = (1, 10)
+    a += b
+    println("{} {}", a, b)
+
+    let Point { var x, y } = Point { x: 1, y: 2 }
+    x *= 5
+    println("{} {}", x, y)
+    let Point { x: var px, y: _ } = Point { x: 3, y: 4 }
+    px += 1
+    println("{}", px)
+
+    match Some("hi") {
+        Some(var s) => {
+            s.push('!')
+            println("{}", s)
+        }
+        None => {}
+    }
+
+    if let Some((var n, _)) = Some((5, 6)) {
+        n -= 1
+        println("{}", n)
+    }
+
+    var stack = vec[1, 2, 3]
+    while let Some(var top) = stack.pop() {
+        top *= 100
+        print("{},", top)
+    }
+    println("")
+
+    for (var k, v) in vec[("a", 1), ("b", 2)] {
+        k.push('!')
+        print("{}{},", k, v)
+    }
+    println("")
+
+    // Copy values matched through a reference are copies, so `var` is
+    // allowed on them.
+    let pts = vec[Point { x: 1, y: 2 }]
+    for Point { var x, y } in &pts {
+        x += y
+        print("{},", x)
+    }
+    println("{}", pts[0].x)
+
+    // In an or-pattern.
+    match (1, 2) {
+        (var m, 2) | (2, var m) => {
+            m += 1
+            println("{}", m)
+        }
+        _ => {}
+    }
+}
+
+// expect:
+// 11 10
+// 5 2
+// 4
+// hi!
+// 4
+// 300,200,100,
+// a!1,b!2,
+// 3,1
+// 2

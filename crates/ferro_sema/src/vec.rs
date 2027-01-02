@@ -265,7 +265,7 @@ impl Checker<'_> {
             VecMethod::Insert => (vec![Ty::I64, elem], Ty::UNIT),
             VecMethod::Remove => (vec![Ty::I64], elem),
             VecMethod::Swap => (vec![Ty::I64, Ty::I64], Ty::UNIT),
-            VecMethod::Clear => (vec![], Ty::UNIT),
+            VecMethod::Clear | VecMethod::Reverse => (vec![], Ty::UNIT),
             VecMethod::Contains => (vec![tcx.intern(TyKind::Ref(false, elem))], Ty::BOOL),
         }
     }

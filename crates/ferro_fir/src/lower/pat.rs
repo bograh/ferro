@@ -28,7 +28,7 @@ type OnMatch<'k, 'a> = dyn FnMut(&mut FnLowerer<'a>, Option<BlockId>, &[Place]) 
 
 impl<'a> FnLowerer<'a> {
     pub(super) fn lower_let(&mut self, pat: PatId, init: ExprId) {
-        if let PatKind::Binding(_) = self.m.pat(pat).kind
+        if let PatKind::Binding(..) = self.m.pat(pat).kind
             && !self.t.pat_variant.contains_key(&pat)
         {
             // Common case: evaluate straight into the new variable.
@@ -61,7 +61,9 @@ impl<'a> FnLowerer<'a> {
                     args.iter().flatten().any(|&p| self.is_for_never(p))
                 }
                 PatKind::Struct { fields, .. } => fields.iter().any(|f| self.is_for_never(f.pat)),
-                PatKind::Wild | PatKind::Binding(_) | PatKind::Lit(_) | PatKind::Range(..) => false,
+                PatKind::Wild | PatKind::Binding(..) | PatKind::Lit(_) | PatKind::Range(..) => {
+                    false
+                }
             }
     }
 
@@ -102,7 +104,7 @@ impl<'a> FnLowerer<'a> {
             PatKind::Tuple(subs) => subs.iter().any(|&p| self.has_or(p)),
             PatKind::Variant { args, .. } => args.iter().flatten().any(|&p| self.has_or(p)),
             PatKind::Struct { fields, .. } => fields.iter().any(|f| self.has_or(f.pat)),
-            PatKind::Wild | PatKind::Binding(_) | PatKind::Lit(_) | PatKind::Range(..) => false,
+            PatKind::Wild | PatKind::Binding(..) | PatKind::Lit(_) | PatKind::Range(..) => false,
         }
     }
 
@@ -372,7 +374,7 @@ impl<'a> FnLowerer<'a> {
     /// that is all of `place`.
     fn residue(&self, pat: PatId, place: &Place, out: &mut Vec<Place>) -> bool {
         let ty = self.place_ty(place);
-        let binds = matches!(self.m.pat(pat).kind, PatKind::Binding(_))
+        let binds = matches!(self.m.pat(pat).kind, PatKind::Binding(..))
             && !self.t.pat_variant.contains_key(&pat);
         if self.tcx.has_drop_impl(ty) && !binds {
             out.push(place.clone());
@@ -400,7 +402,7 @@ impl<'a> FnLowerer<'a> {
     fn pat_place(&self, pat: PatId, mut place: Place) -> Place {
         let kind = &self.m.pat(pat).kind;
         let variant = self.t.pat_variant.contains_key(&pat);
-        let structural = !matches!(kind, PatKind::Wild | PatKind::Binding(_)) || variant;
+        let structural = !matches!(kind, PatKind::Wild | PatKind::Binding(..)) || variant;
         if structural {
             while self.tcx.pointee(self.place_ty(&place)).is_some() {
                 place = place.project(Proj::Deref);
@@ -423,7 +425,7 @@ impl<'a> FnLowerer<'a> {
         let variant = self.t.pat_variant.get(&pat).copied();
         match kind {
             PatKind::Wild => vec![],
-            PatKind::Binding(_) if variant.is_none() => {
+            PatKind::Binding(..) if variant.is_none() => {
                 let local = self.local_for(self.t.pat_local[&pat]);
                 let local_ty = self.place_ty(&local);
                 let rvalue = match self.tcx.pointee(local_ty) {
@@ -437,7 +439,7 @@ impl<'a> FnLowerer<'a> {
                 self.assign(&local, rvalue, span);
                 vec![]
             }
-            PatKind::Binding(_) | PatKind::Variant { .. } => {
+            PatKind::Binding(..) | PatKind::Variant { .. } => {
                 let vi = variant.expect("variant resolved by sema");
                 if fail.is_some() {
                     let disc = self.temp(Ty::U32);

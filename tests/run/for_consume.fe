@@ -1,0 +1,156 @@
+// `for x in v` consumes the vector `v`: each element is moved out, in
+// order. Leaving early with `break`, `return` or `?` drops the elements
+// not reached, and the buffer, once. The sanitized pass checks that
+// everything is freed exactly once.
+
+type Loud struct {
+    n: int
+}
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println("drop {}", self.n)
+    }
+}
+
+fn louds(from: int, to: int) -> Vec[Loud] {
+    var v: Vec[Loud] = Vec.new()
+    for n in from..=to {
+        v.push(Loud { n: n })
+    }
+    v
+}
+
+fn keep(l: Loud) -> int {
+    l.n
+}
+
+// `return` part-way.
+fn first_above(v: Vec[Loud], min: int) -> Option[int] {
+    for l in v {
+        if l.n > min {
+            return Some(keep(l))
+        }
+    }
+    None
+}
+
+// `?` part-way.
+fn parse_all(texts: Vec[String]) -> Result[int, String] {
+    var sum = 0
+    for t in texts {
+        let n = t.parse_int()?
+        sum += n
+    }
+    Ok(sum)
+}
+
+// A generic element type.
+fn count_and_last[T](v: Vec[T]) -> (int, Option[T]) {
+    var n = 0
+    var last: Option[T] = None
+    for x in v {
+        n += 1
+        last = Some(x)
+    }
+    (n, last)
+}
+
+fn main() {
+    // Copy elements.
+    let nums = vec[1, 2, 3]
+    var total = 0
+    for n in nums {
+        total += n
+    }
+    println("{}", total)
+
+    // Owned elements, moved into a new vector.
+    let words = vec["a", "bb", "ccc"]
+    var lens: Vec[String] = Vec.new()
+    for w in words {
+        lens.push(w)
+    }
+    println("{:?}", lens)
+
+    // A pattern, and `continue`.
+    let pairs = vec[("x", 1), ("skip", 2), ("y", 3)]
+    for (k, n) in pairs {
+        if k == "skip" {
+            continue
+        }
+        println("{} {}", k, n)
+    }
+
+    // Every element is dropped by the end of its iteration.
+    for l in louds(1, 2) {
+        println("saw {}", l.n)
+    }
+    println("--")
+
+    // `break`: the elements not reached are dropped after the loop.
+    for l in louds(3, 6) {
+        if l.n == 4 {
+            break
+        }
+        println("saw {}", l.n)
+    }
+    println("--")
+
+    println("{:?}", first_above(louds(7, 9), 7))
+    println("--")
+    println("{:?}", parse_all(vec["1", "2", "3"]))
+    println("{:?}", parse_all(vec["1", "x", "3"]))
+
+    let (n, last) = count_and_last(vec["p", "q"])
+    println("{} {:?}", n, last)
+    let (n, last) = count_and_last(louds(10, 11))
+    println("{} {}", n, last.is_some())
+    println("--")
+
+    // A temporary vector of vectors, nested.
+    for row in vec[vec[1, 2], vec[3]] {
+        for x in row {
+            print("{},", x)
+        }
+    }
+    println("")
+
+    // An empty vector.
+    let none: Vec[Loud] = Vec.new()
+    for l in none {
+        println("never {}", l.n)
+    }
+    println("end")
+}
+
+// expect:
+// 6
+// ["a", "bb", "ccc"]
+// x 1
+// y 3
+// saw 1
+// drop 1
+// saw 2
+// drop 2
+// --
+// saw 3
+// drop 3
+// drop 4
+// drop 6
+// drop 5
+// --
+// drop 7
+// drop 8
+// drop 9
+// Some(8)
+// --
+// Ok(6)
+// Err("invalid digit found in string")
+// 2 Some("q")
+// drop 10
+// 2 true
+// --
+// 1,2,3,
+// end
+// drop 11

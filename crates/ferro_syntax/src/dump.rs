@@ -219,7 +219,8 @@ impl Dumper<'_> {
     fn pat(&self, id: PatId) -> String {
         match &self.m.pat(id).kind {
             PatKind::Wild => "_".to_string(),
-            PatKind::Binding(name) => self.name(name.sym).to_string(),
+            PatKind::Binding(name, false) => self.name(name.sym).to_string(),
+            PatKind::Binding(name, true) => format!("(var {})", self.name(name.sym)),
             PatKind::Tuple(elems) => {
                 let mut parts = vec!["tuple".to_string()];
                 parts.extend(elems.iter().map(|p| self.pat(*p)));
@@ -334,6 +335,11 @@ impl Dumper<'_> {
                     .iter()
                     .map(|p| {
                         let name = p.name.map_or("_", |n| self.name(n.sym));
+                        let name = if p.mutable {
+                            format!("(var {name})")
+                        } else {
+                            name.to_string()
+                        };
                         match &p.ty {
                             Some(t) => format!("{name}: {}", self.ty(t)),
                             None => name.to_string(),
@@ -386,8 +392,9 @@ impl Dumper<'_> {
             ),
             ExprKind::For(p, target, body) => {
                 let target = match target {
-                    ForTarget::Range(lo, hi) => {
-                        format!("(.. {} {})", self.expr(*lo), self.expr(*hi))
+                    ForTarget::Range(lo, hi, inclusive) => {
+                        let dots = if *inclusive { "..=" } else { ".." };
+                        format!("({dots} {} {})", self.expr(*lo), self.expr(*hi))
                     }
                     ForTarget::Expr(e) => self.expr(*e),
                 };

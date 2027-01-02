@@ -300,7 +300,7 @@ impl Checker<'_> {
             }
             ExprKind::For(_, target, body) => {
                 let target = match target {
-                    ForTarget::Range(lo, hi) => {
+                    ForTarget::Range(lo, hi, _) => {
                         self.escapes_in(*lo, false) | self.escapes_in(*hi, false)
                     }
                     ForTarget::Expr(t) => self.escapes_in(*t, true),
@@ -446,7 +446,7 @@ impl Checker<'_> {
     /// holds a reference. Returns true if it reported an error.
     fn ref_bindings(&mut self, p: PatId) -> bool {
         let subs: Vec<PatId> = match &self.m.pat(p).kind {
-            PatKind::Binding(name) => {
+            PatKind::Binding(name, _) => {
                 let name = *name;
                 let Some(&local) = self.t.pat_local.get(&p) else {
                     return false;
@@ -517,7 +517,7 @@ impl MoveCheck<'_, '_> {
         for stmt in &b.stmts {
             match stmt {
                 Stmt::Let { pat, init, .. } => {
-                    if matches!(self.cx.m.pat(*pat).kind, PatKind::Binding(_))
+                    if matches!(self.cx.m.pat(*pat).kind, PatKind::Binding(..))
                         && self.cx.t.pat_local.contains_key(pat)
                     {
                         self.consumed(*init);
@@ -838,7 +838,7 @@ impl MoveCheck<'_, '_> {
         let t = &self.cx.t;
         let subs: Vec<PatId> = match &self.cx.m.pat(p).kind {
             // It takes the value whole, or is a variant without fields.
-            PatKind::Binding(_) => return None,
+            PatKind::Binding(..) => return None,
             PatKind::Wild | PatKind::Lit(_) | PatKind::Range(..) => return None,
             PatKind::Or(alts) => return alts.iter().find_map(|&a| self.guarded_binding(a)),
             PatKind::Tuple(subs) => subs.clone(),
@@ -956,12 +956,18 @@ impl MoveCheck<'_, '_> {
             }
             ExprKind::For(_, target, body) => {
                 match target {
-                    ForTarget::Range(lo, hi) => {
+                    ForTarget::Range(lo, hi, _) => {
                         self.consumed(*lo);
                         self.consumed(*hi);
                     }
-                    // The vector is borrowed, never moved: its elements
-                    // are bound as references.
+                    // A vector or a receiver by value is moved into the
+                    // loop. Through a reference, it is borrowed: a
+                    // vector's elements are bound as references.
+                    ForTarget::Expr(t)
+                        if self.cx.t.for_targets.get(t).is_some_and(|k| k.consumes()) =>
+                    {
+                        self.consumed(*t)
+                    }
                     ForTarget::Expr(t) => self.visit(*t),
                 }
                 self.block(body);
@@ -1157,7 +1163,7 @@ impl MoveCheck<'_, '_> {
             PatKind::Tuple(subs) | PatKind::Or(subs) => subs.clone(),
             PatKind::Variant { args, .. } => args.clone().unwrap_or_default(),
             PatKind::Struct { fields, .. } => fields.iter().map(|f| f.pat).collect(),
-            PatKind::Binding(_) | PatKind::Wild | PatKind::Lit(_) | PatKind::Range(..) => vec![],
+            PatKind::Binding(..) | PatKind::Wild | PatKind::Lit(_) | PatKind::Range(..) => vec![],
         };
         for s in subs {
             self.pat_bindings(s);

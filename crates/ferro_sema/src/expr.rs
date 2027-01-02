@@ -28,10 +28,14 @@ pub(crate) enum PlaceMut {
 }
 
 impl Checker<'_> {
-    /// How to make immutable local `l` mutable. Parameters and `self`
-    /// can't be declared with `var`, so they have to be copied into one.
+    /// How to make immutable local `l` mutable. The parameters of a
+    /// function and `self` can't be declared with `var`, so they have to be
+    /// copied into one.
     pub(crate) fn immutable_hint(&self, l: LocalId) -> String {
         let name = self.name(self.t.local(l).name).to_string();
+        if self.closure_params.contains(&l) && !name.contains(' ') {
+            return format!("declare the parameter as `var {name}` to make it mutable");
+        }
         match (self.is_param(l), name.as_str()) {
             (true, "self") => {
                 "`self` can't be declared with `var`; copy it into one first: `var s = self`"

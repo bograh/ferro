@@ -17,7 +17,7 @@ use crate::fir::*;
 impl<'a> FnLowerer<'a> {
     /// The value of `e`, which is in a consuming position, moved into a
     /// new temporary.
-    fn owned_temp(&mut self, e: ExprId) -> Place {
+    pub(super) fn owned_temp(&mut self, e: ExprId) -> Place {
         if !self.is_place_expr(e) {
             return self.temp_of(e);
         }
@@ -39,7 +39,7 @@ impl<'a> FnLowerer<'a> {
 
     /// Ends the current block with a branch to `then_bb` if the enum at
     /// `place` holds variant `vi`, and to `else_bb` otherwise.
-    fn branch_on_variant(
+    pub(super) fn branch_on_variant(
         &mut self,
         place: Place,
         vi: u32,
@@ -59,7 +59,7 @@ impl<'a> FnLowerer<'a> {
 
     /// Moves what variant `vi` of the temporary `tmp` holds into `dest`,
     /// using `tmp` up.
-    fn take_payload(&mut self, dest: &Place, tmp: &Place, vi: u32, span: Span) {
+    pub(super) fn take_payload(&mut self, dest: &Place, tmp: &Place, vi: u32, span: Span) {
         let value = Operand::Copy(payload(tmp, vi));
         self.assign(dest, Rvalue::Use(value), span);
         self.push(StatementKind::Consume(tmp.clone()), span);

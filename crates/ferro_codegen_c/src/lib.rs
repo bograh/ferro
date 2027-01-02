@@ -875,6 +875,15 @@ impl FnGen<'_> {
             ),
             VecMethod::Clear => format!("{}({v}); {dest} = 0;", f("clear")),
             VecMethod::Contains => format!("{dest} = {}({v}, {});", f("contains"), args[1]),
+            VecMethod::Reverse => {
+                let elem = self.m.tcx.vec_elem(vec_ty).expect("checked by validate");
+                let t = c_type(self.m, elem);
+                format!(
+                    "for (size_t ferro_i = 0, ferro_j = {v}->len; ferro_i + 1 < ferro_j; ferro_i++) {{ \
+                     ferro_j--; {t} ferro_t = {v}->ptr[ferro_i]; {v}->ptr[ferro_i] = {v}->ptr[ferro_j]; {v}->ptr[ferro_j] = ferro_t; }} \
+                     {dest} = 0;"
+                )
+            }
         };
         let _ = writeln!(self.out, "    {line}");
     }

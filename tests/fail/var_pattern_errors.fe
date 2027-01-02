@@ -1,0 +1,28 @@
+// `var` makes one binding of a pattern mutable. A binding that is a
+// reference into a value matched through a reference can't be `var`
+// (E0302); the other bindings stay immutable.
+type P struct {
+    name: String
+    n: int
+}
+
+fn main() {
+    let p = P { name: "a", n: 1 }
+    if let P { var name, n } = &p {}  // error: E0302 @ 11
+    var q = P { name: "b", n: 2 }
+    match &mut q {
+        P { name: var s, .. } => {}  // error: E0302 @ 14
+    }
+    let ps = vec[P { name: "c", n: 3 }]
+    for P { var name, .. } in &ps {  // error: E0302 @ 17
+    }
+    let f = fn(P { var name, .. }: &P) => 1  // error: E0302 @ 19
+    // Copy parts are copied, so `var` is allowed on them.
+    for P { var n, .. } in &ps {
+        n += 1
+    }
+    // Only the binding with `var` is mutable.
+    let (var a, b) = (1, 2)
+    a += 1
+    b += 1  // error: E0208 @ 27
+}

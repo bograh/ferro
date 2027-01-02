@@ -195,12 +195,13 @@ A `match` that borrows an element borrows the vector too: inside `match &v[0] { 
 
 ## Iterating
 
-A [`for` loop](04-functions-and-control-flow.md#for) goes through a vector's elements in order. It borrows the vector rather than taking it, so the loop variable is a reference to each element:
+A [`for` loop](04-functions-and-control-flow.md#for) goes through a vector's elements in order. Through a reference, it borrows the vector, and the loop variable is a reference to each element. By value, it consumes the vector, and the loop variable is each element, moved out:
 
-| Loop | Loop variable | Can change the elements |
-|---|---|---|
-| `for x in &v` | `x: &T` | no |
-| `for x in &mut v` | `x: &mut T` | yes, through `x`; needs `var v` (E0302) |
+| Loop | Loop variable | Can change the elements | `v` after the loop |
+|---|---|---|---|
+| `for x in &v` | `x: &T` | no | unchanged |
+| `for x in &mut v` | `x: &mut T` | yes, through `x`; needs `var v` (E0302) | changed |
+| `for x in v` | `x: T` | the elements are yours | gone (E0301) |
 
 ```ferro
 var names = vec["ann", "bob"]
@@ -220,7 +221,7 @@ What comes after `in` can be:
 - **A reference to a vector**, such as a `&Vec[T]` or `&mut Vec[T]` parameter, without another `&`: `for x in v` with `v: &Vec[int]`. A `&mut` reference gives `&mut T` elements; a `&mut` reached through a `&` gives only `&T`.
 - **A temporary**, such as `&s.chars()` or `&make_list()`. It is made once, lives until the loop ends, and is dropped after it, or when `return` leaves the loop.
 
-A vector by value, `for x in v` with `v: Vec[int]`, is E0239: iterate over `&v` or `&mut v`. To consume a vector element by element, use `while let Some(x) = v.pop()`, which goes from the end, or `v.remove(0)`.
+A vector by value, `for x in v` with `v: Vec[T]`, or a temporary such as `for w in make_list()`, is consumed. The loop works on Copy and non-Copy elements and on a `Vec[T]` of a type parameter `T`. When `break`, `return` or `?` leaves it early, the elements not reached are dropped after the loop, from the last one back, and the vector's memory is freed; every element is dropped exactly once. A vector in a box or an `Rc` can't be consumed this way (E0239): iterate over `&b` or `&mut b`.
 
 ### The vector is borrowed for the whole loop
 

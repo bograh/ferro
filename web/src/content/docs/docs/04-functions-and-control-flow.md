@@ -1,6 +1,6 @@
 ---
 title: Functions and control flow
-description: "fn, if, while, for over ranges and vectors, loop, break, continue, return, functions that never return, and ending the program."
+description: "fn, if, while, for over ranges, vectors and channels, loop, break, continue, return, functions that never return, and ending the program."
 sidebar:
   label: 4. Functions and control flow
 ---
@@ -45,15 +45,18 @@ while i < 10 {
 
 ## `for`
 
-A `for` loop runs its body once for each value of a range or each element of a vector. The variable after `for` holds the current one; it is a new variable in each iteration, and it can't be assigned to.
+A `for` loop runs its body once for each value of a range, each element of a vector, or each value received from a channel. The variable after `for` holds the current one; it is a new variable in each iteration, and it can't be assigned to unless it is written `var x`.
 
 ### Ranges
 
-`for i in a..b` counts from `a` up to, but not including, `b`:
+`for i in a..b` counts from `a` up to, but not including, `b`. `for i in a..=b` includes `b`:
 
 ```ferro
 for i in 0..5 {
     print("{} ", i)  // 0 1 2 3 4
+}
+for i in 1..=3 {
+    print("{} ", i)  // 1 2 3
 }
 for i in -2..1 {
     print("{} ", i)  // -2 -1 0
@@ -65,8 +68,8 @@ for i in 5..5 {
 
 - **Types.** The bounds can be any integer type, and both must have the same type (E0202), which is the type of `i`. A number literal takes its type from the other bound: with `n: u8`, `0..n` is a range of `u8`. With two literals, the range is of `int`. A range of anything but integers, such as `0.0..1.0`, is E0239.
 - **Evaluated once.** Both bounds are evaluated before the first iteration, `a` first. Changing a variable used in `b` inside the body doesn't change how many times the loop runs.
-- **No overflow.** A range can end at the largest value of its type: with `lo: u8 = 250`, `for i in lo..255` runs for 250 to 254 and stops. `b` itself is never reached, so `..` can't include the largest value; there is no `a..=b` in `for` loops.
-- **Only in `for`.** `a..b` isn't a value: `let r = 0..10` or `f(0..10)` is E0103. Its bounds are whole expressions, so `0..n + 1` is `0..(n + 1)`. Both bounds are required: `for i in n..` and `for i in ..n` are E0103; to loop without an end, use `loop` or `while`. (`a..=b` is a [range pattern](09-pattern-matching.md#pattern-forms), and only allowed in patterns.)
+- **No overflow.** A range can end at the largest value of its type: with `lo: u8 = 250`, `for i in lo..255` runs for 250 to 254, and `for i in lo..=255` for 250 to 255, and both stop without overflowing. When `a > b`, `a..=b` runs no iteration.
+- **Only in `for`.** `a..b` and `a..=b` aren't values: `let r = 0..10` or `f(0..=10)` is E0103. Their bounds are whole expressions, so `0..n + 1` is `0..(n + 1)`. Both bounds are required: `for i in n..` and `for i in ..n` are E0103; to loop without an end, use `loop` or `while`. (`a..=b` is also a [range pattern](09-pattern-matching.md#pattern-forms).)
 
 ### Vectors
 
@@ -84,11 +87,26 @@ for s in &scores {
 println("{} {:?}", total, scores)  // 80 [30, 10, 40]
 ```
 
+`for x in v`, with `v` a vector by value, **consumes** it: `x` is each element in turn, moved out, and `v` can't be used after the loop (E0301). Leaving the loop early with `break`, `return` or `?` drops the elements it didn't reach:
+
+```ferro
+let names = vec["ann", "bob"]
+var upper: Vec[String] = Vec.new()
+for n in names {
+    upper.push(n.to_upper())  // `n` is a `String`
+}
+println("{:?}", upper)  // ["ANN", "BOB"]
+```
+
 See [Iterating](14-vectors.md#iterating) in the vectors chapter for the details, and for what the body may do with the vector while the loop runs.
+
+### Channels
+
+`for v in rx` receives from a channel's `Receiver` until the channel is closed and empty, and consumes `rx`. `for v in &rx` does the same, but only borrows it. See [Receiving in a loop](26-channels.md#receiving-in-a-loop).
 
 ### Patterns
 
-Instead of a variable, a `for` loop can take a pattern that matches every value, as [`let`](09-pattern-matching.md#patterns-in-let) can: `for (name, n) in &pairs` takes each pair apart, and `for _ in 0..3` runs three times without naming the value. A pattern that can fail, such as `for Some(x) in &options`, is E0403.
+Instead of a variable, a `for` loop can take a pattern that matches every value, as [`let`](09-pattern-matching.md#patterns-in-let) can: `for (name, n) in &pairs` takes each pair apart, and `for _ in 0..3` runs three times without naming the value. A pattern that can fail, such as `for Some(x) in &options`, is E0403. `var` before a name makes that variable mutable: `for (var name, n) in pairs { name.push('!') }`.
 
 ## `loop`
 

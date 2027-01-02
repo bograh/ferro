@@ -158,7 +158,8 @@ fn callee_ops(
                 | VecMethod::Pop
                 | VecMethod::Insert
                 | VecMethod::Remove
-                | VecMethod::Swap => return vec![],
+                | VecMethod::Swap
+                | VecMethod::Reverse => return vec![],
             };
             let vec = tcx.deref_target(f.operand_ty(tcx, &args[0]));
             let elem = vec.and_then(|v| tcx.vec_elem(v));

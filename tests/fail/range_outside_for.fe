@@ -1,5 +1,5 @@
-// A range `a..b` is only a `for` loop's target, and `a..=b` only a
-// pattern (E0103).
+// A range `a..b` or `a..=b` is only a `for` loop's target, and `a..=b`
+// a pattern too (E0103).
 fn count(n: int) -> int {
     n
 }
@@ -7,7 +7,8 @@ fn count(n: int) -> int {
 fn main() {
     let r = 0..10 // error: E0103 @ 8
     count(1..2) // error: E0103 @ 9
-    for i in 0..=3 { // error: E0103 @ 10
+    let s = 0..=3 // error: E0103 @ 10
+    for i in 0..=3 {
     }
     match 5 {
         0..=9 => println("digit")
