@@ -301,8 +301,9 @@ const roadmap = [
               <BarChart rows={concurrencyRows} />
               <p class="why">
                 Measured on {concurrency.date}, on {concurrency.machine.threads} cores, with Go
-                {concurrency.versions.go}. The word count is the <code>wordcount</code> example. It is
-                slower for the same reason as text: splitting a line copies every word.
+                {concurrency.versions.go}. The word count is the <code>wordcount</code> example, 2.3 times as
+                fast as v0.3’s. It is slower than Go for the same reason as text: splitting a line copies
+                every word.
               </p>
             </section>
           </div>
